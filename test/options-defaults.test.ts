@@ -1364,3 +1364,69 @@ describe("sync gates a configPatch by its modId", () => {
     }
   });
 });
+
+describe("sync and the player's resource packs", () => {
+  const SERVER_PACK = Buffer.from("server pack bytes", "utf-8");
+  const PLAYER_PACK = Buffer.from("player pack bytes", "utf-8");
+
+  test("a player pack sync knows nothing about stays", async () => {
+    fs.mkdirSync(path.join(gameDir, "resourcepacks"));
+    const mine = path.join(gameDir, "resourcepacks", "Mine.zip");
+    fs.writeFileSync(mine, PLAYER_PACK);
+    ConfigManager.set({
+      customResourcePacks: [
+        { filename: "Mine.zip", addedAt: "", size: PLAYER_PACK.length },
+      ],
+    });
+    const server = serveRelease([OPTIONS_PRESERVE()]);
+    try {
+      expect((await LauncherSync.syncClient(() => {})).success).toBe(true);
+      expect(fs.readFileSync(mine).equals(PLAYER_PACK)).toBe(true);
+      expect(ConfigManager.get().customResourcePacks).toHaveLength(1);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("a release that ships a player pack's name takes the file over, and a later release can remove it", async () => {
+    fs.mkdirSync(path.join(gameDir, "resourcepacks"));
+    const shared = path.join(gameDir, "resourcepacks", "Shared.zip");
+    fs.writeFileSync(shared, PLAYER_PACK);
+    ConfigManager.set({
+      customResourcePacks: [
+        { filename: "Shared.zip", addedAt: "", size: PLAYER_PACK.length },
+      ],
+    });
+    const warn = spyOn(LauncherLogger, "warn");
+
+    let server = serveRelease([
+      OPTIONS_PRESERVE(),
+      {
+        path: "resourcepacks/Shared.zip",
+        policy: "MANAGED",
+        content: SERVER_PACK,
+      },
+    ]);
+    try {
+      expect((await LauncherSync.syncClient(() => {})).success).toBe(true);
+    } finally {
+      server.stop(true);
+    }
+    expect(fs.readFileSync(shared).equals(SERVER_PACK)).toBe(true);
+    expect(ConfigManager.get().customResourcePacks).toEqual([]);
+    expect(
+      warn.mock.calls.some((call: unknown[]) =>
+        String(call[0]).includes("replaces your resource pack"),
+      ),
+    ).toBe(true);
+    warn.mockRestore();
+
+    server = serveRelease([OPTIONS_PRESERVE()]);
+    try {
+      expect((await LauncherSync.syncClient(() => {})).success).toBe(true);
+    } finally {
+      server.stop(true);
+    }
+    expect(fs.existsSync(shared)).toBe(false);
+  });
+});

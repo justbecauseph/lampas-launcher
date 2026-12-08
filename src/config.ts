@@ -145,6 +145,7 @@ const DEFAULT_CONFIG: LauncherConfig = {
   disabledClientMods: [],
   customClientMods: [],
   customShaderPacks: [],
+  customResourcePacks: [],
   noSync: false,
   externalImages: true,
   closeOnGameStart: false,
@@ -207,6 +208,7 @@ const KNOWN_CONFIG_KEY_LIST = [
   "disabledClientMods",
   "customClientMods",
   "customShaderPacks",
+  "customResourcePacks",
   "noSync",
   "externalImages",
   "closeOnGameStart",
@@ -367,6 +369,21 @@ function sanitizeLoadedConfig(parsed: unknown): {
     config.customShaderPacks = packs;
     if (!Array.isArray(v) || packs.length !== v.length) {
       dropped.add("customShaderPacks");
+    }
+  }
+
+  if (has("customResourcePacks")) {
+    const v = parsed.customResourcePacks;
+    const packs: NonNullable<LauncherConfig["customResourcePacks"]> = [];
+    if (Array.isArray(v)) {
+      for (const item of v) {
+        const entry = readManagedFileEntry(item, ".zip");
+        if (entry) packs.push(entry);
+      }
+    }
+    config.customResourcePacks = packs;
+    if (!Array.isArray(v) || packs.length !== v.length) {
+      dropped.add("customResourcePacks");
     }
   }
 

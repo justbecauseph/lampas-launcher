@@ -90,6 +90,23 @@
               <span>Mods</span>
             </button>
 
+            <button id="nav-resources" class="nav-item">
+              <svg
+                class="w-4 h-4"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+              >
+                <path
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  stroke-width="2"
+                  d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"
+                />
+              </svg>
+              <span>Resource packs</span>
+            </button>
+
             <button id="nav-console" class="nav-item">
               <svg
                 class="w-4 h-4"
@@ -668,6 +685,95 @@
               <div
                 id="mods-grid"
                 class="grid grid-cols-2 gap-3 flex-1 min-h-0 overflow-y-auto pr-1 pb-4"
+              >
+                <!-- Rendered dynamically -->
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB: RESOURCE PACKS -->
+        <section
+          id="tab-resources"
+          class="tab-content hidden flex-col flex-1 min-h-0 space-y-4"
+        >
+          <div class="page-header">
+            <div>
+              <h2 class="page-title">Resource packs</h2>
+              <p class="page-description">
+                The server's packs stay on. Add your own and turn them on or off
+                here. Packs you add stay when the pack updates.
+              </p>
+            </div>
+            <div class="flex items-center gap-2">
+              <button
+                id="btn-add-resourcepacks"
+                class="btn-primary"
+                title="Add resource packs (.zip) from your computer"
+              >
+                <svg
+                  class="w-3.5 h-3.5"
+                  fill="none"
+                  stroke="currentColor"
+                  viewBox="0 0 24 24"
+                >
+                  <path
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    stroke-width="2"
+                    d="M12 4v16m8-8H4"
+                  />
+                </svg>
+                <span>Add resource packs</span>
+              </button>
+              <button id="btn-resourcepacks-open-dir" class="btn-secondary">
+                <svg
+                  class="w-3.5 h-3.5"
+                  fill="none"
+                  stroke="currentColor"
+                  viewBox="0 0 24 24"
+                >
+                  <path
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    stroke-width="2"
+                    d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"
+                  />
+                </svg>
+                <span>Open resource packs folder</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="mods-panel flex flex-col flex-1 min-h-0">
+            <div class="flex-1 min-h-0 flex flex-col space-y-3">
+              <div
+                id="resourcepack-drop-zone"
+                class="mod-drop-zone flex items-center justify-between flex-shrink-0"
+              >
+                <div class="flex items-center gap-3">
+                  <div class="drop-mark">.zip</div>
+                  <div>
+                    <div class="text-sm text-slate-200">
+                      Drop resource packs (.zip) here
+                    </div>
+                    <div class="text-xs text-slate-500">
+                      Turned on when added. Change their order in Minecraft
+                      under Options → Resource Packs.
+                    </div>
+                  </div>
+                </div>
+                <span class="badge">or click to browse</span>
+              </div>
+
+              <p
+                id="resourcepacks-notice"
+                class="text-xs text-slate-400 flex-shrink-0 hidden"
+              ></p>
+
+              <div
+                id="resourcepacks-list"
+                class="flex-1 min-h-0 overflow-y-auto pr-1 pb-4 space-y-4"
               >
                 <!-- Rendered dynamically -->
               </div>

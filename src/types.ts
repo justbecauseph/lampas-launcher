@@ -57,6 +57,7 @@ export interface LauncherConfig {
   disabledClientMods?: string[];
   customClientMods?: CustomClientMod[];
   customShaderPacks?: CustomShaderPack[];
+  customResourcePacks?: CustomResourcePack[];
   noSync?: boolean;
   externalImages?: boolean;
   closeOnGameStart?: boolean;
@@ -140,6 +141,42 @@ export interface CustomShaderPack {
   filename: string;
   addedAt: string;
   size: number;
+}
+
+/** A resource pack (.zip) the player added in resourcepacks/. */
+export interface CustomResourcePack {
+  filename: string;
+  addedAt: string;
+  size: number;
+}
+
+/** One row of the Resource packs tab. */
+export interface ResourcePackEntry {
+  filename: string;
+  /** "pack" for the server's required packs, "custom" for the player's own. */
+  source: "pack" | "custom";
+  /** The pack's id in the release, for pack packs. */
+  id?: string;
+  /** True when options.txt lists the pack as selected. */
+  enabled: boolean;
+  /** False when the file is not in resourcepacks/ yet. */
+  installed: boolean;
+  size?: number;
+  /**
+   * Player packs only: how the pack's declared formats compare with the
+   * installed Minecraft version ("old" and "new" were made for another one).
+   */
+  compatibility?: "compatible" | "old" | "new" | "unknown";
+}
+
+export interface ResourcePackListing {
+  packs: ResourcePackEntry[];
+  /** False when options.txt could not be read; enabled is then unknown. */
+  optionsReadable: boolean;
+  /** False until the first Play places the game options (options.txt). */
+  gameOptionsExist: boolean;
+  /** Why a pack that was just added could not be turned on. */
+  message?: string;
 }
 
 export interface SyncProgress {
@@ -333,6 +370,7 @@ export interface SyncResult {
 export type KnownLocationId =
   | "gameDir"
   | "modsDir"
+  | "resourcePacksDir"
   | "logsDir"
   | "launcherLog"
   | "minecraftLog";
@@ -414,6 +452,16 @@ export interface LampasApi {
     browseAndAdd: () => Promise<CustomShaderPack[]>;
     addDropped: (files: File[]) => Promise<CustomShaderPack[]>;
     remove: (filename: string) => Promise<CustomShaderPack[]>;
+  };
+  resourcePacks: {
+    list: () => Promise<ResourcePackListing>;
+    browseAndAdd: () => Promise<ResourcePackListing>;
+    addDropped: (files: File[]) => Promise<ResourcePackListing>;
+    setEnabled: (
+      filename: string,
+      enabled: boolean,
+    ) => Promise<ResourcePackListing>;
+    remove: (filename: string) => Promise<ResourcePackListing>;
   };
   game: {
     launch: () => Promise<boolean>;

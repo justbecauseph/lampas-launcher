@@ -656,16 +656,21 @@ try {
 
   // 1. Inbound IPC Registration Inventory
   await runTest(
-    "Registration harness confirms 46 handles and 1 on channel",
+    "Registration harness confirms 51 handles and 1 on channel",
     () => {
-      if (ipcHandlers.size !== 46)
-        throw new Error(`Expected 46 handles, got ${ipcHandlers.size}`);
+      if (ipcHandlers.size !== 51)
+        throw new Error(`Expected 51 handles, got ${ipcHandlers.size}`);
       for (const channel of [
         "gameDir:removeFiles",
         "game:checkReady",
         "shaders:browseAndAdd",
         "shaders:addPaths",
         "shaders:remove",
+        "resourcePacks:list",
+        "resourcePacks:browseAndAdd",
+        "resourcePacks:addPaths",
+        "resourcePacks:setEnabled",
+        "resourcePacks:remove",
         "updates:check",
       ]) {
         if (!ipcHandlers.has(channel))
@@ -3430,6 +3435,63 @@ try {
       if (!threw)
         throw new Error(
           "Expected traversal in shader pack removal to be rejected",
+        );
+    },
+  );
+
+  // 43c. Resource pack import uses the same validation and confinement rules.
+  await runTest(
+    "[Phase 2 Gate] Resource pack import validation and destination confinement",
+    async () => {
+      const addPathsHandler = ipcHandlers.get("resourcePacks:addPaths")!;
+
+      let threw = false;
+      try {
+        await addPathsHandler({}, ["C:\\evil\\payload.exe"]);
+      } catch (e: any) {
+        threw = true;
+        if (!e.message.includes(".zip extension"))
+          throw new Error(`Unexpected error: ${e.message}`);
+      }
+      if (!threw)
+        throw new Error("Expected non-zip resource pack import to be rejected");
+
+      threw = false;
+      try {
+        await addPathsHandler({}, []);
+      } catch {
+        threw = true;
+      }
+      if (!threw)
+        throw new Error(
+          "Expected empty resource pack paths array to be rejected",
+        );
+
+      for (const channel of [
+        "resourcePacks:remove",
+        "resourcePacks:setEnabled",
+      ]) {
+        const handler = ipcHandlers.get(channel)!;
+        threw = false;
+        try {
+          await handler({}, "..\\..\\escape.zip", true);
+        } catch {
+          threw = true;
+        }
+        if (!threw)
+          throw new Error(`Expected traversal in ${channel} to be rejected`);
+      }
+
+      const toggle = ipcHandlers.get("resourcePacks:setEnabled")!;
+      threw = false;
+      try {
+        await toggle({}, "Pack.zip", "yes");
+      } catch {
+        threw = true;
+      }
+      if (!threw)
+        throw new Error(
+          "Expected a non-boolean resource pack toggle to be rejected",
         );
     },
   );

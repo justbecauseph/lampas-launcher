@@ -25,7 +25,11 @@ import {
   parseJavaArgs,
   resolveLaunchIdentity,
 } from "./game-runner";
-import { ClientModManager, ShaderPackManager } from "./client-mods";
+import {
+  ClientModManager,
+  ResourcePackManager,
+  ShaderPackManager,
+} from "./client-mods";
 import { LauncherUpdateChecker } from "./update-check";
 import { LauncherLogger } from "./logger";
 import { GameDirectoryManager } from "./game-directory";
@@ -50,6 +54,7 @@ import {
   registerSecureListener,
   validateModPaths,
   validateShaderPackPaths,
+  validateResourcePackPaths,
 } from "./ipc-boundary";
 import type {
   DirectoryMoveProgress,
@@ -500,12 +505,14 @@ void app.whenReady().then(async () => {
   type KnownLocationId =
     | "gameDir"
     | "modsDir"
+    | "resourcePacksDir"
     | "logsDir"
     | "launcherLog"
     | "minecraftLog";
   const knownLocationIds: KnownLocationId[] = [
     "gameDir",
     "modsDir",
+    "resourcePacksDir",
     "logsDir",
     "launcherLog",
     "minecraftLog",
@@ -547,6 +554,17 @@ void app.whenReady().then(async () => {
         }
         canonicalAuthorizedRoot = fs.realpathSync(rawGameDir);
         targetPath = path.resolve(canonicalAuthorizedRoot, "mods");
+        expectedType = "dir";
+        createIfMissing = true;
+        break;
+      }
+      case "resourcePacksDir": {
+        const rawGameDir = path.resolve(config.gameDir);
+        if (!fs.existsSync(rawGameDir)) {
+          fs.mkdirSync(rawGameDir, { recursive: true });
+        }
+        canonicalAuthorizedRoot = fs.realpathSync(rawGameDir);
+        targetPath = path.resolve(canonicalAuthorizedRoot, "resourcepacks");
         expectedType = "dir";
         createIfMissing = true;
         break;
@@ -605,7 +623,7 @@ void app.whenReady().then(async () => {
       }
       default:
         throw new IpcValidationError(
-          `Unknown location '${locationId}'. Permitted locations: gameDir, modsDir, logsDir, launcherLog, minecraftLog`,
+          `Unknown location '${locationId}'. Permitted locations: gameDir, modsDir, resourcePacksDir, logsDir, launcherLog, minecraftLog`,
         );
     }
 
@@ -1033,6 +1051,7 @@ void app.whenReady().then(async () => {
       const cleanup: Partial<LauncherConfig> = {};
       if (removed.has("mods")) cleanup.customClientMods = [];
       if (removed.has("shaderpacks")) cleanup.customShaderPacks = [];
+      if (removed.has("resourcepacks")) cleanup.customResourcePacks = [];
       // A Store install that recreated an %APPDATA% folder would have its
       // writes redirected where the game can't see them, so it reinstalls
       // into the package's own folder instead.
@@ -1415,6 +1434,95 @@ void app.whenReady().then(async () => {
     (_, filename) => {
       OperationCoordinator.assertCanMutate("remove shader pack");
       return ShaderPackManager.remove(filename);
+    },
+  );
+
+  // IPC Handlers: Resource packs
+  registerSecureHandler("resourcePacks:list", IpcSchemas.noArgs, () =>
+    ResourcePackManager.list(),
+  );
+  registerSecureHandler(
+    "resourcePacks:browseAndAdd",
+    IpcSchemas.noArgs,
+    async (event) => {
+      OperationCoordinator.assertCanMutate("add resource packs");
+      if (!dialog?.showOpenDialog) {
+        throw new IpcSecurityError(
+          "Native dialog service unavailable; file selection denied fail-closed.",
+        );
+      }
+      const snapshot = IpcBoundary.createApprovalSnapshot(event);
+      const result = await dialog.showOpenDialog(snapshot.window, {
+        title: "Add resource packs",
+        filters: [{ name: "Resource packs", extensions: ["zip"] }],
+        properties: ["openFile", "multiSelections"],
+      });
+      IpcBoundary.validateApprovalSnapshot(snapshot);
+      OperationCoordinator.assertCanMutate("add resource packs");
+      if (
+        result.canceled ||
+        !result.filePaths ||
+        result.filePaths.length === 0
+      ) {
+        return ResourcePackManager.list();
+      }
+      validateResourcePackPaths(result.filePaths);
+      for (const p of result.filePaths) {
+        IpcBoundary.grantApproval("resourcepack:import", p, {
+          generation: snapshot.generation,
+        });
+      }
+      for (const p of result.filePaths) {
+        if (!IpcBoundary.consumeApproval("resourcepack:import", p)) {
+          throw new IpcSecurityError(
+            "Resource pack import approval was invalidated or expired.",
+          );
+        }
+      }
+      return ResourcePackManager.add(result.filePaths);
+    },
+  );
+  registerSecureHandler(
+    "resourcePacks:addPaths",
+    IpcSchemas.resourcePackPaths,
+    async (event, paths) => {
+      OperationCoordinator.assertCanMutate("add resource packs");
+      validateResourcePackPaths(paths);
+      const unapproved: string[] = [];
+      for (const p of paths) {
+        if (!IpcBoundary.consumeApproval("resourcepack:import", p)) {
+          unapproved.push(p);
+        }
+      }
+      if (unapproved.length > 0) {
+        const confirmed = await IpcBoundary.confirmPrivilegedOperation(event, {
+          title: "Add resource packs",
+          message: "Add these resource packs?",
+          detail: unapproved.join("\n"),
+          confirmButtonText: "Add",
+        });
+        if (!confirmed) {
+          throw new UserCancelledError("You cancelled adding resource packs.");
+        }
+        OperationCoordinator.assertCanMutate("add resource packs");
+      }
+      return ResourcePackManager.add(paths);
+    },
+  );
+  registerSecureHandler(
+    "resourcePacks:setEnabled",
+    IpcSchemas.resourcePackToggle,
+    (_, filename, enabled) => {
+      OperationCoordinator.assertCanMutate("toggle resource pack");
+      return ResourcePackManager.setEnabled(filename, enabled);
+    },
+  );
+  registerSecureHandler(
+    "resourcePacks:remove",
+    IpcSchemas.resourcePackFilename,
+    (_, filename) => {
+      OperationCoordinator.assertCanMutate("remove resource pack");
+      return ResourcePackManager.remove(filename);
     },
   );
 

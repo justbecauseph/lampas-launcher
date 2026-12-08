@@ -13,6 +13,7 @@ The one-click way to play the Lampas SMP Minecraft server. The launcher keeps yo
 - **Java included:** Minecraft 26.2 needs Java 25. If you don't have it, the launcher downloads Mojang's Java runtime for you.
 - **Straight into the server:** press **Play** and the game joins Lampas, with no server address to type.
 - **Required resource packs:** the server's resource packs are downloaded and switched on for you. Your own packs stay as they are.
+- **Your own resource packs:** drop resource packs (`.zip`) into the **Resource packs** tab and turn them on or off there. They stay when the pack updates.
 - **Your own mods and shaders:** drop extra mods (`.jar`) or shader packs (`.zip`) into the **Mods** tab, and switch optional pack mods on or off.
 - **Server status:** see whether the server is online and who is playing before you launch.
 - **Move your game folder:** move the game to another drive from Settings.
@@ -30,12 +31,13 @@ The one-click way to play the Lampas SMP Minecraft server. The launcher keeps yo
 
 ## Launcher tour
 
-| Tab          | What it's for                                                                                                                                    |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Play**     | Server status and who's online, the **Play** button, and **Stop** while the game runs.                                                           |
-| **Mods**     | Switch optional mods on or off, add your own mods and shader packs, and **Repair game files**.                                                   |
-| **Logs**     | Live game output while Minecraft runs. **Copy** it for staff, or open the launcher log or Minecraft log.                                         |
-| **Settings** | Memory (2–16 GB, 8 GB by default), pack version (Stable, Beta, Dev), game folder, **Repair game files**, **Remove game files** and Java options. |
+| Tab                | What it's for                                                                                                                                    |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Play**           | Server status and who's online, the **Play** button, and **Stop** while the game runs.                                                           |
+| **Mods**           | Switch optional mods on or off, add your own mods and shader packs, and **Repair game files**.                                                   |
+| **Resource packs** | See the server's resource packs, add your own and turn them on or off.                                                                           |
+| **Logs**           | Live game output while Minecraft runs. **Copy** it for staff, or open the launcher log or Minecraft log.                                         |
+| **Settings**       | Memory (2–16 GB, 8 GB by default), pack version (Stable, Beta, Dev), game folder, **Repair game files**, **Remove game files** and Java options. |
 
 ## FAQ
 
@@ -58,7 +60,7 @@ The server's current pack needs a newer launcher. Microsoft Store installs updat
 
 ### "Will updates delete my worlds, screenshots or settings?"
 
-No. Updates never replace your worlds, screenshots, logs, game options or server list. If you don't have game options or a server list yet, the launcher gives you the pack's starting copies. In your game options, the launcher only keeps the server's resource packs switched on, and the pack can change a specific key binding once (for example the map key); after that, you can change it back.
+No. Updates never replace your worlds, screenshots, logs, game options or server list. If you don't have game options or a server list yet, the launcher gives you the pack's starting copies. In your game options, the launcher only keeps the server's resource packs switched on (and turns your own packs on or off when you ask it to in the **Resource packs** tab), and the pack can change a specific key binding once (for example the map key); after that, you can change it back.
 
 **Remove game files** in Settings is different: it deletes the game folder, including your worlds, after asking you to confirm.
 

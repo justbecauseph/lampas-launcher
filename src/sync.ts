@@ -684,12 +684,37 @@ export class LauncherSync {
       ]),
     );
 
-    // Player-imported shader packs are never obsolete pack files.
-    const customShaderPackKeys = new Set(
-      (config.customShaderPacks || []).map((pack) =>
+    // A release that now ships a resource pack under a player pack's name
+    // owns that file from here on: the download replaces it, so the player's
+    // entry is dropped instead of protecting the server's copy forever.
+    const playerResourcePacks = (config.customResourcePacks || []).filter(
+      (pack) => {
+        const shadowed = desiredFilesMap.has(
+          normalizePathKey(`resourcepacks/${pack.filename}`),
+        );
+        if (shadowed) {
+          LauncherLogger.warn(
+            `[Sync] The pack now ships resourcepacks/${pack.filename}; it replaces your resource pack of the same name.`,
+          );
+        }
+        return !shadowed;
+      },
+    );
+    if (
+      playerResourcePacks.length !== (config.customResourcePacks || []).length
+    ) {
+      ConfigManager.set({ customResourcePacks: playerResourcePacks });
+    }
+
+    // Player-imported shader and resource packs are never obsolete pack files.
+    const customPackKeys = new Set([
+      ...(config.customShaderPacks || []).map((pack) =>
         normalizePathKey(`shaderpacks/${pack.filename}`),
       ),
-    );
+      ...playerResourcePacks.map((pack) =>
+        normalizePathKey(`resourcepacks/${pack.filename}`),
+      ),
+    ]);
 
     // Identify obsolete managed files from previous state AND unmanifested mods on disk
     const toDeleteSet = new Set<string>();
@@ -705,7 +730,7 @@ export class LauncherSync {
         !desiredFilesMap.has(prevKey) &&
         !isPathProtected(prevPath) &&
         !isCustomMod &&
-        !customShaderPackKeys.has(prevKey)
+        !customPackKeys.has(prevKey)
       ) {
         try {
           const fullPath = resolveAndContainPath(gameDir, prevPath);

@@ -82,6 +82,19 @@ const api: LampasApi = {
     remove: (filename: string) =>
       ipcRenderer.invoke("shaders:remove", filename),
   },
+  resourcePacks: {
+    list: () => ipcRenderer.invoke("resourcePacks:list"),
+    browseAndAdd: () => ipcRenderer.invoke("resourcePacks:browseAndAdd"),
+    addDropped: (files: File[]) =>
+      ipcRenderer.invoke(
+        "resourcePacks:addPaths",
+        files.map((file) => webUtils.getPathForFile(file)),
+      ),
+    setEnabled: (filename: string, enabled: boolean) =>
+      ipcRenderer.invoke("resourcePacks:setEnabled", filename, enabled),
+    remove: (filename: string) =>
+      ipcRenderer.invoke("resourcePacks:remove", filename),
+  },
   game: {
     launch: (): Promise<boolean> => ipcRenderer.invoke("game:launch"),
     checkReady: (): Promise<LaunchReadiness> =>

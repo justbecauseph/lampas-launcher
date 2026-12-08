@@ -4,7 +4,21 @@ import { ConfigManager } from "./config";
 import { ModPolicyError } from "./ipc-boundary";
 import { LauncherLogger } from "./logger";
 import { OperationCoordinator } from "./operations";
-import type { CustomClientMod, CustomShaderPack } from "./types";
+import {
+  assertResourcePackArchive,
+  gameResourcePackFormat,
+  isResourcePackSelected,
+  readSelectedResourcePacks,
+  resourcePackCompatibility,
+  setResourcePackSelected,
+} from "./resource-packs";
+import type {
+  CustomClientMod,
+  CustomResourcePack,
+  CustomShaderPack,
+  ResourcePackEntry,
+  ResourcePackListing,
+} from "./types";
 
 import {
   checkPhysicalAncestrySync,
@@ -39,6 +53,15 @@ const SHADER_IMPORT: ImportKind = {
   label: "Shader pack",
   backupPrefix: ".shader-backup",
   logTag: "Shader Packs",
+};
+
+const RESOURCE_PACK_IMPORT: ImportKind = {
+  extension: ".zip",
+  plural: "resource packs",
+  singular: "resource pack",
+  label: "Resource pack",
+  backupPrefix: ".resourcepack-backup",
+  logTag: "Resource Packs",
 };
 
 function assertImportableFile(sourcePath: string, kind: ImportKind): void {
@@ -175,25 +198,15 @@ function modPath(gameDir: string, filename: string, enabled: boolean): string {
   return resolveAndContainPath(gameDir, relPath);
 }
 
-function shaderPackPath(gameDir: string, filename: string): string {
-  if (
-    filename !== path.basename(filename) ||
-    path.extname(filename).toLowerCase() !== ".zip"
-  ) {
-    throw new Error("Invalid shader pack filename.");
-  }
-  return resolveAndContainPath(gameDir, path.join("shaderpacks", filename));
-}
-
-/** A ZIP local file header starts with "PK". */
-function assertZipArchive(sourcePath: string): void {
+/** A ZIP local file header starts with "PK". */
+function assertZipArchive(sourcePath: string, singular: string): void {
   const fd = fs.openSync(sourcePath, "r");
   try {
     const header = Buffer.alloc(4);
     const read = fs.readSync(fd, header, 0, 4, 0);
     if (read < 4 || header.readUInt32LE(0) !== 0x04034b50) {
       throw new Error(
-        `${path.basename(sourcePath)} is not a valid shader pack (.zip) archive.`,
+        `${path.basename(sourcePath)} is not a valid ${singular} (.zip) archive.`,
       );
     }
   } finally {
@@ -201,42 +214,85 @@ function assertZipArchive(sourcePath: string): void {
   }
 }
 
+type ArchiveConfigKey = "customShaderPacks" | "customResourcePacks";
+
+interface ArchivePackKind extends ImportKind {
+  /** Folder under the game directory, e.g. "shaderpacks". */
+  folder: string;
+  configKey: ArchiveConfigKey;
+  /** Extra content checks after the ZIP header check. */
+  verify?: (sourcePath: string) => void;
+  /** Lowercased filenames in `folder` the pack itself owns. */
+  reserved?: (gameDir: string) => Set<string>;
+}
+
+interface ArchivePack {
+  filename: string;
+  addedAt: string;
+  size: number;
+}
+
 /**
- * Local shader packs (Iris/OptiFine .zip files) the player adds themselves.
- * They live in shaderpacks/ and are never touched by pack synchronization,
- * which only removes files it installed.
+ * Local .zip packs the player adds themselves, tracked in one config list.
+ * They are never touched by pack synchronization, which only removes files
+ * it installed.
  */
-export class ShaderPackManager {
-  static list(): CustomShaderPack[] {
-    return ConfigManager.get().customShaderPacks || [];
+class ArchivePackStore {
+  constructor(private readonly kind: ArchivePackKind) {}
+
+  private busyMessage(): string {
+    return `Cannot modify ${this.kind.plural} while an operation or Minecraft is running.`;
   }
 
-  static add(sourcePaths: string[]): CustomShaderPack[] {
-    OperationCoordinator.assertCanMutate(
-      "Cannot modify shader packs while an operation or Minecraft is running.",
-    );
-    const config = ConfigManager.get();
-    const shaderDir = resolveAndContainPath(config.gameDir, "shaderpacks");
-    if (!fs.existsSync(shaderDir)) {
-      fs.mkdirSync(shaderDir, { recursive: true });
+  packPath(gameDir: string, filename: string): string {
+    if (
+      filename !== path.basename(filename) ||
+      path.extname(filename).toLowerCase() !== ".zip"
+    ) {
+      throw new Error(`Invalid ${this.kind.singular} filename.`);
     }
-    checkPhysicalAncestrySync(config.gameDir, shaderDir, {
+    return resolveAndContainPath(
+      gameDir,
+      path.join(this.kind.folder, filename),
+    );
+  }
+
+  list(): ArchivePack[] {
+    return ConfigManager.get()[this.kind.configKey] || [];
+  }
+
+  add(sourcePaths: string[]): ArchivePack[] {
+    const kind = this.kind;
+    OperationCoordinator.assertCanMutate(this.busyMessage());
+    const config = ConfigManager.get();
+    const packDir = resolveAndContainPath(config.gameDir, kind.folder);
+    if (!fs.existsSync(packDir)) {
+      fs.mkdirSync(packDir, { recursive: true });
+    }
+    checkPhysicalAncestrySync(config.gameDir, packDir, {
       enforceOwnership: true,
       disallowSymlinks: true,
     });
 
-    const packs = [...(config.customShaderPacks || [])];
+    const packs = [...(config[kind.configKey] || [])];
+    const reserved = kind.reserved?.(config.gameDir) ?? new Set<string>();
 
     // Validate every selected file before copying any, so a rejected file
-    // leaves no earlier file behind in shaderpacks/.
+    // leaves no earlier file behind in the folder.
     const selected = sourcePaths.map((sourcePath) => {
-      assertImportableFile(sourcePath, SHADER_IMPORT);
-      assertZipArchive(sourcePath);
+      assertImportableFile(sourcePath, kind);
+      assertZipArchive(sourcePath, kind.singular);
+      kind.verify?.(sourcePath);
       const filename = path.basename(sourcePath);
+      if (reserved.has(filename.toLowerCase())) {
+        throw new Error(
+          `${filename} has the same name as one of the server's ${kind.plural}. Rename it and try again.`,
+        );
+      }
       const existing = packs.find(
         (pack) => pack.filename.toLowerCase() === filename.toLowerCase(),
       );
-      const destination = shaderPackPath(config.gameDir, filename);
+      const destination = this.packPath(config.gameDir, filename);
       checkPhysicalAncestrySync(config.gameDir, destination, {
         enforceOwnership: true,
         disallowSymlinks: true,
@@ -247,7 +303,7 @@ export class ShaderPackManager {
         const destStat = fs.lstatSync(destination);
         if (!destStat.isFile() || destStat.isSymbolicLink()) {
           throw new Error(
-            `Cannot overwrite symbolic link or special file at destination shader pack: ${filename}`,
+            `Cannot overwrite symbolic link or special file at destination ${kind.singular}: ${filename}`,
           );
         }
         if (
@@ -255,7 +311,7 @@ export class ShaderPackManager {
           path.resolve(sourcePath) !== path.resolve(destination)
         ) {
           throw new Error(
-            `${filename} already exists in the shaderpacks folder and is not a launcher-managed local shader pack.`,
+            `${filename} already exists in the ${kind.folder} folder and is not a launcher-managed local ${kind.singular}.`,
           );
         }
       }
@@ -268,10 +324,10 @@ export class ShaderPackManager {
         if (!file.destinationExisted) created.push(file.destination);
         promoteImport(
           file.sourcePath,
-          shaderDir,
+          packDir,
           file.destination,
           file.filename,
-          SHADER_IMPORT,
+          kind,
         );
       }
 
@@ -282,46 +338,319 @@ export class ShaderPackManager {
         );
         const size = fs.statSync(destination).size;
         if (existing) {
+          // The copy on disk now has the new file's letter case.
+          existing.filename = filename;
           existing.addedAt = new Date().toISOString();
           existing.size = size;
           LauncherLogger.info(
-            `[Shader Packs] Replaced shader pack: ${filename} (${(size / 1024).toFixed(1)} KB)`,
+            `[${kind.logTag}] Replaced ${kind.singular}: ${filename} (${(size / 1024).toFixed(1)} KB)`,
           );
         } else {
           packs.push({ filename, addedAt: new Date().toISOString(), size });
           LauncherLogger.info(
-            `[Shader Packs] Added shader pack: ${filename} (${(size / 1024).toFixed(1)} KB)`,
+            `[${kind.logTag}] Added ${kind.singular}: ${filename} (${(size / 1024).toFixed(1)} KB)`,
           );
         }
       }
 
-      ConfigManager.set({ customShaderPacks: packs });
+      ConfigManager.set({ [kind.configKey]: packs });
     } catch (err) {
-      removeFailedImports(created, SHADER_IMPORT);
+      removeFailedImports(created, kind);
       throw err;
     }
     return packs;
   }
 
-  static remove(filename: string): CustomShaderPack[] {
-    OperationCoordinator.assertCanMutate(
-      "Cannot modify shader packs while an operation or Minecraft is running.",
-    );
+  remove(filename: string): ArchivePack[] {
+    const kind = this.kind;
+    OperationCoordinator.assertCanMutate(this.busyMessage());
     const config = ConfigManager.get();
-    const packs = [...(config.customShaderPacks || [])];
+    const packs = [...(config[kind.configKey] || [])];
     if (!packs.some((pack) => pack.filename === filename)) {
-      throw new Error(`Unknown local shader pack: ${filename}`);
+      throw new Error(`Unknown local ${kind.singular}: ${filename}`);
     }
-    const target = shaderPackPath(config.gameDir, filename);
+    const target = this.packPath(config.gameDir, filename);
     checkPhysicalAncestrySync(config.gameDir, target, {
       enforceOwnership: true,
       disallowSymlinks: true,
     });
     fs.rmSync(target, { force: true });
-    LauncherLogger.info(`[Shader Packs] Removed shader pack: ${filename}`);
+    LauncherLogger.info(
+      `[${kind.logTag}] Removed ${kind.singular}: ${filename}`,
+    );
     const updated = packs.filter((pack) => pack.filename !== filename);
-    ConfigManager.set({ customShaderPacks: updated });
+    ConfigManager.set({ [kind.configKey]: updated });
     return updated;
+  }
+}
+
+const shaderPacks = new ArchivePackStore({
+  ...SHADER_IMPORT,
+  folder: "shaderpacks",
+  configKey: "customShaderPacks",
+});
+
+/**
+ * Local shader packs (Iris/OptiFine .zip files) the player adds themselves.
+ * They live in shaderpacks/ and are never touched by pack synchronization,
+ * which only removes files it installed.
+ */
+export class ShaderPackManager {
+  static list(): CustomShaderPack[] {
+    return shaderPacks.list();
+  }
+
+  static add(sourcePaths: string[]): CustomShaderPack[] {
+    return shaderPacks.add(sourcePaths);
+  }
+
+  static remove(filename: string): CustomShaderPack[] {
+    return shaderPacks.remove(filename);
+  }
+}
+
+interface ServerResourcePack {
+  id: string;
+  filename: string;
+}
+
+function readJsonFile(file: string): any {
+  try {
+    if (!fs.existsSync(file)) return null;
+    return JSON.parse(fs.readFileSync(file, "utf-8"));
+  } catch {
+    return null;
+  }
+}
+
+/** The server's required resource packs, from the installed release. */
+function readServerResourcePacks(gameDir: string): ServerResourcePack[] {
+  const release = readJsonFile(path.join(gameDir, ".lampas", "release.json"));
+  const list = release?.launch?.requiredResourcePacks;
+  if (!Array.isArray(list)) return [];
+  const packs: ServerResourcePack[] = [];
+  for (const item of list) {
+    if (
+      item &&
+      typeof item.filename === "string" &&
+      item.filename === path.basename(item.filename) &&
+      item.filename.length > 0
+    ) {
+      packs.push({
+        id: typeof item.id === "string" ? item.id : item.filename,
+        filename: item.filename,
+      });
+    }
+  }
+  return packs;
+}
+
+/** Lowercased filenames in resourcepacks/ that the pack installs or owns. */
+function serverOwnedResourcePackNames(gameDir: string): Set<string> {
+  const names = new Set(
+    readServerResourcePacks(gameDir).map((p) => p.filename.toLowerCase()),
+  );
+  const state = readJsonFile(
+    path.join(gameDir, ".lampas", "installation.json"),
+  );
+  if (Array.isArray(state?.managedResourcePacks)) {
+    for (const name of state.managedResourcePacks) {
+      if (typeof name === "string") {
+        names.add(path.basename(name.replace(/^file\//, "")).toLowerCase());
+      }
+    }
+  }
+  if (state?.files && typeof state.files === "object") {
+    for (const rel of Object.keys(state.files)) {
+      const normalized = rel.replace(/\\/g, "/");
+      if (normalized.toLowerCase().startsWith("resourcepacks/")) {
+        names.add(path.posix.basename(normalized).toLowerCase());
+      }
+    }
+  }
+  return names;
+}
+
+const resourcePacks = new ArchivePackStore({
+  ...RESOURCE_PACK_IMPORT,
+  folder: "resourcepacks",
+  configKey: "customResourcePacks",
+  verify: assertResourcePackArchive,
+  reserved: serverOwnedResourcePackNames,
+});
+
+/**
+ * The Resource packs tab: the server's required packs, which sync keeps
+ * turned on, and .zip packs the player adds to resourcepacks/, which they
+ * can turn on or off in the game options (options.txt).
+ */
+export class ResourcePackManager {
+  /** The player's packs, minus any a release now ships under the same name. */
+  private static playerPacks(gameDir: string): CustomResourcePack[] {
+    const owned = serverOwnedResourcePackNames(gameDir);
+    return (resourcePacks.list() as CustomResourcePack[]).filter(
+      (pack) => !owned.has(pack.filename.toLowerCase()),
+    );
+  }
+
+  private static requirePlayerPack(gameDir: string, filename: string): void {
+    if (resourcePacks.list().some((pack) => pack.filename === filename)) {
+      if (serverOwnedResourcePackNames(gameDir).has(filename.toLowerCase())) {
+        throw new Error(
+          `${filename} is now one of the server's resource packs, so the launcher manages it.`,
+        );
+      }
+      return;
+    }
+    throw new Error(`Unknown local resource pack: ${filename}`);
+  }
+
+  private static gameFormat(gameDir: string) {
+    const release = readJsonFile(path.join(gameDir, ".lampas", "release.json"));
+    return gameResourcePackFormat(
+      typeof release?.minecraft === "string" ? release.minecraft : undefined,
+    );
+  }
+
+  private static select(
+    gameDir: string,
+    filename: string,
+    enabled: boolean,
+  ): void {
+    const compatibility = enabled
+      ? resourcePackCompatibility(
+          resourcePacks.packPath(gameDir, filename),
+          this.gameFormat(gameDir),
+        )
+      : "unknown";
+    setResourcePackSelected(gameDir, filename, enabled, {
+      keepOnTop: readServerResourcePacks(gameDir).map((p) => p.filename),
+      incompatible: compatibility === "old" || compatibility === "new",
+    });
+  }
+
+  static list(message?: string): ResourcePackListing {
+    const gameDir = ConfigManager.get().gameDir;
+    let selected: string[] | null = null;
+    let gameOptionsExist = false;
+    try {
+      gameOptionsExist = fs.existsSync(path.join(gameDir, "options.txt"));
+      selected = readSelectedResourcePacks(gameDir);
+    } catch (err: any) {
+      LauncherLogger.warn(
+        `[Resource Packs] Couldn't read options.txt: ${err?.message || err}`,
+      );
+    }
+    const isOn = (filename: string) =>
+      selected ? isResourcePackSelected(selected, filename) : false;
+    const fileSize = (filename: string): number | undefined => {
+      try {
+        const stat = fs.statSync(resourcePacks.packPath(gameDir, filename));
+        return stat.isFile() ? stat.size : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+    const game = this.gameFormat(gameDir);
+
+    const entries: ResourcePackEntry[] = [];
+    for (const pack of readServerResourcePacks(gameDir)) {
+      const size = fileSize(pack.filename);
+      entries.push({
+        filename: pack.filename,
+        id: pack.id,
+        source: "pack",
+        enabled: isOn(pack.filename),
+        installed: size !== undefined,
+        size,
+      });
+    }
+    for (const pack of this.playerPacks(gameDir)) {
+      const size = fileSize(pack.filename);
+      entries.push({
+        filename: pack.filename,
+        source: "custom",
+        enabled: isOn(pack.filename),
+        installed: size !== undefined,
+        size: size ?? pack.size,
+        compatibility:
+          size === undefined
+            ? "unknown"
+            : resourcePackCompatibility(
+                resourcePacks.packPath(gameDir, pack.filename),
+                game,
+              ),
+      });
+    }
+    const listing: ResourcePackListing = {
+      packs: entries,
+      optionsReadable: selected !== null,
+      gameOptionsExist,
+    };
+    if (message) listing.message = message;
+    return listing;
+  }
+
+  /**
+   * Copies the packs in and turns each one on. A pack that can't be turned
+   * on (no game options yet, an unreadable list) stays added, and the
+   * listing's message says why.
+   */
+  static add(sourcePaths: string[]): ResourcePackListing {
+    const gameDir = ConfigManager.get().gameDir;
+    const before = new Map(
+      (resourcePacks.list() as CustomResourcePack[]).map((p) => [
+        p.filename.toLowerCase(),
+        p.filename,
+      ]),
+    );
+    resourcePacks.add(sourcePaths);
+
+    let message: string | undefined;
+    for (const filename of sourcePaths.map((p) => path.basename(p))) {
+      try {
+        // A pack re-added under another letter case has a new options id.
+        const previous = before.get(filename.toLowerCase());
+        if (previous && previous !== filename) {
+          setResourcePackSelected(gameDir, previous, false);
+        }
+        this.select(gameDir, filename, true);
+      } catch (err: any) {
+        message = err?.message || String(err);
+        LauncherLogger.warn(
+          `[Resource Packs] Added ${filename} but couldn't turn it on: ${message}`,
+        );
+      }
+    }
+    return this.list(message);
+  }
+
+  static setEnabled(filename: string, enabled: boolean): ResourcePackListing {
+    OperationCoordinator.assertCanMutate(
+      "Cannot modify resource packs while an operation or Minecraft is running.",
+    );
+    const gameDir = ConfigManager.get().gameDir;
+    this.requirePlayerPack(gameDir, filename);
+    this.select(gameDir, filename, enabled);
+    LauncherLogger.info(
+      `[Resource Packs] ${enabled ? "Turned on" : "Turned off"} resource pack: ${filename}`,
+    );
+    return this.list();
+  }
+
+  static remove(filename: string): ResourcePackListing {
+    const gameDir = ConfigManager.get().gameDir;
+    this.requirePlayerPack(gameDir, filename);
+    resourcePacks.remove(filename);
+    try {
+      setResourcePackSelected(gameDir, filename, false);
+    } catch (err: any) {
+      // Minecraft drops a selected pack whose file is gone on its own.
+      LauncherLogger.warn(
+        `[Resource Packs] Removed ${filename} but couldn't update options.txt: ${err?.message || err}`,
+      );
+    }
+    return this.list();
   }
 }
 

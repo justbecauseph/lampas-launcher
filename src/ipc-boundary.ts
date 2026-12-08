@@ -1317,6 +1317,7 @@ export function validateOpenSourcePage(raw: unknown): string {
 const KNOWN_LOCATIONS = new Set<KnownLocationId>([
   "gameDir",
   "modsDir",
+  "resourcePacksDir",
   "logsDir",
   "launcherLog",
   "minecraftLog",
@@ -1490,51 +1491,62 @@ export function validateCustomModToggle(
   return { filename, enabled };
 }
 
-export function validateShaderPackPaths(raw: unknown): string[] {
+/** Validates renderer-supplied paths of .zip packs to import. */
+function validateZipPackPaths(raw: unknown, label: string): string[] {
+  const plural = `${label}s`;
+  const capital = label[0].toUpperCase() + label.slice(1);
   if (!Array.isArray(raw) || raw.length === 0) {
     throw new IpcValidationError(
-      "Shader pack paths must be a non-empty array of file paths.",
+      `${capital} paths must be a non-empty array of file paths.`,
     );
   }
   if (raw.length > 20) {
     throw new IpcValidationError(
-      "Cannot import more than 20 shader packs at once.",
+      `Cannot import more than 20 ${plural} at once.`,
     );
   }
   const result: string[] = [];
   for (const item of raw) {
     if (typeof item !== "string" || item.trim().length === 0) {
       throw new IpcValidationError(
-        "Each shader pack path must be a non-empty string.",
+        `Each ${label} path must be a non-empty string.`,
       );
     }
     if (item.length > 1024) {
       throw new IpcValidationError(
-        "Shader pack path exceeds maximum length of 1024 characters.",
+        `${capital} path exceeds maximum length of 1024 characters.`,
       );
     }
     assertLocalPath(item);
     const resolved = path.resolve(item.trim());
     if (path.extname(resolved).toLowerCase() !== ".zip") {
       throw new IpcValidationError(
-        "Shader pack file must have a .zip extension.",
+        `${capital} file must have a .zip extension.`,
       );
     }
     if (!fs.existsSync(resolved)) {
-      throw new IpcValidationError("Shader pack file does not exist.");
+      throw new IpcValidationError(`${capital} file does not exist.`);
     }
     const stat = fs.statSync(resolved);
     if (!stat.isFile()) {
-      throw new IpcValidationError("Shader pack path is not a regular file.");
+      throw new IpcValidationError(`${capital} path is not a regular file.`);
     }
     if (stat.size > MAX_CUSTOM_MOD_FILE_SIZE_BYTES) {
       throw new IpcValidationError(
-        "Shader pack file exceeds maximum allowed size of 100MB.",
+        `${capital} file exceeds maximum allowed size of 100MB.`,
       );
     }
     result.push(resolved);
   }
   return result;
+}
+
+export function validateShaderPackPaths(raw: unknown): string[] {
+  return validateZipPackPaths(raw, "shader pack");
+}
+
+export function validateResourcePackPaths(raw: unknown): string[] {
+  return validateZipPackPaths(raw, "resource pack");
 }
 
 export function validateCustomModFilename(filename: unknown): string {
@@ -1618,6 +1630,19 @@ export const IpcSchemas = {
   shaderPackFilename: (raw: unknown): [string] => [
     validateCustomModFilename(raw),
   ],
+  resourcePackPaths: (raw: unknown): [string[]] => [
+    validateResourcePackPaths(raw),
+  ],
+  resourcePackFilename: (raw: unknown): [string] => [
+    validateCustomModFilename(raw),
+  ],
+  resourcePackToggle: (
+    filename: unknown,
+    enabled: unknown,
+  ): [string, boolean] => {
+    const res = validateCustomModToggle(filename, enabled);
+    return [res.filename, res.enabled];
+  },
   cosmeticModId: (raw: unknown): [string] => [validateCosmeticModId(raw)],
   logAck: (data?: unknown): [{ batchId: number }] => [validateLogAck(data)],
 };

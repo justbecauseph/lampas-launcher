@@ -14,6 +14,8 @@ import type {
   DirectoryMoveResult,
   CustomClientMod,
   LauncherUpdateInfo,
+  ResourcePackEntry,
+  ResourcePackListing,
 } from "../../src/types";
 
 export type {
@@ -32,6 +34,8 @@ export type {
   DirectoryMoveResult,
   CustomClientMod,
   LauncherUpdateInfo,
+  ResourcePackEntry,
+  ResourcePackListing,
 };
 
 declare global {

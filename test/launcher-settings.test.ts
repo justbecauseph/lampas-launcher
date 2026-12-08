@@ -11,6 +11,7 @@ import {
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { zipSync } from "fflate";
 
 const testRoot = fs.mkdtempSync(
   path.join(os.tmpdir(), "lampas-launcher-test-"),
@@ -24,7 +25,7 @@ mock.module("electron", () => ({
 
 const { ConfigManager, PortalPolicy } = await import("../src/config");
 const { CredentialStore } = await import("../src/credential-store");
-const { ClientModManager, ShaderPackManager } =
+const { ClientModManager, ResourcePackManager, ShaderPackManager } =
   await import("../src/client-mods");
 const { parseJavaArgs } = await import("../src/game-runner");
 const { LauncherLogger } = await import("../src/logger");
@@ -422,6 +423,22 @@ describe("config.json shape validation on load", () => {
     ]);
   });
 
+  test("drops resource packs that are malformed or not .zip files", () => {
+    const config = loadFromDisk({
+      customResourcePacks: [
+        { filename: "Faithful.zip", addedAt, size: 20 },
+        { filename: "../Faithful.zip", addedAt, size: 20 },
+        { filename: "Faithful.jar", addedAt, size: 20 },
+        "Faithful.zip",
+      ],
+    });
+
+    expect(config.customResourcePacks).toEqual([
+      { filename: "Faithful.zip", addedAt, size: 20 },
+    ]);
+    expect(ignoredSettingsWarnings()[0]).toContain("customResourcePacks");
+  });
+
   test("replaces non-array mod lists with empty lists and keeps only string items", () => {
     const notArrays = loadFromDisk({
       disabledClientMods: "foo",
@@ -561,6 +578,7 @@ describe("config.json shape validation on load", () => {
         { filename: "mine.jar", enabled: false, addedAt, size: 1234 },
       ],
       customShaderPacks: [{ filename: "Shaders.zip", addedAt, size: 99 }],
+      customResourcePacks: [{ filename: "Faithful.zip", addedAt, size: 77 }],
       noSync: true,
       externalImages: false,
       closeOnGameStart: true,
@@ -598,5 +616,250 @@ describe("config.json shape validation on load", () => {
     ]) {
       expect(warnings[0]).not.toContain(value);
     }
+  });
+});
+
+describe("resource packs tab", () => {
+  let gameDir: string;
+  const modern = { min_format: 88, max_format: 88 };
+
+  beforeEach(() => {
+    gameDir = fs.mkdtempSync(path.join(testRoot, "rp-game-"));
+    ConfigManager.set({ gameDir, customResourcePacks: [] });
+  });
+
+  function writePack(name: string, pack: object = modern): string {
+    const dir = fs.mkdtempSync(path.join(testRoot, "rp-src-"));
+    const target = path.join(dir, name);
+    fs.writeFileSync(
+      target,
+      zipSync({
+        "pack.mcmeta": new TextEncoder().encode(
+          JSON.stringify({ pack: { description: "test", ...pack } }),
+        ),
+      }),
+    );
+    return target;
+  }
+
+  function writeOptions(packs: string[] = ["vanilla"]): void {
+    fs.writeFileSync(
+      path.join(gameDir, "options.txt"),
+      `version:4903\nresourcePacks:${JSON.stringify(packs)}\n`,
+    );
+  }
+
+  function writeRelease(packs: { id: string; filename: string }[]): void {
+    fs.mkdirSync(path.join(gameDir, ".lampas"), { recursive: true });
+    fs.writeFileSync(
+      path.join(gameDir, ".lampas", "release.json"),
+      JSON.stringify({
+        version: "2.0.0",
+        minecraft: "26.2",
+        launch: {
+          requiredResourcePacks: packs.map((p) => ({
+            ...p,
+            path: `resourcepacks/${p.filename}`,
+            sha256: "0".repeat(64),
+          })),
+        },
+      }),
+    );
+  }
+
+  function optionsList(key: string): string[] | undefined {
+    const line = fs
+      .readFileSync(path.join(gameDir, "options.txt"), "utf-8")
+      .split(/\r?\n/)
+      .find((l) => l.startsWith(`${key}:`));
+    return line === undefined
+      ? undefined
+      : JSON.parse(line.substring(key.length + 1));
+  }
+
+  test("adds a pack to resourcepacks/, turns it on below the server's pack, and lists both", () => {
+    writeRelease([{ id: "lampas-resources", filename: "Lampas.zip" }]);
+    fs.mkdirSync(path.join(gameDir, "resourcepacks"));
+    fs.writeFileSync(path.join(gameDir, "resourcepacks", "Lampas.zip"), "x");
+    writeOptions(["vanilla", "file/Lampas.zip"]);
+    const source = writePack("Faithful.zip");
+
+    const listing = ResourcePackManager.add([source]);
+
+    expect(
+      fs.existsSync(path.join(gameDir, "resourcepacks", "Faithful.zip")),
+    ).toBe(true);
+    expect(optionsList("resourcePacks")).toEqual([
+      "vanilla",
+      "file/Faithful.zip",
+      "file/Lampas.zip",
+    ]);
+    expect(optionsList("incompatibleResourcePacks")).toBeUndefined();
+    expect(listing).toEqual({
+      optionsReadable: true,
+      gameOptionsExist: true,
+      packs: [
+        {
+          filename: "Lampas.zip",
+          id: "lampas-resources",
+          source: "pack",
+          enabled: true,
+          installed: true,
+          size: 1,
+        },
+        {
+          filename: "Faithful.zip",
+          source: "custom",
+          enabled: true,
+          installed: true,
+          size: fs.statSync(source).size,
+          compatibility: "compatible",
+        },
+      ],
+    });
+  });
+
+  test("a pack made for an older version is turned on through incompatibleResourcePacks", () => {
+    writeRelease([]);
+    writeOptions();
+    const listing = ResourcePackManager.add([
+      writePack("Classic.zip", { pack_format: 34 }),
+    ]);
+    expect(optionsList("resourcePacks")).toEqual([
+      "vanilla",
+      "file/Classic.zip",
+    ]);
+    expect(optionsList("incompatibleResourcePacks")).toEqual([
+      "file/Classic.zip",
+    ]);
+    expect(listing.packs[0]).toMatchObject({
+      enabled: true,
+      compatibility: "old",
+    });
+
+    ResourcePackManager.setEnabled("Classic.zip", false);
+    expect(optionsList("resourcePacks")).toEqual(["vanilla"]);
+    expect(optionsList("incompatibleResourcePacks")).toEqual([]);
+  });
+
+  test("before the first Play the pack is added but stays off, and options.txt is not created", () => {
+    const listing = ResourcePackManager.add([writePack("Early.zip")]);
+    expect(
+      fs.existsSync(path.join(gameDir, "resourcepacks", "Early.zip")),
+    ).toBe(true);
+    expect(fs.existsSync(path.join(gameDir, "options.txt"))).toBe(false);
+    expect(listing.gameOptionsExist).toBe(false);
+    expect(listing.message).toContain("Press Play once");
+    expect(listing.packs[0].enabled).toBe(false);
+    expect(() => ResourcePackManager.setEnabled("Early.zip", true)).toThrow(
+      "Press Play once",
+    );
+  });
+
+  test("turns a player pack off and on, and removes it from disk and options.txt", () => {
+    writeOptions();
+    ResourcePackManager.add([writePack("Mine.zip")]);
+
+    let listing = ResourcePackManager.setEnabled("Mine.zip", false);
+    expect(listing.packs[0].enabled).toBe(false);
+    expect(optionsList("resourcePacks")).toEqual(["vanilla"]);
+
+    listing = ResourcePackManager.setEnabled("Mine.zip", true);
+    expect(listing.packs[0].enabled).toBe(true);
+
+    listing = ResourcePackManager.remove("Mine.zip");
+    expect(listing.packs).toEqual([]);
+    expect(optionsList("resourcePacks")).toEqual(["vanilla"]);
+    expect(fs.existsSync(path.join(gameDir, "resourcepacks", "Mine.zip"))).toBe(
+      false,
+    );
+    expect(ConfigManager.get().customResourcePacks).toEqual([]);
+  });
+
+  test("re-adding a pack under another letter case moves its options entry to the new name", () => {
+    writeOptions();
+    ResourcePackManager.add([writePack("faithful.zip")]);
+    const listing = ResourcePackManager.add([writePack("Faithful.zip")]);
+    expect(ConfigManager.get().customResourcePacks?.[0]?.filename).toBe(
+      "Faithful.zip",
+    );
+    expect(optionsList("resourcePacks")).toEqual([
+      "vanilla",
+      "file/Faithful.zip",
+    ]);
+    expect(listing.packs).toHaveLength(1);
+  });
+
+  test("only the player's own packs can be turned on or off", () => {
+    writeRelease([{ id: "lampas-resources", filename: "Lampas.zip" }]);
+    expect(() => ResourcePackManager.setEnabled("Lampas.zip", false)).toThrow(
+      "Unknown local resource pack",
+    );
+    expect(() => ResourcePackManager.remove("Lampas.zip")).toThrow(
+      "Unknown local resource pack",
+    );
+  });
+
+  test("a player pack that a later release ships under the same name is the server's", () => {
+    writeOptions();
+    ResourcePackManager.add([writePack("Shared.zip")]);
+    writeRelease([{ id: "shared", filename: "Shared.zip" }]);
+
+    const listing = ResourcePackManager.list();
+    expect(listing.packs.map((p) => `${p.source}:${p.filename}`)).toEqual([
+      "pack:Shared.zip",
+    ]);
+    expect(() => ResourcePackManager.remove("Shared.zip")).toThrow(
+      "now one of the server's resource packs",
+    );
+    expect(() => ResourcePackManager.setEnabled("Shared.zip", false)).toThrow(
+      "now one of the server's resource packs",
+    );
+    expect(
+      fs.existsSync(path.join(gameDir, "resourcepacks", "Shared.zip")),
+    ).toBe(true);
+  });
+
+  test("refuses a pack named like one of the server's, even before it is downloaded", () => {
+    writeRelease([{ id: "lampas-resources", filename: "Lampas.zip" }]);
+    expect(() => ResourcePackManager.add([writePack("Lampas.zip")])).toThrow(
+      "same name as one of the server's resource packs",
+    );
+    expect(
+      fs.existsSync(path.join(gameDir, "resourcepacks", "Lampas.zip")),
+    ).toBe(false);
+  });
+
+  test("refuses archives that are not resource packs and leaves nothing behind", () => {
+    const good = writePack("Good.zip");
+    const nestedDir = fs.mkdtempSync(path.join(testRoot, "rp-src-"));
+    const nested = path.join(nestedDir, "Folder.zip");
+    fs.writeFileSync(
+      nested,
+      zipSync({ "Folder/pack.mcmeta": new TextEncoder().encode("{}") }),
+    );
+    expect(() => ResourcePackManager.add([good, nested])).toThrow(
+      "pack.mcmeta inside a folder",
+    );
+    expect(fs.readdirSync(path.join(gameDir, "resourcepacks"))).toEqual([]);
+    expect(ConfigManager.get().customResourcePacks).toEqual([]);
+  });
+
+  test("refuses to take over a file already in resourcepacks/", () => {
+    fs.mkdirSync(path.join(gameDir, "resourcepacks"));
+    fs.writeFileSync(path.join(gameDir, "resourcepacks", "Old.zip"), "x");
+    expect(() => ResourcePackManager.add([writePack("Old.zip")])).toThrow(
+      "not a launcher-managed local resource pack",
+    );
+  });
+
+  test("marks a player pack whose file is gone as not installed", () => {
+    writeOptions();
+    ResourcePackManager.add([writePack("Gone.zip")]);
+    fs.rmSync(path.join(gameDir, "resourcepacks", "Gone.zip"));
+    expect(ResourcePackManager.list().packs[0]).toMatchObject({
+      filename: "Gone.zip",
+      installed: false,
+    });
   });
 });

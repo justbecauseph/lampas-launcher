@@ -1,6 +1,7 @@
 import type { RendererSettingsDto, RendererUserProfile } from "./types";
 import { initConsoleView } from "./views/console-view";
 import { initModsView } from "./views/mods-view";
+import { initResourcePacksView } from "./views/resource-packs-view";
 import { initServerStatusView } from "./views/server-status-view";
 import { initAuthView } from "./views/auth-view";
 import { initSettingsView, showPendingToast } from "./views/settings-view";
@@ -39,6 +40,9 @@ function initNavigation(): (tabId: string) => void {
   const navMods = document.getElementById(
     "nav-mods",
   ) as HTMLButtonElement | null;
+  const navResources = document.getElementById(
+    "nav-resources",
+  ) as HTMLButtonElement | null;
   const navConsole = document.getElementById(
     "nav-console",
   ) as HTMLButtonElement | null;
@@ -48,6 +52,9 @@ function initNavigation(): (tabId: string) => void {
 
   const tabPlay = document.getElementById("tab-play") as HTMLElement | null;
   const tabMods = document.getElementById("tab-mods") as HTMLElement | null;
+  const tabResources = document.getElementById(
+    "tab-resources",
+  ) as HTMLElement | null;
   const tabConsole = document.getElementById(
     "tab-console",
   ) as HTMLElement | null;
@@ -61,6 +68,7 @@ function initNavigation(): (tabId: string) => void {
   > = {
     "tab-play": { nav: navPlay, tab: tabPlay },
     "tab-mods": { nav: navMods, tab: tabMods },
+    "tab-resources": { nav: navResources, tab: tabResources },
     "tab-console": { nav: navConsole, tab: tabConsole },
     "tab-settings": { nav: navSettings, tab: tabSettings },
   };
@@ -79,6 +87,7 @@ function initNavigation(): (tabId: string) => void {
 
   navPlay?.addEventListener("click", () => switchToTab("tab-play"));
   navMods?.addEventListener("click", () => switchToTab("tab-mods"));
+  navResources?.addEventListener("click", () => switchToTab("tab-resources"));
   navConsole?.addEventListener("click", () => switchToTab("tab-console"));
   navSettings?.addEventListener("click", () => switchToTab("tab-settings"));
 
@@ -178,6 +187,8 @@ async function startApp(): Promise<void> {
     externalImages: () => Boolean(activeConfig.externalImages),
   });
 
+  const disposeResourcePacks = initResourcePacksView({ showToast });
+
   const disposeUpdates = initUpdateView();
 
   // Initialize Server Status View
@@ -233,6 +244,7 @@ async function startApp(): Promise<void> {
   window.addEventListener("beforeunload", () => {
     consoleView.dispose();
     disposeMods();
+    disposeResourcePacks();
     disposeServerStatus();
     disposeUpdates();
     settingsView.dispose();
