@@ -219,10 +219,10 @@ type MissingKnownConfigKey = Exclude<
   PersistedConfigKey,
   (typeof KNOWN_CONFIG_KEY_LIST)[number]
 >;
-const knownConfigKeysAreExhaustive: [MissingKnownConfigKey] extends [never]
-  ? true
-  : never = true;
-void knownConfigKeysAreExhaustive;
+type AssertTrue<T extends true> = T;
+export type KnownConfigKeysAreExhaustive = AssertTrue<
+  [MissingKnownConfigKey] extends [never] ? true : false
+>;
 
 const KNOWN_CONFIG_KEYS: ReadonlySet<string> = new Set(KNOWN_CONFIG_KEY_LIST);
 
@@ -543,8 +543,9 @@ export class ConfigManager {
     const current = { ...this.get() };
 
     // Security invariant: sessionPortalUrl cannot be forged or modified via generic set()
-    // Evaluated for its effect only: throws on a non-object newConfig, as before.
-    void ("sessionPortalUrl" in newConfig);
+    if (newConfig === null || typeof newConfig !== "object") {
+      throw new TypeError("Launcher settings must be an object.");
+    }
     const sanitizedConfig = { ...newConfig };
     delete (sanitizedConfig as any).sessionPortalUrl;
     delete (sanitizedConfig as any).token;
