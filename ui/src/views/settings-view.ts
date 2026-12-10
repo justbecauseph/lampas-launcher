@@ -124,6 +124,9 @@ export function initSettingsView(options: SettingsViewOptions): {
   const settingCloseOnGameStart = document.getElementById(
     "setting-close-on-game-start",
   ) as HTMLInputElement | null;
+  const settingTrayOnGameStart = document.getElementById(
+    "setting-tray-on-game-start",
+  ) as HTMLInputElement | null;
   const settingSkipAutoJoin = document.getElementById(
     "setting-skip-auto-join",
   ) as HTMLInputElement | null;
@@ -375,6 +378,8 @@ export function initSettingsView(options: SettingsViewOptions): {
       settingExternalImages.checked = Boolean(config.externalImages);
     if (settingCloseOnGameStart)
       settingCloseOnGameStart.checked = Boolean(config.closeOnGameStart);
+    if (settingTrayOnGameStart)
+      settingTrayOnGameStart.checked = Boolean(config.trayOnGameStart);
     if (settingSkipAutoJoin)
       settingSkipAutoJoin.checked = Boolean(config.skipAutoJoin);
 
@@ -480,26 +485,39 @@ export function initSettingsView(options: SettingsViewOptions): {
     };
   }
 
-  if (settingCloseOnGameStart) {
-    settingCloseOnGameStart.onchange = async () => {
+  // Closing the launcher and moving it to the tray exclude each other; the
+  // main process turns the other one off, so both toggles follow its answer.
+  const showGameStartActions = (config: RendererSettingsDto | null) => {
+    if (settingCloseOnGameStart)
+      settingCloseOnGameStart.checked = Boolean(config?.closeOnGameStart);
+    if (settingTrayOnGameStart)
+      settingTrayOnGameStart.checked = Boolean(config?.trayOnGameStart);
+  };
+  const bindGameStartAction = (
+    input: HTMLInputElement | null,
+    key: "closeOnGameStart" | "trayOnGameStart",
+  ) => {
+    if (!input) return;
+    input.onchange = async () => {
       try {
         const updated = await window.lampas.config.set({
-          closeOnGameStart: settingCloseOnGameStart.checked,
+          [key]: input.checked,
         });
         currentConfig = updated;
+        showGameStartActions(updated);
         onConfigChanged(updated);
         flashSaved();
       } catch (err: any) {
-        settingCloseOnGameStart.checked = Boolean(
-          currentConfig?.closeOnGameStart,
-        );
+        showGameStartActions(currentConfig);
         showToast(
           `Couldn't change this setting: ${formatFriendlyError(err)}`,
           "error",
         );
       }
     };
-  }
+  };
+  bindGameStartAction(settingCloseOnGameStart, "closeOnGameStart");
+  bindGameStartAction(settingTrayOnGameStart, "trayOnGameStart");
 
   if (settingSkipAutoJoin) {
     settingSkipAutoJoin.onchange = async () => {

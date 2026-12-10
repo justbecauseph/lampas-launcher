@@ -982,6 +982,27 @@
               <div class="settings-row flex items-center justify-between gap-4">
                 <div>
                   <label
+                    for="setting-tray-on-game-start"
+                    class="settings-label cursor-pointer"
+                    >Move the launcher to the tray once Minecraft starts</label
+                  >
+                  <p class="settings-help">
+                    Frees most of the launcher's memory while you play, and
+                    brings it back when Minecraft closes or you click the tray
+                    icon. Crash notices still show; game output from while it
+                    was in the tray is only in the Minecraft log. Turning this
+                    on turns off closing the launcher.
+                  </p>
+                </div>
+                <label class="toggle-switch mod-switch">
+                  <input id="setting-tray-on-game-start" type="checkbox" />
+                  <span></span>
+                </label>
+              </div>
+
+              <div class="settings-row flex items-center justify-between gap-4">
+                <div>
+                  <label
                     for="setting-skip-auto-join"
                     class="settings-label cursor-pointer"
                     >Don't join the server automatically</label

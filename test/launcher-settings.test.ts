@@ -322,6 +322,32 @@ describe("launcher settings", () => {
     expect(ConfigManager.get().skipAutoJoin).toBe(false);
   });
 
+  test("moving the launcher to the tray once Minecraft starts is off by default", () => {
+    ConfigManager.resetForTesting();
+    expect(ConfigManager.get().trayOnGameStart).toBe(false);
+  });
+
+  test("turning on trayOnGameStart turns off closeOnGameStart, and the reverse", () => {
+    ConfigManager.set({ closeOnGameStart: true });
+    let config = ConfigManager.set({ trayOnGameStart: true });
+    expect(config.trayOnGameStart).toBe(true);
+    expect(config.closeOnGameStart).toBe(false);
+
+    ConfigManager.resetForTesting();
+    config = ConfigManager.get();
+    expect(config.trayOnGameStart).toBe(true);
+    expect(config.closeOnGameStart).toBe(false);
+
+    config = ConfigManager.set({ closeOnGameStart: true });
+    expect(config.closeOnGameStart).toBe(true);
+    expect(config.trayOnGameStart).toBe(false);
+
+    // Turning one off leaves the other off.
+    config = ConfigManager.set({ closeOnGameStart: false });
+    expect(config.closeOnGameStart).toBe(false);
+    expect(config.trayOnGameStart).toBe(false);
+  });
+
   test("closeOnGameStart set to true persists across re-reading from disk", () => {
     ConfigManager.set({ closeOnGameStart: true });
     expect(ConfigManager.get().closeOnGameStart).toBe(true);
@@ -510,6 +536,24 @@ describe("config.json shape validation on load", () => {
     );
   });
 
+  test("drops a non-boolean trayOnGameStart and loads the default off", () => {
+    for (const bad of ["yes", "true", 1, 0, null, ["true"]]) {
+      expect(loadFromDisk({ trayOnGameStart: bad }).trayOnGameStart).toBe(
+        false,
+      );
+    }
+    expect(loadFromDisk({ trayOnGameStart: true }).trayOnGameStart).toBe(true);
+  });
+
+  test("a config file with both closeOnGameStart and trayOnGameStart on keeps only the close", () => {
+    const config = loadFromDisk({
+      closeOnGameStart: true,
+      trayOnGameStart: true,
+    });
+    expect(config.closeOnGameStart).toBe(true);
+    expect(config.trayOnGameStart).toBe(false);
+  });
+
   test("drops a non-boolean skipAutoJoin and loads the default off", () => {
     for (const bad of ["yes", "true", 1, 0, null, ["true"]]) {
       expect(loadFromDisk({ skipAutoJoin: bad }).skipAutoJoin).toBe(false);
@@ -582,6 +626,7 @@ describe("config.json shape validation on load", () => {
       noSync: true,
       externalImages: false,
       closeOnGameStart: true,
+      trayOnGameStart: false,
       skipAutoJoin: true,
     };
 

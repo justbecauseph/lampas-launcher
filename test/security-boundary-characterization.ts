@@ -295,6 +295,7 @@ class MockBrowserWindow {
     this.webContents.url = `file:///${path.resolve(file).replace(/\\/g, "/")}`;
   }
   show() {}
+  focus() {}
   on() {
     return this;
   }
@@ -303,6 +304,27 @@ class MockBrowserWindow {
   }
   constructor() {
     MockBrowserWindow.allWindows.push(this);
+  }
+}
+
+class MockTray {
+  static instances: MockTray[] = [];
+  destroyed = false;
+  contextMenu: any = null;
+  private listeners = new Map<string, Function>();
+  constructor() {
+    MockTray.instances.push(this);
+  }
+  setToolTip() {}
+  setContextMenu(menu: any) {
+    this.contextMenu = menu;
+  }
+  on(event: string, fn: Function) {
+    this.listeners.set(event, fn);
+    return this;
+  }
+  destroy() {
+    this.destroyed = true;
   }
 }
 
@@ -445,7 +467,17 @@ mock.module("electron", () => ({
     },
   },
   shell: mockShell,
-  nativeImage: { createFromPath: () => ({}) },
+  nativeImage: {
+    createFromPath: () => ({
+      isEmpty: () => false,
+      resize() {
+        return this;
+      },
+    }),
+    createEmpty: () => ({ isEmpty: () => true }),
+  },
+  Tray: MockTray,
+  Menu: { buildFromTemplate: (template: any[]) => template },
   dialog: mockDialog,
 }));
 
@@ -5359,6 +5391,67 @@ try {
             child.emit("exit", 0);
             child.emit("close", 0);
             ConfigManager.set({ closeOnGameStart: false });
+          }
+        },
+      );
+
+      await runTest(
+        "[trayOnGameStart] on: the launcher moves to the tray instead of quitting, and comes back when Minecraft exits",
+        async () => {
+          ConfigManager.set({ trayOnGameStart: true });
+          mockAppQuit.mockClear();
+          MockTray.instances = [];
+          const destroySpy = spyOn(MockBrowserWindow.prototype, "destroy");
+          const child = await startGame();
+          try {
+            writeGameOutput(child, soundEngineLine);
+            await sleepFor(closeWaitMs);
+            if (quitCount() !== 0) {
+              throw new Error(
+                `Expected no app.quit with trayOnGameStart on, got ${quitCount()}`,
+              );
+            }
+            if (MockTray.instances.length !== 1) {
+              throw new Error(
+                `Expected one tray icon, got ${MockTray.instances.length}`,
+              );
+            }
+            if (destroySpy.mock.calls.length !== 1) {
+              throw new Error(
+                `Expected the launcher window destroyed once, got ${destroySpy.mock.calls.length}`,
+              );
+            }
+            // config:set accepts trayOnGameStart alone while Minecraft runs.
+            const dto = await ipcHandlers.get("config:set")!(
+              {},
+              { trayOnGameStart: true },
+            );
+            if (
+              dto.trayOnGameStart !== true ||
+              dto.closeOnGameStart !== false
+            ) {
+              throw new Error(
+                `Expected trayOnGameStart accepted while the game runs, got ${JSON.stringify(dto)}`,
+              );
+            }
+            child.emit("exit", 0);
+            child.emit("close", 0);
+            await sleepFor(closeWaitMs);
+            if (!MockTray.instances[0].destroyed) {
+              throw new Error(
+                "Expected the tray icon removed after Minecraft exited",
+              );
+            }
+            if (quitCount() !== 0) {
+              throw new Error(
+                `Expected the launcher to keep running after Minecraft exited, got ${quitCount()} app.quit calls`,
+              );
+            }
+          } finally {
+            destroySpy.mockRestore();
+            child.emit("exit", 0);
+            child.emit("close", 0);
+            ConfigManager.set({ trayOnGameStart: false });
           }
         },
       );

@@ -205,6 +205,95 @@ describe("Phase 2 — BoundedLogBatchTransport (Flow Control & Backpressure)", (
     transport.close();
   });
 
+  test("resetReceiver abandons a batch the destroyed window never acknowledged, so a new window receives logs", () => {
+    const sent: Array<{ receiver: number; batchId: number; dropped: number }> =
+      [];
+    const makeWin = (id: number): any => ({
+      isDestroyed: () => false,
+      webContents: {
+        id,
+        isDestroyed: () => false,
+        send: (channel: string, payload: any) => {
+          if (channel === "game:logBatch") {
+            sent.push({
+              receiver: id,
+              batchId: payload.batchId,
+              dropped: payload.dropped,
+            });
+          }
+        },
+      },
+    });
+    let win: any = makeWin(1);
+    const transport = new BoundedLogBatchTransport(() => win, {
+      intervalMs: 10,
+      maxBatchSize: 2,
+    });
+    const entry = (message: string): GameLogEntry => ({
+      level: "INFO",
+      message,
+      timestamp: "12:00:00",
+    });
+
+    // Window 1 gets a batch and is destroyed before acknowledging it.
+    transport.push(entry("a"));
+    transport.push(entry("b"));
+    expect(sent).toEqual([{ receiver: 1, batchId: 1, dropped: 0 }]);
+    transport.push(entry("c"));
+    win = null;
+    transport.resetReceiver();
+    expect(transport.getPendingCount()).toBe(0);
+
+    // Window 2 is created later and receives new lines.
+    win = makeWin(2);
+    transport.push(entry("d"));
+    transport.push(entry("e"));
+    expect(sent[sent.length - 1]).toEqual({
+      receiver: 2,
+      batchId: 2,
+      dropped: 0,
+    });
+
+    transport.close();
+  });
+
+  test("a window that is not ready yet gets no batch, and delivery starts once it is", async () => {
+    const sent: string[][] = [];
+    const win: any = {
+      isDestroyed: () => false,
+      webContents: {
+        id: 1,
+        isDestroyed: () => false,
+        send: (channel: string, payload: any) => {
+          if (channel === "game:logBatch") {
+            sent.push(payload.entries.map((e: GameLogEntry) => e.message));
+          }
+        },
+      },
+    };
+    let ready = false;
+    const transport = new BoundedLogBatchTransport(() => (ready ? win : null), {
+      intervalMs: 5,
+      maxBatchSize: 10,
+    });
+    const entry = (message: string): GameLogEntry => ({
+      level: "INFO",
+      message,
+      timestamp: "12:00:00",
+    });
+
+    transport.push(entry("during load"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(sent).toEqual([]);
+
+    ready = true;
+    transport.push(entry("after load"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(sent).toEqual([["after load"]]);
+
+    transport.close();
+  });
+
   test("hidden/unresponsive renderer: bounds queue capacity without timeout credit, then delivers on recovery", () => {
     const dispatchedBatches: Array<{
       batchId: number;

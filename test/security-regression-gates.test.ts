@@ -455,6 +455,12 @@ describe("Phase 2 Regression Gate — IPC Narrowing & Renderer Lockdown (SEC-02)
     expect(() =>
       validateConfigSet({ closeOnGameStart: "true" as any }),
     ).toThrow("closeOnGameStart must be a boolean");
+    expect(() => validateConfigSet({ trayOnGameStart: "true" as any })).toThrow(
+      "trayOnGameStart must be a boolean",
+    );
+    expect(() =>
+      validateConfigSet({ closeOnGameStart: true, trayOnGameStart: true }),
+    ).toThrow("closeOnGameStart and trayOnGameStart cannot both be on");
     expect(() => validateConfigSet({ skipAutoJoin: "true" as any })).toThrow(
       "skipAutoJoin must be a boolean",
     );
@@ -485,6 +491,9 @@ describe("Phase 2 Regression Gate — IPC Narrowing & Renderer Lockdown (SEC-02)
     expect(sanitized.skipAutoJoin).toBe(true);
     expect(sanitized.javaPath).toBe("C:\\Java\\bin\\java.exe");
     expect(sanitized.javaArgs).toBe("-Xmx8G -XX:+UseG1GC");
+    expect(
+      validateConfigSet({ trayOnGameStart: true, closeOnGameStart: false }),
+    ).toEqual({ trayOnGameStart: true, closeOnGameStart: false });
   });
 });
 

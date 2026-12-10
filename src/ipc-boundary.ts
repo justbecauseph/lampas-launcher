@@ -1158,6 +1158,7 @@ const ALLOWED_CONFIG_KEYS = new Set([
   "javaArgs",
   "externalImages",
   "closeOnGameStart",
+  "trayOnGameStart",
   "skipAutoJoin",
 ]);
 
@@ -1247,6 +1248,22 @@ export function validateConfigSet(payload: unknown): UpdateSettingsDto {
       throw new IpcValidationError("closeOnGameStart must be a boolean.");
     }
     sanitized.closeOnGameStart = raw.closeOnGameStart;
+  }
+
+  if (raw.trayOnGameStart !== undefined) {
+    if (typeof raw.trayOnGameStart !== "boolean") {
+      throw new IpcValidationError("trayOnGameStart must be a boolean.");
+    }
+    sanitized.trayOnGameStart = raw.trayOnGameStart;
+  }
+
+  if (
+    sanitized.closeOnGameStart === true &&
+    sanitized.trayOnGameStart === true
+  ) {
+    throw new IpcValidationError(
+      "closeOnGameStart and trayOnGameStart cannot both be on.",
+    );
   }
 
   if (raw.skipAutoJoin !== undefined) {

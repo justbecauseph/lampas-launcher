@@ -333,6 +333,24 @@ export class BoundedLogBatchTransport {
   }
 
   /**
+   * Called when the receiving window is destroyed or replaced. A batch in
+   * flight to it will never be acknowledged, so it is abandoned, and the
+   * queue and drop tally are cleared: a new window starts with an empty
+   * console and never saw those lines.
+   */
+  resetReceiver(): void {
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    this.inFlightBatch = null;
+    this.queue = [];
+    this.queueBytes = 0;
+    this.droppedCount = 0;
+    this.droppedBytes = 0;
+  }
+
+  /**
    * Permanently closes the transport upon application shutdown.
    * Obeys batch and outstanding-delivery limits: does not dispatch if a delivery is in-flight,
    * and dispatches at most one final batch obeying limits.

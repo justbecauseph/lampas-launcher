@@ -1,4 +1,12 @@
-import { app, BrowserWindow, dialog, nativeImage, shell } from "electron";
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  Menu,
+  nativeImage,
+  shell,
+  Tray,
+} from "electron";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
@@ -69,12 +77,50 @@ import type {
 } from "./types";
 
 let mainWindow: BrowserWindow | null = null;
+/** Present only while the launcher waits in the tray with its window destroyed. */
+let launcherTray: Tray | null = null;
+/**
+ * Exit code of a game that ended while the launcher was in the tray. The
+ * window rebuilt for it has no listener yet when the game exits, so the code
+ * is sent once that window has loaded.
+ */
+let pendingTrayGameExit: { code: number | null } | null = null;
 const launcherUpdateChecker = new LauncherUpdateChecker(() => app.getVersion());
 let logTransport: BoundedLogBatchTransport | null = null;
 let adoptionAnnounced = false;
 
 function safeSend(channel: string, ...args: any[]): void {
   safeSendToWindow(mainWindow, channel, ...args);
+}
+
+/**
+ * The launcher window, once its document has loaded. A window rebuilt from the
+ * tray while Minecraft runs is still loading when game output arrives; a log
+ * batch sent then reaches no listener, is never acknowledged, and would stop
+ * the log transport for the life of that window.
+ */
+function loadedMainWindow(): BrowserWindow | null {
+  if (!mainWindow || mainWindow.isDestroyed()) return null;
+  return mainWindow.webContents.isLoading() ? null : mainWindow;
+}
+
+/**
+ * Tells the launcher window that Minecraft exited. From the tray, the window
+ * is rebuilt first; a window still loading gets the message once it has
+ * loaded, so the crash notice is not lost.
+ */
+function sendGameExit(code: number | null): void {
+  if (launcherTray) {
+    restoreLauncherFromTray({ code });
+    return;
+  }
+  if (mainWindow && !mainWindow.isDestroyed() && !loadedMainWindow()) {
+    mainWindow.webContents.once("did-finish-load", () => {
+      safeSend("game:exit", code);
+    });
+    return;
+  }
+  safeSend("game:exit", code);
 }
 
 function toRendererSettingsDto(config: LauncherConfig): RendererSettingsDto {
@@ -91,18 +137,26 @@ function toRendererSettingsDto(config: LauncherConfig): RendererSettingsDto {
     noSync: config.noSync,
     externalImages: Boolean(config.externalImages),
     closeOnGameStart: Boolean(config.closeOnGameStart),
+    trayOnGameStart: Boolean(config.trayOnGameStart),
     skipAutoJoin: Boolean(config.skipAutoJoin),
   };
 }
 
+/** Settings only the launcher reads, never the running game. */
+const GAME_START_ACTION_KEYS: ReadonlySet<string> = new Set([
+  "closeOnGameStart",
+  "trayOnGameStart",
+]);
+
 /**
  * Settings changes are refused while Minecraft runs, except a payload that is
- * only closeOnGameStart: the launcher reads that setting alone, so the player
- * can change it during the load. Any other key keeps the full guard.
+ * only closeOnGameStart and trayOnGameStart: the launcher reads those alone,
+ * so the player can change them during the load. Any other key keeps the full
+ * guard.
  */
 function assertCanUpdateSettings(payload: UpdateSettingsDto): void {
   const keys = Object.keys(payload);
-  if (keys.length === 1 && keys[0] === "closeOnGameStart") {
+  if (keys.length > 0 && keys.every((key) => GAME_START_ACTION_KEYS.has(key))) {
     OperationCoordinator.assertCanMutateWhileGameRuns("update configuration");
     return;
   }
@@ -146,12 +200,14 @@ function cancelCloseAfterGameStart(): void {
 }
 
 /**
- * Quits the launcher when the wait ends, if the player has turned on
- * closeOnGameStart and Minecraft is still running. The game is detached, so it
- * keeps running and the next launcher start adopts it.
+ * When the wait ends and Minecraft is still running, quits the launcher if the
+ * player turned on closeOnGameStart, or moves it to the tray if they turned on
+ * trayOnGameStart. The game is detached, so after a quit it keeps running and
+ * the next launcher start adopts it.
  */
 function closeLauncherAfterGameStart(): void {
-  if (!ConfigManager.get().closeOnGameStart) return;
+  const config = ConfigManager.get();
+  if (!config.closeOnGameStart && !config.trayOnGameStart) return;
   if (!GameRunner.isGameRunning()) return;
   if (OperationCoordinator.isBusy()) {
     LauncherLogger.info(
@@ -159,10 +215,80 @@ function closeLauncherAfterGameStart(): void {
     );
     return;
   }
+  if (config.closeOnGameStart) {
+    LauncherLogger.info(
+      "Minecraft has started; closing the launcher as set in Settings",
+    );
+    app.quit();
+    return;
+  }
   LauncherLogger.info(
-    "Minecraft has started; closing the launcher as set in Settings",
+    "Minecraft has started; moving the launcher to the tray as set in Settings",
   );
-  app.quit();
+  moveLauncherToTray();
+}
+
+function launcherIconPath(): string {
+  return path.join(__dirname, "../assets/lampas.png");
+}
+
+/**
+ * Destroys the launcher window and leaves a tray icon, so the renderer
+ * process and its memory are released while Minecraft runs. The main process
+ * keeps running: it still watches the game and brings the window back when
+ * the game exits or the player clicks the icon.
+ */
+function moveLauncherToTray(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (!launcherTray) {
+    const iconPath = launcherIconPath();
+    let icon = fs.existsSync(iconPath)
+      ? nativeImage.createFromPath(iconPath)
+      : nativeImage.createEmpty();
+    // lampas.png is full size; the tray shows a small icon.
+    if (!icon.isEmpty()) icon = icon.resize({ width: 32, height: 32 });
+    launcherTray = new Tray(icon);
+    launcherTray.setToolTip("Lampas Launcher (Minecraft is running)");
+    launcherTray.setContextMenu(
+      Menu.buildFromTemplate([
+        {
+          label: "Open Lampas Launcher",
+          click: () => restoreLauncherFromTray(),
+        },
+        { type: "separator" },
+        {
+          label: "Quit launcher (Minecraft keeps running)",
+          click: () => app.quit(),
+        },
+      ]),
+    );
+    launcherTray.on("click", () => restoreLauncherFromTray());
+  }
+  // The tray exists before the window goes, so window-all-closed sees it and
+  // does not quit the launcher.
+  mainWindow.destroy();
+}
+
+function destroyLauncherTray(): void {
+  if (!launcherTray) return;
+  launcherTray.destroy();
+  launcherTray = null;
+}
+
+/**
+ * Rebuilds the launcher window from the tray. With gameExit, the window is
+ * told that Minecraft exited once it has loaded, so a crash still shows.
+ */
+function restoreLauncherFromTray(gameExit?: { code: number | null }): void {
+  if (!launcherTray) return;
+  destroyLauncherTray();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.show();
+    mainWindow.focus();
+    return;
+  }
+  pendingTrayGameExit = gameExit ?? null;
+  createWindow();
 }
 
 const cosmeticImageBroker = new CosmeticImageBroker({
@@ -196,7 +322,7 @@ function toRendererUserProfile(
 }
 
 function createWindow() {
-  const iconPath = path.join(__dirname, "../assets/lampas.png");
+  const iconPath = launcherIconPath();
   const appIcon = fs.existsSync(iconPath)
     ? nativeImage.createFromPath(iconPath)
     : undefined;
@@ -306,9 +432,18 @@ function createWindow() {
     mainWindow?.show();
   });
 
+  if (pendingTrayGameExit) {
+    const gameExit = pendingTrayGameExit;
+    pendingTrayGameExit = null;
+    mainWindow.webContents.once("did-finish-load", () => {
+      safeSend("game:exit", gameExit.code);
+    });
+  }
+
   mainWindow.on("closed", () => {
     mainWindow = null;
     IpcBoundary.setMainWindow(null);
+    logTransport?.resetReceiver();
   });
 
   // Packaged vs development renderer loading (installed AFTER all security protections)
@@ -366,6 +501,10 @@ if (!hasSingleInstanceLock) {
   app.quit();
 } else {
   app.on("second-instance", () => {
+    if (launcherTray) {
+      restoreLauncherFromTray();
+      return;
+    }
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show();
@@ -422,7 +561,7 @@ void app.whenReady().then(async () => {
       LauncherLogger.info(
         "Minecraft process from a previous launcher session exited",
       );
-      safeSend("game:exit", code);
+      sendGameExit(code);
     })
       .then((adopted) => {
         if (adopted) {
@@ -441,7 +580,7 @@ void app.whenReady().then(async () => {
 
   createWindow();
 
-  logTransport = new BoundedLogBatchTransport(() => mainWindow);
+  logTransport = new BoundedLogBatchTransport(loadedMainWindow);
   registerSecureListener("game:logAck", IpcSchemas.logAck, (event, data) => {
     const targetId = mainWindow?.webContents?.id;
     if (targetId === undefined || event.sender.id !== targetId) {
@@ -1576,7 +1715,7 @@ void app.whenReady().then(async () => {
           cancelCloseAfterGameStart();
           logTransport?.flushSession();
           LauncherLogger.info(`Minecraft process exited with code ${code}`);
-          safeSend("game:exit", code);
+          sendGameExit(code);
         },
         undefined,
       );
@@ -1779,6 +1918,8 @@ void app.whenReady().then(async () => {
 });
 
 app.on("window-all-closed", () => {
+  // Moving to the tray destroys the only window; the launcher keeps running.
+  if (launcherTray) return;
   if (process.platform !== "darwin") {
     app.quit();
   }
@@ -1789,6 +1930,7 @@ app.on("before-quit", async (event) => {
   if (isQuitting) return;
   event.preventDefault();
   isQuitting = true;
+  destroyLauncherTray();
   LauncherAuth.cancelLogin();
   GameRunner.releaseForShutdown();
   try {

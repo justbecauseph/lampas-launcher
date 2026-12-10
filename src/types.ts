@@ -61,6 +61,7 @@ export interface LauncherConfig {
   noSync?: boolean;
   externalImages?: boolean;
   closeOnGameStart?: boolean;
+  trayOnGameStart?: boolean;
   skipAutoJoin?: boolean;
   token?: string;
   refreshToken?: string;
@@ -327,6 +328,7 @@ export interface RendererSettingsDto {
   noSync?: boolean;
   externalImages: boolean;
   closeOnGameStart: boolean;
+  trayOnGameStart: boolean;
   skipAutoJoin: boolean;
 }
 
@@ -384,6 +386,7 @@ export interface UpdateSettingsDto {
   javaArgs?: string;
   externalImages?: boolean;
   closeOnGameStart?: boolean;
+  trayOnGameStart?: boolean;
   skipAutoJoin?: boolean;
 }
 

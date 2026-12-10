@@ -149,6 +149,7 @@ const DEFAULT_CONFIG: LauncherConfig = {
   noSync: false,
   externalImages: true,
   closeOnGameStart: false,
+  trayOnGameStart: false,
   skipAutoJoin: false,
 };
 
@@ -212,6 +213,7 @@ const KNOWN_CONFIG_KEY_LIST = [
   "noSync",
   "externalImages",
   "closeOnGameStart",
+  "trayOnGameStart",
   "skipAutoJoin",
 ] as const satisfies readonly PersistedConfigKey[];
 
@@ -314,6 +316,7 @@ function sanitizeLoadedConfig(parsed: unknown): {
     "noSync",
     "externalImages",
     "closeOnGameStart",
+    "trayOnGameStart",
     "skipAutoJoin",
   ] as const) {
     if (!has(key)) continue;
@@ -541,6 +544,10 @@ export class ConfigManager {
     loaded.noSync = Boolean(loaded.noSync);
     loaded.externalImages = Boolean(loaded.externalImages);
     loaded.closeOnGameStart = Boolean(loaded.closeOnGameStart);
+    // The two settings exclude each other; a file with both on keeps the
+    // close, which is the older setting.
+    loaded.trayOnGameStart =
+      Boolean(loaded.trayOnGameStart) && !loaded.closeOnGameStart;
     loaded.skipAutoJoin = Boolean(loaded.skipAutoJoin);
     this.cachedConfig = loaded;
     if (gameDirRedirected) {
@@ -612,6 +619,13 @@ export class ConfigManager {
 
     if (updated.noSync !== undefined) {
       updated.noSync = Boolean(updated.noSync);
+    }
+    // Closing the launcher and moving it to the tray once Minecraft starts
+    // exclude each other: turning one on turns the other off.
+    if (sanitizedConfig.trayOnGameStart === true) {
+      updated.closeOnGameStart = false;
+    } else if (sanitizedConfig.closeOnGameStart === true) {
+      updated.trayOnGameStart = false;
     }
     for (const key of Object.keys(updated) as Array<keyof LauncherConfig>) {
       if (updated[key] === undefined) {

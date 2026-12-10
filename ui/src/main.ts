@@ -124,6 +124,7 @@ async function startApp(): Promise<void> {
     noSync: false,
     externalImages: true,
     closeOnGameStart: false,
+    trayOnGameStart: false,
     skipAutoJoin: false,
   };
 
