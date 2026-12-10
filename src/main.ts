@@ -138,25 +138,30 @@ function toRendererSettingsDto(config: LauncherConfig): RendererSettingsDto {
     externalImages: Boolean(config.externalImages),
     closeOnGameStart: Boolean(config.closeOnGameStart),
     trayOnGameStart: Boolean(config.trayOnGameStart),
+    minimizeToTray: Boolean(config.minimizeToTray),
     skipAutoJoin: Boolean(config.skipAutoJoin),
   };
 }
 
 /** Settings only the launcher reads, never the running game. */
-const GAME_START_ACTION_KEYS: ReadonlySet<string> = new Set([
+const LAUNCHER_ONLY_SETTING_KEYS: ReadonlySet<string> = new Set([
   "closeOnGameStart",
   "trayOnGameStart",
+  "minimizeToTray",
 ]);
 
 /**
- * Settings changes are refused while Minecraft runs, except a payload that is
- * only closeOnGameStart and trayOnGameStart: the launcher reads those alone,
- * so the player can change them during the load. Any other key keeps the full
+ * Settings changes are refused while Minecraft runs, except a payload made
+ * only of LAUNCHER_ONLY_SETTING_KEYS: the launcher reads those alone, so the
+ * player can change them while the game runs. Any other key keeps the full
  * guard.
  */
 function assertCanUpdateSettings(payload: UpdateSettingsDto): void {
   const keys = Object.keys(payload);
-  if (keys.length > 0 && keys.every((key) => GAME_START_ACTION_KEYS.has(key))) {
+  if (
+    keys.length > 0 &&
+    keys.every((key) => LAUNCHER_ONLY_SETTING_KEYS.has(key))
+  ) {
     OperationCoordinator.assertCanMutateWhileGameRuns("update configuration");
     return;
   }
@@ -234,13 +239,17 @@ function launcherIconPath(): string {
 
 /**
  * Destroys the launcher window and leaves a tray icon, so the renderer
- * process and its memory are released while Minecraft runs. The main process
- * keeps running: it still watches the game and brings the window back when
- * the game exits or the player clicks the icon.
+ * process and its memory are released. The main process keeps running: it
+ * still watches the game and brings the window back when the game exits or
+ * the player clicks the icon.
+ *
+ * While an operation such as a sync runs, the window is only hidden: a
+ * rebuilt window would not know about the operation or show its progress.
  */
 function moveLauncherToTray(): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (!launcherTray) {
+    const gameRunning = GameRunner.isGameRunning();
     const iconPath = launcherIconPath();
     let icon = fs.existsSync(iconPath)
       ? nativeImage.createFromPath(iconPath)
@@ -248,7 +257,11 @@ function moveLauncherToTray(): void {
     // lampas.png is full size; the tray shows a small icon.
     if (!icon.isEmpty()) icon = icon.resize({ width: 32, height: 32 });
     launcherTray = new Tray(icon);
-    launcherTray.setToolTip("Lampas Launcher (Minecraft is running)");
+    launcherTray.setToolTip(
+      gameRunning
+        ? "Lampas Launcher (Minecraft is running)"
+        : "Lampas Launcher",
+    );
     launcherTray.setContextMenu(
       Menu.buildFromTemplate([
         {
@@ -257,12 +270,18 @@ function moveLauncherToTray(): void {
         },
         { type: "separator" },
         {
-          label: "Quit launcher (Minecraft keeps running)",
+          label: gameRunning
+            ? "Quit launcher (Minecraft keeps running)"
+            : "Quit Lampas Launcher",
           click: () => app.quit(),
         },
       ]),
     );
     launcherTray.on("click", () => restoreLauncherFromTray());
+  }
+  if (OperationCoordinator.isBusy()) {
+    mainWindow.hide();
+    return;
   }
   // The tray exists before the window goes, so window-all-closed sees it and
   // does not quit the launcher.
@@ -276,15 +295,18 @@ function destroyLauncherTray(): void {
 }
 
 /**
- * Rebuilds the launcher window from the tray. With gameExit, the window is
- * told that Minecraft exited once it has loaded, so a crash still shows.
+ * Brings the launcher window back from the tray: shows a hidden window, or
+ * rebuilds a destroyed one. With gameExit, the window is told that Minecraft
+ * exited (a rebuilt one once it has loaded), so a crash still shows.
  */
 function restoreLauncherFromTray(gameExit?: { code: number | null }): void {
   if (!launcherTray) return;
   destroyLauncherTray();
   if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show();
     mainWindow.focus();
+    if (gameExit) safeSend("game:exit", gameExit.code);
     return;
   }
   pendingTrayGameExit = gameExit ?? null;
@@ -439,6 +461,13 @@ function createWindow() {
       safeSend("game:exit", gameExit.code);
     });
   }
+
+  // Minimizing from the title bar, the taskbar or a shortcut all end here.
+  // The window is left on the next tick, after Electron finishes the minimize.
+  mainWindow.on("minimize", () => {
+    if (!ConfigManager.get().minimizeToTray) return;
+    setImmediate(() => moveLauncherToTray());
+  });
 
   mainWindow.on("closed", () => {
     mainWindow = null;

@@ -348,6 +348,19 @@ describe("launcher settings", () => {
     expect(config.trayOnGameStart).toBe(false);
   });
 
+  test("minimizing to the tray is off by default and persists when turned on", () => {
+    ConfigManager.resetForTesting();
+    expect(ConfigManager.get().minimizeToTray).toBe(false);
+
+    ConfigManager.set({ minimizeToTray: true });
+    ConfigManager.resetForTesting();
+    expect(ConfigManager.get().minimizeToTray).toBe(true);
+
+    ConfigManager.set({ minimizeToTray: false });
+    ConfigManager.resetForTesting();
+    expect(ConfigManager.get().minimizeToTray).toBe(false);
+  });
+
   test("closeOnGameStart set to true persists across re-reading from disk", () => {
     ConfigManager.set({ closeOnGameStart: true });
     expect(ConfigManager.get().closeOnGameStart).toBe(true);
@@ -554,6 +567,13 @@ describe("config.json shape validation on load", () => {
     expect(config.trayOnGameStart).toBe(false);
   });
 
+  test("drops a non-boolean minimizeToTray and loads the default off", () => {
+    for (const bad of ["yes", "true", 1, 0, null, ["true"]]) {
+      expect(loadFromDisk({ minimizeToTray: bad }).minimizeToTray).toBe(false);
+    }
+    expect(loadFromDisk({ minimizeToTray: true }).minimizeToTray).toBe(true);
+  });
+
   test("drops a non-boolean skipAutoJoin and loads the default off", () => {
     for (const bad of ["yes", "true", 1, 0, null, ["true"]]) {
       expect(loadFromDisk({ skipAutoJoin: bad }).skipAutoJoin).toBe(false);
@@ -627,6 +647,7 @@ describe("config.json shape validation on load", () => {
       externalImages: false,
       closeOnGameStart: true,
       trayOnGameStart: false,
+      minimizeToTray: true,
       skipAutoJoin: true,
     };
 

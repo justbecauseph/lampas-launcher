@@ -283,7 +283,19 @@ class MockBrowserWindow {
   isMaximized() {
     return false;
   }
-  minimize() {}
+  private windowListeners = new Map<string, Function[]>();
+  minimized = false;
+  minimize() {
+    this.minimized = true;
+    for (const fn of this.windowListeners.get("minimize") ?? []) fn();
+  }
+  isMinimized() {
+    return this.minimized;
+  }
+  restore() {
+    this.minimized = false;
+  }
+  hide() {}
   maximize() {}
   unmaximize() {}
   close() {}
@@ -296,7 +308,10 @@ class MockBrowserWindow {
   }
   show() {}
   focus() {}
-  on() {
+  on(event: string, fn: Function) {
+    const list = this.windowListeners.get(event) ?? [];
+    list.push(fn);
+    this.windowListeners.set(event, list);
     return this;
   }
   once() {
@@ -322,6 +337,9 @@ class MockTray {
   on(event: string, fn: Function) {
     this.listeners.set(event, fn);
     return this;
+  }
+  click() {
+    this.listeners.get("click")?.();
   }
   destroy() {
     this.destroyed = true;
@@ -5452,6 +5470,91 @@ try {
             child.emit("exit", 0);
             child.emit("close", 0);
             ConfigManager.set({ trayOnGameStart: false });
+          }
+        },
+      );
+
+      await runTest(
+        "[minimizeToTray] on: minimizing moves the launcher to the tray, and the tray icon brings it back",
+        async () => {
+          ConfigManager.set({ minimizeToTray: true });
+          MockTray.instances = [];
+          const win = MockBrowserWindow.allWindows[0];
+          const destroySpy = spyOn(MockBrowserWindow.prototype, "destroy");
+          const hideSpy = spyOn(MockBrowserWindow.prototype, "hide");
+          try {
+            await ipcHandlers.get("window:minimize")!({});
+            await sleepFor(5);
+            if (MockTray.instances.length !== 1) {
+              throw new Error(
+                `Expected one tray icon after minimizing, got ${MockTray.instances.length}`,
+              );
+            }
+            if (
+              destroySpy.mock.calls.length !== 1 ||
+              hideSpy.mock.calls.length !== 0
+            ) {
+              throw new Error(
+                `Expected the idle window destroyed, got destroy=${destroySpy.mock.calls.length} hide=${hideSpy.mock.calls.length}`,
+              );
+            }
+            MockTray.instances[0].click();
+            if (!MockTray.instances[0].destroyed || win.isMinimized()) {
+              throw new Error(
+                "Expected the tray icon removed and the window restored after a click",
+              );
+            }
+          } finally {
+            destroySpy.mockRestore();
+            hideSpy.mockRestore();
+            MockTray.instances[0]?.click();
+            ConfigManager.set({ minimizeToTray: false });
+          }
+        },
+      );
+
+      await runTest(
+        "[minimizeToTray] on: minimizing during a sync only hides the window",
+        async () => {
+          ConfigManager.set({ minimizeToTray: true });
+          MockTray.instances = [];
+          const destroySpy = spyOn(MockBrowserWindow.prototype, "destroy");
+          const hideSpy = spyOn(MockBrowserWindow.prototype, "hide");
+          const sync = OperationCoordinator.acquire("sync", "Test sync");
+          try {
+            await ipcHandlers.get("window:minimize")!({});
+            await sleepFor(5);
+            if (
+              MockTray.instances.length !== 1 ||
+              destroySpy.mock.calls.length !== 0 ||
+              hideSpy.mock.calls.length !== 1
+            ) {
+              throw new Error(
+                `Expected a tray icon and a hidden window, got trays=${MockTray.instances.length} destroy=${destroySpy.mock.calls.length} hide=${hideSpy.mock.calls.length}`,
+              );
+            }
+          } finally {
+            sync.release();
+            destroySpy.mockRestore();
+            hideSpy.mockRestore();
+            MockTray.instances[0]?.click();
+            ConfigManager.set({ minimizeToTray: false });
+          }
+        },
+      );
+
+      await runTest(
+        "[minimizeToTray] off: minimizing leaves no tray icon",
+        async () => {
+          ConfigManager.set({ minimizeToTray: false });
+          MockTray.instances = [];
+          await ipcHandlers.get("window:minimize")!({});
+          await sleepFor(5);
+          MockBrowserWindow.allWindows[0].restore();
+          if (MockTray.instances.length !== 0) {
+            throw new Error(
+              `Expected no tray icon with minimizeToTray off, got ${MockTray.instances.length}`,
+            );
           }
         },
       );

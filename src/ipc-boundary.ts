@@ -1159,6 +1159,7 @@ const ALLOWED_CONFIG_KEYS = new Set([
   "externalImages",
   "closeOnGameStart",
   "trayOnGameStart",
+  "minimizeToTray",
   "skipAutoJoin",
 ]);
 
@@ -1255,6 +1256,13 @@ export function validateConfigSet(payload: unknown): UpdateSettingsDto {
       throw new IpcValidationError("trayOnGameStart must be a boolean.");
     }
     sanitized.trayOnGameStart = raw.trayOnGameStart;
+  }
+
+  if (raw.minimizeToTray !== undefined) {
+    if (typeof raw.minimizeToTray !== "boolean") {
+      throw new IpcValidationError("minimizeToTray must be a boolean.");
+    }
+    sanitized.minimizeToTray = raw.minimizeToTray;
   }
 
   if (

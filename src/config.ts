@@ -150,6 +150,7 @@ const DEFAULT_CONFIG: LauncherConfig = {
   externalImages: true,
   closeOnGameStart: false,
   trayOnGameStart: false,
+  minimizeToTray: false,
   skipAutoJoin: false,
 };
 
@@ -214,6 +215,7 @@ const KNOWN_CONFIG_KEY_LIST = [
   "externalImages",
   "closeOnGameStart",
   "trayOnGameStart",
+  "minimizeToTray",
   "skipAutoJoin",
 ] as const satisfies readonly PersistedConfigKey[];
 
@@ -317,6 +319,7 @@ function sanitizeLoadedConfig(parsed: unknown): {
     "externalImages",
     "closeOnGameStart",
     "trayOnGameStart",
+    "minimizeToTray",
     "skipAutoJoin",
   ] as const) {
     if (!has(key)) continue;
@@ -548,6 +551,7 @@ export class ConfigManager {
     // close, which is the older setting.
     loaded.trayOnGameStart =
       Boolean(loaded.trayOnGameStart) && !loaded.closeOnGameStart;
+    loaded.minimizeToTray = Boolean(loaded.minimizeToTray);
     loaded.skipAutoJoin = Boolean(loaded.skipAutoJoin);
     this.cachedConfig = loaded;
     if (gameDirRedirected) {

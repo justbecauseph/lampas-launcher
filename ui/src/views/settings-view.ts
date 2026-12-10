@@ -127,6 +127,9 @@ export function initSettingsView(options: SettingsViewOptions): {
   const settingTrayOnGameStart = document.getElementById(
     "setting-tray-on-game-start",
   ) as HTMLInputElement | null;
+  const settingMinimizeToTray = document.getElementById(
+    "setting-minimize-to-tray",
+  ) as HTMLInputElement | null;
   const settingSkipAutoJoin = document.getElementById(
     "setting-skip-auto-join",
   ) as HTMLInputElement | null;
@@ -380,6 +383,8 @@ export function initSettingsView(options: SettingsViewOptions): {
       settingCloseOnGameStart.checked = Boolean(config.closeOnGameStart);
     if (settingTrayOnGameStart)
       settingTrayOnGameStart.checked = Boolean(config.trayOnGameStart);
+    if (settingMinimizeToTray)
+      settingMinimizeToTray.checked = Boolean(config.minimizeToTray);
     if (settingSkipAutoJoin)
       settingSkipAutoJoin.checked = Boolean(config.skipAutoJoin);
 
@@ -518,6 +523,25 @@ export function initSettingsView(options: SettingsViewOptions): {
   };
   bindGameStartAction(settingCloseOnGameStart, "closeOnGameStart");
   bindGameStartAction(settingTrayOnGameStart, "trayOnGameStart");
+
+  if (settingMinimizeToTray) {
+    settingMinimizeToTray.onchange = async () => {
+      try {
+        const updated = await window.lampas.config.set({
+          minimizeToTray: settingMinimizeToTray.checked,
+        });
+        currentConfig = updated;
+        onConfigChanged(updated);
+        flashSaved();
+      } catch (err: any) {
+        settingMinimizeToTray.checked = Boolean(currentConfig?.minimizeToTray);
+        showToast(
+          `Couldn't change this setting: ${formatFriendlyError(err)}`,
+          "error",
+        );
+      }
+    };
+  }
 
   if (settingSkipAutoJoin) {
     settingSkipAutoJoin.onchange = async () => {

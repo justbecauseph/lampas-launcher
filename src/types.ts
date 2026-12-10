@@ -62,6 +62,7 @@ export interface LauncherConfig {
   externalImages?: boolean;
   closeOnGameStart?: boolean;
   trayOnGameStart?: boolean;
+  minimizeToTray?: boolean;
   skipAutoJoin?: boolean;
   token?: string;
   refreshToken?: string;
@@ -329,6 +330,7 @@ export interface RendererSettingsDto {
   externalImages: boolean;
   closeOnGameStart: boolean;
   trayOnGameStart: boolean;
+  minimizeToTray: boolean;
   skipAutoJoin: boolean;
 }
 
@@ -387,6 +389,7 @@ export interface UpdateSettingsDto {
   externalImages?: boolean;
   closeOnGameStart?: boolean;
   trayOnGameStart?: boolean;
+  minimizeToTray?: boolean;
   skipAutoJoin?: boolean;
 }
 

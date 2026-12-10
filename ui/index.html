@@ -1003,6 +1003,26 @@
               <div class="settings-row flex items-center justify-between gap-4">
                 <div>
                   <label
+                    for="setting-minimize-to-tray"
+                    class="settings-label cursor-pointer"
+                    >Minimize to the tray</label
+                  >
+                  <p class="settings-help">
+                    Minimizing the launcher puts it in the tray and frees most
+                    of its memory. Click the tray icon to bring it back. While a
+                    sync or repair is running, the launcher is only hidden so
+                    you can still see its progress.
+                  </p>
+                </div>
+                <label class="toggle-switch mod-switch">
+                  <input id="setting-minimize-to-tray" type="checkbox" />
+                  <span></span>
+                </label>
+              </div>
+
+              <div class="settings-row flex items-center justify-between gap-4">
+                <div>
+                  <label
                     for="setting-skip-auto-join"
                     class="settings-label cursor-pointer"
                     >Don't join the server automatically</label
