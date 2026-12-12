@@ -89,7 +89,6 @@ export function initPlayView(options: PlayViewOptions): {
   const titlebarStatusDot = el("titlebar-status-dot");
   const titlebarStatusText = el("titlebar-status-text");
   const runtimeLoaderVersion = el("runtime-loader-version");
-  const runtimeMinecraftVersion = el("runtime-minecraft-version");
   const aboutMinecraftVersion = el("about-minecraft-version");
   const aboutPackVersion = el("about-pack-version");
 
@@ -168,8 +167,6 @@ export function initPlayView(options: PlayViewOptions): {
       runtimeLoaderVersion.innerText = runtime.loader.version;
     }
     if (runtime.minecraft) {
-      if (runtimeMinecraftVersion)
-        runtimeMinecraftVersion.innerText = runtime.minecraft;
       if (aboutMinecraftVersion)
         aboutMinecraftVersion.innerText = runtime.minecraft;
     }

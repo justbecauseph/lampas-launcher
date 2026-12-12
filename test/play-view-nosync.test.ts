@@ -50,7 +50,6 @@ describe("Skip Pipeline (No Sync) Mode Verification", () => {
     reg("titlebar-status-dot");
     const titlebarStatusText = reg("titlebar-status-text");
     const runtimeLoaderVersion = reg("runtime-loader-version");
-    const runtimeMinecraftVersion = reg("runtime-minecraft-version");
     const aboutPackVersion = reg("about-pack-version");
 
     (globalThis as any).document = {
@@ -136,7 +135,6 @@ describe("Skip Pipeline (No Sync) Mode Verification", () => {
 
       // Verify installed runtime specs were loaded from disk
       expect(getInstalledRuntimeCalled).toBe(true);
-      expect(runtimeMinecraftVersion.innerText).toBe("1.21.1");
       expect(runtimeLoaderVersion.innerText).toBe("0.16.5");
       expect(aboutPackVersion.innerText).toBe("1.9.0");
 
