@@ -3,8 +3,8 @@
   "configurations": [
     {
       "name": "ui-vite",
-      "runtimeExecutable": "bunx",
-      "runtimeArgs": ["vite"],
+      "runtimeExecutable": "vp",
+      "runtimeArgs": ["dev"],
       "port": 5173
     }
   ]
