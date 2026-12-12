@@ -57,7 +57,7 @@ describe("Phase 6 — Modular Renderer, Types, and Local Fonts", () => {
     expect(html).toMatch(/<link\s+rel="stylesheet"\s+href="fonts\.css"\s*\/?>/);
   });
 
-  test("privacy and terms links open in the browser, not the app window", () => {
+  test("external links open in the browser, not the app window", () => {
     const html = fs.readFileSync(
       path.join(__dirname, "../ui/index.html"),
       "utf-8",
@@ -67,6 +67,7 @@ describe("Phase 6 — Modular Renderer, Types, and Local Fonts", () => {
     for (const url of [
       "https://dev.lampas.town/privacy",
       "https://dev.lampas.town/terms",
+      "https://wiki.lampas.town/",
     ]) {
       const anchors = html.match(
         new RegExp(`<a\\s[^>]*href="${url}"[^>]*>`, "g"),
