@@ -38,7 +38,7 @@ import {
   ResourcePackManager,
   ShaderPackManager,
 } from "./client-mods";
-import { LauncherUpdateChecker } from "./update-check";
+import { LauncherUpdateChecker, STORE_APP_URI } from "./update-check";
 import { LauncherLogger } from "./logger";
 import { GameDirectoryManager } from "./game-directory";
 import { ServerStatusClient } from "./server-status";
@@ -857,6 +857,15 @@ void app.whenReady().then(async () => {
   registerSecureHandler("updates:check", IpcSchemas.noArgs, () =>
     launcherUpdateChecker.check(),
   );
+  registerSecureHandler("updates:openStore", IpcSchemas.noArgs, async () => {
+    if (!(process as { windowsStore?: boolean }).windowsStore) {
+      throw new IpcValidationError(
+        "Microsoft Store listing can only be opened from a Microsoft Store install.",
+      );
+    }
+    await shell.openExternal(STORE_APP_URI);
+    return STORE_APP_URI;
+  });
   registerSecureHandler(
     "utils:openPath",
     IpcSchemas.openPath,

@@ -706,10 +706,10 @@ try {
 
   // 1. Inbound IPC Registration Inventory
   await runTest(
-    "Registration harness confirms 51 handles and 1 on channel",
+    "Registration harness confirms 52 handles and 1 on channel",
     () => {
-      if (ipcHandlers.size !== 51)
-        throw new Error(`Expected 51 handles, got ${ipcHandlers.size}`);
+      if (ipcHandlers.size !== 52)
+        throw new Error(`Expected 52 handles, got ${ipcHandlers.size}`);
       for (const channel of [
         "gameDir:removeFiles",
         "game:checkReady",
@@ -722,6 +722,7 @@ try {
         "resourcePacks:setEnabled",
         "resourcePacks:remove",
         "updates:check",
+        "updates:openStore",
       ]) {
         if (!ipcHandlers.has(channel))
           throw new Error(`Missing ${channel} handle`);
@@ -843,8 +844,93 @@ try {
         throw new Error(
           "Expected utils:openSourcePage to reject file: protocol",
         );
+      let storeRejected = false;
+      try {
+        await handler({}, "ms-windows-store://pdp/?ProductId=9P9WWSV7L7RS");
+      } catch {
+        storeRejected = true;
+      }
+      if (!storeRejected)
+        throw new Error(
+          "Expected utils:openSourcePage to reject ms-windows-store: protocol",
+        );
+      const openPathHandler = ipcHandlers.get("utils:openPath")!;
+      let openPathStoreRejected = false;
+      try {
+        await openPathHandler(
+          {},
+          "ms-windows-store://pdp/?ProductId=9P9WWSV7L7RS",
+        );
+      } catch {
+        openPathStoreRejected = true;
+      }
+      if (!openPathStoreRejected)
+        throw new Error(
+          "Expected utils:openPath to reject ms-windows-store: protocol",
+        );
       if (openedPaths.length !== 0)
         throw new Error("Expected openedPaths to remain empty");
+    },
+  );
+
+  // 5b. updates:openStore only runs on Microsoft Store installs and opens the hardcoded Store URI
+  await runTest(
+    "updates:openStore rejects non-Store installs and opens the Store URI on Store installs",
+    async () => {
+      const handler = ipcHandlers.get("updates:openStore")!;
+      const proc = process as { windowsStore?: boolean };
+      const savedWindowsStore = proc.windowsStore;
+      try {
+        openedExternals.length = 0;
+        proc.windowsStore = false;
+        let nonStoreErr: unknown = null;
+        try {
+          await handler({});
+        } catch (err) {
+          nonStoreErr = err;
+        }
+        if (!(nonStoreErr instanceof Error)) {
+          throw new Error(
+            "Expected updates:openStore to reject non-Store installs",
+          );
+        }
+        if (!nonStoreErr.message.includes("Microsoft Store")) {
+          throw new Error(
+            `Expected sanitized Microsoft Store error message, got: ${nonStoreErr.message}`,
+          );
+        }
+        if (openedExternals.length !== 0) {
+          throw new Error(
+            `Expected openedExternals to remain empty, got: ${JSON.stringify(openedExternals)}`,
+          );
+        }
+
+        proc.windowsStore = true;
+        const opened = await handler({});
+        const expectedUri = "ms-windows-store://pdp/?ProductId=9P9WWSV7L7RS";
+        if (opened !== expectedUri) {
+          throw new Error(`Expected ${expectedUri}, got ${opened}`);
+        }
+        const openedWithIgnoredArg = await (handler as any)(
+          {},
+          "ms-windows-store://evil",
+        );
+        if (openedWithIgnoredArg !== expectedUri) {
+          throw new Error(
+            `Expected ${expectedUri} even with extra args, got ${openedWithIgnoredArg}`,
+          );
+        }
+        if (
+          openedExternals.length !== 2 ||
+          openedExternals.some((u) => u !== expectedUri)
+        ) {
+          throw new Error(
+            `Expected openedExternals to have two [${expectedUri}] entries, got: ${JSON.stringify(openedExternals)}`,
+          );
+        }
+      } finally {
+        proc.windowsStore = savedWindowsStore;
+      }
     },
   );
 

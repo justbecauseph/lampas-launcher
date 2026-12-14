@@ -143,8 +143,13 @@ function hostMatchesSuffix(hostname: string, suffix: string): boolean {
 function isApprovedHost(url: URL, kind: TransportKind): boolean {
   if (url.protocol !== "https:") return false;
   const hostname = url.hostname.toLowerCase();
-  // Launcher update checks read one public GitHub API endpoint and nothing else.
-  if (kind === "release-check") return hostname === "api.github.com";
+  // Launcher update checks read one public GitHub API endpoint or the public Microsoft Store Display Catalog.
+  if (kind === "release-check") {
+    return (
+      hostname === "api.github.com" ||
+      hostname === "displaycatalog.mp.microsoft.com"
+    );
+  }
   if (isApprovedRemoteHost(hostname)) return true;
   if (kind === "portal-auth") return false;
   if (kind === "public-metadata") return PUBLIC_METADATA_HOSTS.has(hostname);

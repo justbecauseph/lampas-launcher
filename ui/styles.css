@@ -921,9 +921,12 @@ a.nav-item {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.update-card-version:hover {
+.update-card-version:not(:disabled):hover {
   color: var(--bone);
   text-decoration: underline;
+}
+.update-card-version:disabled {
+  cursor: default;
 }
 /* Outlined, not filled: Play keeps the one filled gilt button. */
 .update-card-btn {

@@ -133,10 +133,12 @@ export interface CustomClientMod {
 export interface LauncherUpdateInfo {
   /** Newer launcher version, e.g. "1.5.3". */
   version: string;
-  /** GitHub release page for this version. */
-  releaseUrl: string;
-  /** Installer for this platform, or the release page when none matches. */
-  downloadUrl: string;
+  /** GitHub release page for this version (omitted for Store installs). */
+  releaseUrl?: string;
+  /** Installer for this platform, or the release page when none matches (omitted for Store installs). */
+  downloadUrl?: string;
+  /** Where the update comes from so the UI knows whether to open GitHub or the Store. */
+  source: "github" | "store";
 }
 
 export interface CustomShaderPack {
@@ -513,6 +515,7 @@ export interface LampasApi {
   };
   updates: {
     check: () => Promise<LauncherUpdateInfo | null>;
+    openStore: () => Promise<string>;
   };
   utils: {
     getAppVersion: () => Promise<string>;

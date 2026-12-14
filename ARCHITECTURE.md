@@ -59,7 +59,7 @@ The Windows build also produces `LampasLauncher-<version>-Windows.appx`. It is c
 - `msstore publish` accepts only `.msix`, `.msixbundle` and `.msixupload`, so the job uploads the AppX under an `.msix` name. Partner Center rejects MSIX uploads with a `MinVersion` of `10.0.17134.0` or lower, so `appx.minVersion` must stay at `10.0.17763.0` or higher.
 - The job replaces a pending submission created through the API, but fails if a draft started in the Partner Center web UI exists. Submit or delete such drafts before tagging.
 - Every Store upload needs a higher package version. electron-builder maps `X.Y.Z` to `X.Y.Z.0`.
-- Store installs don't show the launcher's GitHub update notice, because the Store delivers updates.
+- Store installs check Microsoft's public Store Display Catalog (`displaycatalog.mp.microsoft.com`, cached for 6 hours) for product `9P9WWSV7L7RS` and, when a newer compatible package is live, show a non-blocking update card whose **Open Store** button invokes `updates:openStore` (`ms-windows-store://pdp/?ProductId=9P9WWSV7L7RS`) with no GitHub download or release links.
 - `store-status.yml` runs every 6 hours (`0 */6 * * *` UTC) and only reports. It compares the latest release with the Store's Display Catalog and, when the four Store secrets are set, the Partner Center submission status. It posts once per tag when the version becomes installable or its submission fails, using Actions caches named `store-notified-<tag>-live` and `store-notified-<tag>-failed` as one-time markers, so run it from the default branch.
 
 ### Store installs and AppData redirection

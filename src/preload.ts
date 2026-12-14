@@ -173,6 +173,7 @@ const api: LampasApi = {
   },
   updates: {
     check: () => ipcRenderer.invoke("updates:check"),
+    openStore: (): Promise<string> => ipcRenderer.invoke("updates:openStore"),
   },
   utils: {
     getAppVersion: (): Promise<string> =>
