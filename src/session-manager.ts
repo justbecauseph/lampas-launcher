@@ -47,7 +47,7 @@ const SECRET_KEYS_SET = new Set([
 
 function decodeJsonStringToken(content: string): string {
   try {
-    return JSON.parse(`"${content.replace(/"/g, '\\"')}"`);
+    return JSON.parse(`"${content}"`);
   } catch {
     return content.replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) =>
       String.fromCharCode(parseInt(hex, 16)),

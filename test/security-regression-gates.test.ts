@@ -364,6 +364,16 @@ describe("Phase 2 Regression Gate — IPC Narrowing & Renderer Lockdown (SEC-02)
       } as any),
     ).toThrow("uninitialized or blank document");
 
+    // 6b. Disallowed vbscript: scheme rejected
+    mockMainFrame.url = "vbscript:msgbox(1)";
+    expect(() =>
+      IpcBoundary.validateIpcSender({
+        sender: mockWebContents,
+        senderFrame: mockMainFrame,
+      } as any),
+    ).toThrow("disallowed document scheme");
+    mockMainFrame.url = "http://localhost:5173";
+
     // 7. Unapproved document URL / origin rejected
     mockMainFrame.url = "https://attacker.example.com";
     expect(() =>
@@ -745,6 +755,53 @@ describe("Phase 3 Regression Gate — Keyring / Session Store & Race-Safe Auth (
     const diskRaw = fs.readFileSync(configPath, "utf-8");
     expect(diskRaw).not.toContain("untrusted-resurrect-token");
     expect(fs.existsSync(credFile)).toBe(false);
+  });
+
+  test("[Phase 3 Gate] Migration: Malformed config regex fallback decodes Unicode-escaped secret keys and escaped-quote non-secret keys", () => {
+    class MockGateSafeStorage {
+      isEncryptionAvailable() {
+        return true;
+      }
+      getSelectedStorageBackend() {
+        return "gnome_libsecret";
+      }
+      encryptString(plain: string) {
+        return Buffer.from("ENC:" + plain);
+      }
+      decryptString(buf: Buffer) {
+        const s = buf.toString("utf-8");
+        if (!s.startsWith("ENC:")) throw new Error("Invalid ciphertext");
+        return s.slice(4);
+      }
+    }
+    CredentialStore.setSafeStorageMockForTesting(
+      new MockGateSafeStorage() as any,
+    );
+    CredentialStore.setCustomUserDataDirForTesting(userDataDir);
+
+    const configPath = path.join(userDataDir, "config.json");
+    fs.writeFileSync(
+      configPath,
+      'corrupt-prefix { "tok\\u0065n": "leaked-unicode-secret", "my\\"label": "kept-value" }',
+    );
+
+    SessionManager.resetForTesting();
+    ConfigManager.resetForTesting();
+    const outcome = SessionManager.initialize(
+      configPath,
+      "https://dev.lampas.town",
+    );
+
+    expect(outcome.legacyPlaintextDetected).toBe(true);
+    expect(outcome.legacyScrubbed).toBe(true);
+
+    const diskRaw = fs.readFileSync(configPath, "utf-8");
+    expect(diskRaw).not.toContain("leaked-unicode-secret");
+
+    const onDisk = JSON.parse(diskRaw);
+    expect(onDisk['my"label']).toBe("kept-value");
+    expect(onDisk['my\\"label']).toBeUndefined();
+    expect(onDisk.token).toBeUndefined();
   });
 
   test("[Phase 3 Gate] Persistence & Deletion: SaveCredentialsResult and ClearCredentialsResult report explicit outcomes and failure handling", () => {

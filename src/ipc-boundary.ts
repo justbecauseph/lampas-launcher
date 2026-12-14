@@ -1066,7 +1066,8 @@ export class IpcBoundary {
       parsed.protocol === "about:" ||
       parsed.protocol === "data:" ||
       parsed.protocol === "blob:" ||
-      parsed.protocol === "javascript:"
+      parsed.protocol === "javascript:" ||
+      parsed.protocol === "vbscript:"
     ) {
       throw new IpcSecurityError(
         `Unauthorized IPC caller: disallowed document scheme '${parsed.protocol}'`,
