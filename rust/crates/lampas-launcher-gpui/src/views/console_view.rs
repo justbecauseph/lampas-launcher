@@ -250,9 +250,8 @@ pub fn render_console_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> 
                                 total_lines,
                                 cx.processor(|this, range: std::ops::Range<usize>, _, _| {
                                     range
-                                        .filter_map(|ix| this.all_logs.get(ix))
-                                        .enumerate()
-                                        .map(|(i, entry)| {
+                                        .filter_map(|ix| this.all_logs.get(ix).map(|e| (ix, e)))
+                                        .map(|(ix, entry)| {
                                             let (color, bold) = match entry.level {
                                                 GameLogLevel::Error => (MIASMA, true),
                                                 GameLogLevel::Warn => (MIASMA, false),
@@ -260,7 +259,7 @@ pub fn render_console_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> 
                                                 GameLogLevel::Info => (0xece6da, false),
                                             };
                                             let row = div()
-                                                .id(("log-line", i))
+                                                .id(("log-line", ix))
                                                 .w_full()
                                                 .min_w_0()
                                                 .h(px(20.0))

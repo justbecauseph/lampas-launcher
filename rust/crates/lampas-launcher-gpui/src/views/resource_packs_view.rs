@@ -7,7 +7,7 @@ use crate::app_state::LauncherApp;
 use crate::assets::{ICON_FOLDER, ICON_PLUS, icon_svg};
 use crate::theme::{
     ASH, BONE, DUSK_RAISED, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, HAIRLINE, MIASMA, VAULT,
-    VAULT_DEEP, card,
+    VAULT_DEEP,
 };
 use crate::utils::{clean_mod_display_name, format_size};
 
@@ -337,25 +337,30 @@ fn render_pack_card(
         } else {
             "The server needs this pack. It downloads when you press Play."
         };
-        return card()
+        return div()
             .id(("rp-srv", slot_idx))
             .flex_1()
             .min_w_0()
+            .h(px(128.0))
             .overflow_hidden()
-            .bg(rgb(VAULT))
-            .p_3()
+            .bg(rgba(0x14102699))
+            .border_1()
+            .border_color(rgba(HAIRLINE))
+            .p(px(14.0))
             .flex()
             .flex_col()
             .justify_between()
-            .gap_2()
+            .gap_1p5()
             .child(
                 div()
                     .flex()
                     .items_start()
                     .gap_3()
+                    .min_w_0()
                     .child(
                         div()
                             .size(px(36.0))
+                            .flex_shrink_0()
                             .bg(rgb(VAULT_DEEP))
                             .border_1()
                             .border_color(rgba(HAIRLINE))
@@ -370,6 +375,7 @@ fn render_pack_card(
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .gap_1()
@@ -378,16 +384,22 @@ fn render_pack_card(
                                     .flex()
                                     .items_center()
                                     .justify_between()
+                                    .gap_2()
                                     .child(
                                         div()
+                                            .flex_1()
+                                            .min_w_0()
                                             .font_family(FONT_SANS)
                                             .font_weight(FontWeight::BOLD)
                                             .text_size(px(14.0))
+                                            .line_height(px(20.0))
                                             .text_color(rgb(BONE))
+                                            .truncate()
                                             .child(name),
                                     )
                                     .child(
                                         div()
+                                            .flex_shrink_0()
                                             .px_1p5()
                                             .py_0p5()
                                             .border_1()
@@ -395,20 +407,27 @@ fn render_pack_card(
                                             .font_family(FONT_MONO)
                                             .text_size(px(9.0))
                                             .text_color(rgb(ASH))
-                                            .child("Required"),
+                                            .child("REQUIRED"),
                                     ),
                             )
                             .child(
                                 div()
+                                    .h(px(36.0))
+                                    .overflow_hidden()
                                     .font_family(FONT_SANS)
                                     .text_size(px(12.0))
+                                    .line_height(px(18.0))
                                     .text_color(rgb(ASH))
+                                    .line_clamp(2)
                                     .child(desc),
                             ),
                     ),
             )
             .child(
                 div()
+                    .pt(px(8.0))
+                    .border_t_1()
+                    .border_color(rgba(HAIRLINE))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -444,25 +463,30 @@ fn render_pack_card(
     let next_enabled = !pack.enabled;
     let switch_active = can_toggle && pack.installed;
 
-    card()
+    div()
         .id(("rp-cus", slot_idx))
         .flex_1()
         .min_w_0()
+        .h(px(128.0))
         .overflow_hidden()
-        .bg(rgb(VAULT))
-        .p_3()
+        .bg(rgba(0x14102699))
+        .border_1()
+        .border_color(rgba(HAIRLINE))
+        .p(px(14.0))
         .flex()
         .flex_col()
         .justify_between()
-        .gap_2()
+        .gap_1p5()
         .child(
             div()
                 .flex()
                 .items_start()
                 .gap_3()
+                .min_w_0()
                 .child(
                     div()
                         .size(px(36.0))
+                        .flex_shrink_0()
                         .bg(rgb(VAULT_DEEP))
                         .border_1()
                         .border_color(rgba(HAIRLINE))
@@ -477,6 +501,7 @@ fn render_pack_card(
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .gap_1()
@@ -493,6 +518,7 @@ fn render_pack_card(
                                         .font_family(FONT_SANS)
                                         .font_weight(FontWeight::BOLD)
                                         .text_size(px(14.0))
+                                        .line_height(px(20.0))
                                         .text_color(rgb(BONE))
                                         .truncate()
                                         .child(name),
@@ -512,7 +538,7 @@ fn render_pack_card(
                                                 .font_family(FONT_MONO)
                                                 .text_size(px(9.0))
                                                 .text_color(rgb(GILT))
-                                                .child("Added by you"),
+                                                .child("ADDED BY YOU"),
                                         )
                                         .child(
                                             div()
@@ -548,15 +574,22 @@ fn render_pack_card(
                         )
                         .child(
                             div()
+                                .h(px(36.0))
+                                .overflow_hidden()
                                 .font_family(FONT_SANS)
                                 .text_size(px(12.0))
+                                .line_height(px(18.0))
                                 .text_color(rgb(ASH))
+                                .line_clamp(2)
                                 .child(desc),
                         ),
                 ),
         )
         .child(
             div()
+                .pt(px(8.0))
+                .border_t_1()
+                .border_color(rgba(HAIRLINE))
                 .flex()
                 .items_center()
                 .justify_between()

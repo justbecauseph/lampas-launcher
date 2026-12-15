@@ -4,10 +4,14 @@ use lampas_launcher_core::types::{KnownLocationId, ModCatalogEntry, ModSource};
 use crate::app_state::{LauncherApp, ModsFilter};
 use crate::assets::{ICON_CHECK_SYNC, ICON_FOLDER, ICON_PLUS, ICON_REPAIR_COG, icon_svg};
 use crate::theme::{
-    ASH, BONE, DUSK_RAISED, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, HAIRLINE, MIASMA, VAULT,
-    VAULT_DEEP, card,
+    ASH, BONE, DUSK_RAISED, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, GILT_BRIGHT, HAIRLINE,
+    MIASMA, VAULT, VAULT_DEEP,
 };
 use crate::utils::{clean_mod_display_name, format_size};
+
+const MOD_CARD_HEIGHT: f32 = 128.0;
+const MOD_ROW_GAP: f32 = 12.0;
+const MOD_ROW_STRIDE: f32 = MOD_CARD_HEIGHT + MOD_ROW_GAP;
 
 pub fn render_mods_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl IntoElement {
     let is_shaders = app.mods_filter == ModsFilter::Shaders;
@@ -91,6 +95,13 @@ pub fn render_mods_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
         app.custom_shaders.len().div_ceil(2)
     } else {
         filtered.len().div_ceil(2)
+    };
+
+    let (scroll_max_y, scroll_off_y) = {
+        let state = app.mods_scroll_handle.0.borrow();
+        let max_y = f32::from(state.base_handle.max_offset().y);
+        let off_y = (-f32::from(state.base_handle.offset().y)).clamp(0.0, max_y.max(0.0));
+        (max_y, off_y)
     };
 
     div()
@@ -336,65 +347,110 @@ pub fn render_mods_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                 .child("or click to browse"),
                         ),
                 )
-                // 2-column virtualized grid
+                // 2-column virtualized grid + 6px --dusk scrollbar
                 .child(
-                    div().flex_1().min_w_0().min_h_0().overflow_hidden().w_full().child(
-                        uniform_list(
-                            "mods-grid-2col",
-                            row_count,
-                            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                                if this.mods_filter == ModsFilter::Shaders {
-                                    range
-                                        .map(|row_idx| {
-                                            let left = this.custom_shaders.get(row_idx * 2).cloned();
-                                            let right =
-                                                this.custom_shaders.get(row_idx * 2 + 1).cloned();
-                                            div()
-                                                .id(("sh-row", row_idx))
-                                                .w_full()
-                                                .flex()
-                                                .gap_3()
-                                                .mb_3()
-                                                .child(render_shader_slot(row_idx * 2, left, cx))
-                                                .child(render_shader_slot(
-                                                    row_idx * 2 + 1,
-                                                    right,
-                                                    cx,
-                                                ))
-                                        })
-                                        .collect()
-                                } else {
-                                    let items = this.filtered_mods();
-                                    range
-                                        .map(|row_idx| {
-                                            let left = items.get(row_idx * 2).copied();
-                                            let right = items.get(row_idx * 2 + 1).copied();
-                                            div()
-                                                .id(("mod-grid-row", row_idx))
-                                                .w_full()
-                                                .flex()
-                                                .gap_3()
-                                                .mb_3()
-                                                .child(render_mod_slot(
-                                                    this,
-                                                    row_idx * 2,
-                                                    left,
-                                                    cx,
-                                                ))
-                                                .child(render_mod_slot(
-                                                    this,
-                                                    row_idx * 2 + 1,
-                                                    right,
-                                                    cx,
-                                                ))
-                                        })
-                                        .collect()
-                                }
-                            }),
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .w_full()
+                        .child(
+                            div()
+                                .size_full()
+                                .pr(px(10.0))
+                                .child(
+                                    uniform_list(
+                                        "mods-grid-2col",
+                                        row_count,
+                                        cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                                            if this.mods_filter == ModsFilter::Shaders {
+                                                range
+                                                    .map(|row_idx| {
+                                                        let left = this
+                                                            .custom_shaders
+                                                            .get(row_idx * 2)
+                                                            .cloned();
+                                                        let right = this
+                                                            .custom_shaders
+                                                            .get(row_idx * 2 + 1)
+                                                            .cloned();
+                                                        div()
+                                                            .id(("sh-row", row_idx))
+                                                            .w_full()
+                                                            .min_w_0()
+                                                            .h(px(MOD_ROW_STRIDE))
+                                                            .pb(px(MOD_ROW_GAP))
+                                                            .flex()
+                                                            .gap_3()
+                                                            .child(render_shader_slot(
+                                                                row_idx * 2,
+                                                                left,
+                                                                cx,
+                                                            ))
+                                                            .child(render_shader_slot(
+                                                                row_idx * 2 + 1,
+                                                                right,
+                                                                cx,
+                                                            ))
+                                                    })
+                                                    .collect()
+                                            } else {
+                                                let items = this.filtered_mods();
+                                                range
+                                                    .map(|row_idx| {
+                                                        let left = items.get(row_idx * 2).copied();
+                                                        let right =
+                                                            items.get(row_idx * 2 + 1).copied();
+                                                        div()
+                                                            .id(("mod-grid-row", row_idx))
+                                                            .w_full()
+                                                            .min_w_0()
+                                                            .h(px(MOD_ROW_STRIDE))
+                                                            .pb(px(MOD_ROW_GAP))
+                                                            .flex()
+                                                            .gap_3()
+                                                            .child(render_mod_slot(
+                                                                this,
+                                                                row_idx * 2,
+                                                                left,
+                                                                cx,
+                                                            ))
+                                                            .child(render_mod_slot(
+                                                                this,
+                                                                row_idx * 2 + 1,
+                                                                right,
+                                                                cx,
+                                                            ))
+                                                    })
+                                                    .collect()
+                                            }
+                                        }),
+                                    )
+                                    .track_scroll(&app.mods_scroll_handle)
+                                    .size_full(),
+                                ),
                         )
-                        .track_scroll(&app.mods_scroll_handle)
-                        .size_full(),
-                    ),
+                        .when(scroll_max_y > 1.0, |wrap| {
+                            let frac_pos = (scroll_off_y / scroll_max_y).clamp(0.0, 1.0);
+                            wrap.child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .right_0()
+                                    .bottom_0()
+                                    .w(px(6.0))
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .top(gpui::relative(frac_pos * 0.72))
+                                            .w(px(6.0))
+                                            .h(gpui::relative(0.28))
+                                            .bg(rgb(0x3b2a4f)),
+                                    ),
+                            )
+                        }),
                 ),
         )
 }
@@ -406,7 +462,7 @@ fn render_mod_slot(
     cx: &mut Context<LauncherApp>,
 ) -> impl IntoElement {
     let Some(m) = entry else {
-        return div().flex_1().into_any_element();
+        return div().flex_1().h_full().into_any_element();
     };
     let name = m
         .name
@@ -426,6 +482,18 @@ fn render_mod_slot(
     } else {
         "REQUIRED"
     };
+    let description = m
+        .description
+        .as_deref()
+        .filter(|d| !d.trim().is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            if is_custom {
+                "Added by you. Stays when the pack updates.".to_string()
+            } else {
+                "Part of the Lampas pack.".to_string()
+            }
+        });
     let toggle_key = m.filename.clone().unwrap_or_else(|| m.id.clone());
     let next_enabled = !m.enabled;
     let fname_rm = m.filename.clone().unwrap_or_default();
@@ -434,7 +502,7 @@ fn render_mod_slot(
         .as_ref()
         .map(|list| {
             list.iter()
-                .take(2)
+                .take(3)
                 .map(|c| format!("#{c}"))
                 .collect::<Vec<_>>()
                 .join(" ")
@@ -444,13 +512,18 @@ fn render_mod_slot(
     let source_url = m.source_url.clone();
     let icon_img = app.mod_icons.get(&m.id).cloned();
 
-    card()
+    div()
         .id(("mod-card", slot_idx))
         .flex_1()
         .min_w_0()
+        .h_full()
         .overflow_hidden()
-        .bg(rgb(VAULT))
-        .p_3()
+        .p(px(14.0))
+        .bg(rgba(0x14102699))
+        .border_1()
+        .border_color(rgba(HAIRLINE))
+        .hover(|s| s.border_color(rgba(0xe2b45c59)))
+        .when(!m.enabled, |s| s.opacity(0.55))
         .flex()
         .flex_col()
         .justify_between()
@@ -483,7 +556,6 @@ fn render_mod_slot(
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .gap_1()
                         .child(
                             div()
                                 .flex()
@@ -495,8 +567,9 @@ fn render_mod_slot(
                                         .flex_1()
                                         .min_w_0()
                                         .font_family(FONT_SANS)
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_size(px(14.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_size(px(15.0))
+                                        .line_height(px(20.0))
                                         .text_color(rgb(BONE))
                                         .truncate()
                                         .child(name),
@@ -548,47 +621,64 @@ fn render_mod_slot(
                                                             cx,
                                                         );
                                                     }))
-                                                    .child(
-                                                        div()
-                                                            .size(px(10.0))
-                                                            .bg(rgb(BONE)),
-                                                    ),
+                                                    .child(div().size(px(10.0)).bg(rgb(BONE))),
                                             )
                                         }),
                                 ),
                         )
                         .child(
                             div()
+                                .mt_1()
+                                .h(px(36.0))
                                 .font_family(FONT_SANS)
-                                .text_size(px(12.0))
+                                .text_size(px(13.0))
+                                .line_height(px(18.0))
                                 .text_color(rgb(ASH))
                                 .line_clamp(2)
-                                .child(m.description.clone().unwrap_or_default()),
+                                .child(description),
                         ),
                 ),
         )
         .child(
             div()
+                .pt(px(8.0))
+                .border_t_1()
+                .border_color(rgba(HAIRLINE))
+                .flex_shrink_0()
                 .flex()
                 .items_center()
                 .justify_between()
                 .gap_2()
-                .font_family(FONT_MONO)
-                .text_size(px(10.0))
-                .text_color(rgb(ASH))
-                .child(div().min_w_0().truncate().child(cats))
+                .child(
+                    div()
+                        .min_w_0()
+                        .font_family(FONT_MONO)
+                        .text_size(px(10.0))
+                        .text_color(rgb(ASH))
+                        .truncate()
+                        .child(cats),
+                )
                 .child(
                     div()
                         .flex_shrink_0()
                         .flex()
                         .items_center()
-                        .gap_3()
-                        .child(size_text)
+                        .gap_2()
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .text_size(px(11.0))
+                                .text_color(rgb(ASH))
+                                .child(size_text),
+                        )
                         .when(is_custom, |row| {
                             row.child(
                                 div()
                                     .id(("mod-rm", slot_idx))
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(11.0))
                                     .text_color(rgb(MIASMA))
+                                    .hover(|s| s.text_color(rgb(BONE)))
                                     .cursor_pointer()
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.remove_custom_mod(fname_rm.clone(), cx);
@@ -600,7 +690,17 @@ fn render_mod_slot(
                             row.child(
                                 div()
                                     .id(("mod-view", slot_idx))
-                                    .text_color(rgb(GILT))
+                                    .px(px(7.0))
+                                    .py(px(1.0))
+                                    .border_1()
+                                    .border_color(rgba(HAIRLINE))
+                                    .hover(|s| {
+                                        s.border_color(rgba(0xe2b45c99))
+                                            .text_color(rgb(GILT_BRIGHT))
+                                    })
+                                    .font_family(FONT_SANS)
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(ASH))
                                     .cursor_pointer()
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.open_external_url(url.clone(), cx);
@@ -619,7 +719,7 @@ fn render_shader_slot(
     cx: &mut Context<LauncherApp>,
 ) -> impl IntoElement {
     let Some(sh) = entry else {
-        return div().flex_1().into_any_element();
+        return div().flex_1().h_full().into_any_element();
     };
     let display = clean_mod_display_name(Some(&sh.filename), "Shader");
     let initial = display
@@ -630,11 +730,17 @@ fn render_shader_slot(
         .to_string();
     let fname = sh.filename.clone();
 
-    card()
+    div()
         .id(("sh-card", slot_idx))
         .flex_1()
-        .bg(rgb(VAULT))
-        .p_3()
+        .min_w_0()
+        .h_full()
+        .overflow_hidden()
+        .p(px(14.0))
+        .bg(rgba(0x14102699))
+        .border_1()
+        .border_color(rgba(HAIRLINE))
+        .hover(|s| s.border_color(rgba(0xe2b45c59)))
         .flex()
         .flex_col()
         .justify_between()
@@ -647,6 +753,7 @@ fn render_shader_slot(
                 .child(
                     div()
                         .size(px(36.0))
+                        .flex_shrink_0()
                         .bg(rgb(VAULT_DEEP))
                         .border_1()
                         .border_color(rgba(HAIRLINE))
@@ -664,43 +771,66 @@ fn render_shader_slot(
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .gap_1()
                         .child(
                             div()
                                 .font_family(FONT_SANS)
-                                .font_weight(FontWeight::BOLD)
-                                .text_size(px(14.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_size(px(15.0))
+                                .line_height(px(20.0))
                                 .text_color(rgb(BONE))
+                                .truncate()
                                 .child(display),
                         )
                         .child(
                             div()
+                                .mt_1()
+                                .h(px(36.0))
                                 .font_family(FONT_SANS)
-                                .text_size(px(12.0))
+                                .text_size(px(13.0))
+                                .line_height(px(18.0))
                                 .text_color(rgb(ASH))
+                                .line_clamp(2)
                                 .child("Pick it in-game under Options → Video Settings → Shader Packs."),
                         ),
                 ),
         )
         .child(
             div()
+                .pt(px(8.0))
+                .border_t_1()
+                .border_color(rgba(HAIRLINE))
+                .flex_shrink_0()
                 .flex()
                 .items_center()
                 .justify_between()
-                .font_family(FONT_MONO)
-                .text_size(px(10.0))
-                .text_color(rgb(ASH))
-                .child("#shader")
+                .gap_2()
                 .child(
                     div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(10.0))
+                        .text_color(rgb(ASH))
+                        .child("#shader"),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
                         .flex()
                         .items_center()
-                        .gap_3()
-                        .child(format_size(sh.size))
+                        .gap_2()
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .text_size(px(11.0))
+                                .text_color(rgb(ASH))
+                                .child(format_size(sh.size)),
+                        )
                         .child(
                             div()
                                 .id(("sh-rm", slot_idx))
+                                .font_family(FONT_MONO)
+                                .text_size(px(11.0))
                                 .text_color(rgb(MIASMA))
+                                .hover(|s| s.text_color(rgb(BONE)))
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.remove_custom_shader(fname.clone(), cx);
