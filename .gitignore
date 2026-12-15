@@ -1,21 +1,14 @@
-node_modules/
-dist/
-release/
+/target/
+/target-*/
+/release/
+/msix-out/
+/reports/
 docs/
 
 PLAN.md
 PROGRESS.md
+AUDIT.md
 
 # Development certificate
 devcert.pfx
 devcert.cer
-
-# Local audit/review write-ups
-AUDIT.md
-
-# Rust GPUI prototype artifacts
-/rust/target/
-/rust/target-*/
-/rust/msix-out/
-/rust/reports/
-

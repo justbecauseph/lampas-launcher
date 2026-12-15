@@ -1,0 +1,327 @@
+use std::fs;
+use std::sync::Mutex;
+
+use serde_json::json;
+use tempfile::TempDir;
+
+use lampas_launcher_core::policy_config::{
+    ConfigManager, DevelopmentPortalPolicy, LauncherLogger, LauncherOperationType,
+    MAX_RAW_LOG_BYTES, OperationCoordinator, OperationError, PortalPolicy, TransportKind,
+    TransportPolicyOptions, assert_subordinate_root, canonicalize_relative_path,
+    classify_java_args, fetch_with_redirect_policy, get_user_data_dir, is_options_keybind_patch,
+    is_path_protected, is_preserved_seed_file, normalize_portal_url, parse_java_args,
+    sanitize_log_text, validate_client_manifest, validate_installation_state,
+    validate_release_descriptor, validate_transport_url,
+};
+use lampas_launcher_core::types::{SelectedChannel, UpdateSettingsDto};
+
+static TEST_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+#[test]
+fn privacy_sanitizes_all_secret_classes() {
+    let url_res = sanitize_log_text("GET https://user:pass@dev.lampas.town/cb?code=abc#frag");
+    assert_eq!(url_res, "GET https://dev.lampas.town/cb?redacted");
+
+    let hdr_res = sanitize_log_text("Authorization: Bearer secret123\nCookie: sid=xyz");
+    assert!(hdr_res.contains("Authorization: [REDACTED]"));
+    assert!(hdr_res.contains("Cookie: [REDACTED]"));
+
+    let jwt =
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwMTIzNDU2Nzg5MCJ9.sig123456";
+    assert_eq!(sanitize_log_text(jwt), "[JWT_REDACTED]");
+
+    let json_res = sanitize_log_text(r#"{"minecraftAccessToken": "tok123", "name": "mark"}"#);
+    assert!(json_res.contains(r#""minecraftAccessToken": "[REDACTED]""#));
+    assert!(json_res.contains(r#""name": "mark""#));
+
+    let cli_res = sanitize_log_text("java --accessToken=mysecret --other ok");
+    assert_eq!(cli_res, "java --accessToken [REDACTED] --other ok");
+
+    let kv_res = sanitize_log_text("refresh_token=abc123&foo=bar");
+    assert_eq!(kv_res, "refresh_token=[REDACTED]&foo=bar");
+
+    let huge = "a".repeat(MAX_RAW_LOG_BYTES + 1);
+    assert_eq!(sanitize_log_text(&huge), "[Oversized log record discarded]");
+}
+
+#[test]
+fn logger_rotates_and_sanitizes() {
+    let dir = TempDir::new().unwrap();
+    let logger = LauncherLogger::init(dir.path()).unwrap();
+    logger.set_max_file_bytes(1024);
+
+    for i in 0..40 {
+        logger.info(&format!(
+            "line {i} Bearer secret_token_value_12345 padding_for_rotation_testing_abcdef"
+        ));
+    }
+    logger.close().unwrap();
+
+    let current = fs::read_to_string(dir.path().join("launcher.log")).unwrap();
+    assert!(!current.contains("secret_token_value_12345"));
+    assert!(current.contains("Bearer [REDACTED]"));
+    assert!(dir.path().join("launcher.previous.log").exists());
+    assert_eq!(logger.metrics().dropped_count, 0);
+}
+
+#[test]
+fn path_policy_rejects_traversal_ads_dos_and_protects_player_data() {
+    assert_eq!(
+        canonicalize_relative_path("mods\\fabric-api.jar").unwrap(),
+        "mods/fabric-api.jar"
+    );
+    for bad in [
+        "",
+        "../secret",
+        "mods/../saves",
+        "/etc/passwd",
+        "C:\\Windows\\System32",
+        "mods/CON",
+        "mods/nul.txt",
+        "mods/file:stream",
+        "mods/trailing.",
+        "mods/trailing ",
+        "mods/__proto__/x",
+        "mods/foo\0bar",
+    ] {
+        assert!(
+            canonicalize_relative_path(bad).is_err(),
+            "expected '{bad}' to be rejected"
+        );
+    }
+
+    assert!(is_path_protected("saves/world/level.dat"));
+    assert!(is_path_protected("mods/../options.txt"));
+    assert!(is_path_protected(".lampas/installation.json"));
+    assert!(!is_path_protected("mods/sodium.jar"));
+
+    assert!(is_preserved_seed_file("options.txt", "PRESERVE"));
+    assert!(is_preserved_seed_file("servers.dat", "PRESERVE"));
+    assert!(!is_preserved_seed_file("OPTIONS.TXT", "PRESERVE"));
+    assert!(!is_preserved_seed_file("options.txt", "MANAGED"));
+
+    let valid_kb = json!({
+        "path": "options.txt",
+        "adapter": "properties",
+        "mode": "once",
+        "missingFile": "defer",
+        "operations": [{ "op": "set", "path": ["key_key.jump"], "value": "key.keyboard.space" }]
+    });
+    assert!(is_options_keybind_patch(&valid_kb));
+
+    let invalid_kb = json!({
+        "path": "options.txt",
+        "adapter": "properties",
+        "mode": "enforce",
+        "missingFile": "defer",
+        "operations": [{ "op": "set", "path": ["key_key.jump"], "value": "key.keyboard.space" }]
+    });
+    assert!(!is_options_keybind_patch(&invalid_kb));
+
+    let root = TempDir::new().unwrap();
+    let sub = assert_subordinate_root(root.path(), &root.path().join(".lampas")).unwrap();
+    assert!(sub.ends_with(".lampas"));
+    assert!(assert_subordinate_root(root.path(), &root.path().join("..").join("escape")).is_err());
+}
+
+#[test]
+fn portal_and_transport_policy_enforce_origins_and_ssrf() {
+    let _g = TEST_ENV_LOCK.lock().unwrap();
+    PortalPolicy::reset_for_testing();
+
+    assert_eq!(
+        normalize_portal_url(Some("http://dev.lampas.town")).unwrap(),
+        "https://dev.lampas.town"
+    );
+    assert!(normalize_portal_url(Some("https://dev.lampas.town/path")).is_err());
+    assert!(normalize_portal_url(Some("https://dev.lampas.town?x=1")).is_err());
+    assert!(normalize_portal_url(Some("https://evil.example.com")).is_err());
+    assert!(normalize_portal_url(Some("http://127.0.0.1:3000")).is_err());
+
+    PortalPolicy::configure_development_policy(Some(DevelopmentPortalPolicy {
+        allow_loopback: true,
+        allowed_remote_hosts: vec![],
+    }));
+    assert_eq!(
+        normalize_portal_url(Some("http://127.0.0.1:3000")).unwrap(),
+        "http://127.0.0.1:3000"
+    );
+    PortalPolicy::reset_for_testing();
+
+    assert!(
+        validate_transport_url(
+            "https://cdn.modrinth.com/data/foo.jar",
+            &TransportPolicyOptions::new(TransportKind::Artifact)
+        )
+        .is_ok()
+    );
+    assert!(
+        validate_transport_url(
+            "https://169.254.169.254/latest/meta-data",
+            &TransportPolicyOptions::new(TransportKind::Artifact)
+        )
+        .is_err()
+    );
+    assert!(
+        validate_transport_url(
+            "https://[::1]/secret",
+            &TransportPolicyOptions::new(TransportKind::Artifact)
+        )
+        .is_err()
+    );
+    let _ = fetch_with_redirect_policy;
+}
+
+#[test]
+fn metadata_policy_validates_release_manifest_and_state() {
+    let release_val = json!({
+        "schemaVersion": 1,
+        "pack": "Lampas 2",
+        "version": "2.6.92",
+        "minecraft": "26.2",
+        "loader": { "type": "fabric", "version": "0.20.1" },
+        "minimumLauncherVersion": "1.9.0",
+        "protocol": 3,
+        "created": "2026-12-08T02:58:00Z",
+        "clientManifest": "/api/v1/releases/2.6.92/client-manifest",
+        "serverManifest": "/api/v1/releases/2.6.92/server-manifest"
+    });
+    let release = validate_release_descriptor(&release_val).unwrap();
+
+    let mut bad_release = release_val.clone();
+    bad_release["unknownField"] = json!(true);
+    assert!(validate_release_descriptor(&bad_release).is_err());
+
+    let manifest_val = json!({
+        "schemaVersion": 2,
+        "pack": "Lampas 2",
+        "version": "2.6.92",
+        "target": "client",
+        "minecraft": "26.2",
+        "loader": { "type": "fabric", "version": "0.20.1" },
+        "protocol": 3,
+        "mods": [{ "id": "sodium" }],
+        "files": [{
+            "path": "mods/sodium.jar",
+            "hashes": { "sha256": "a".repeat(64) },
+            "size": 1024,
+            "policy": "MANAGED"
+        }],
+        "configPatches": [{
+            "id": "sodium-cfg",
+            "revision": 1,
+            "path": "config/sodium-options.json",
+            "adapter": "json",
+            "mode": "once",
+            "missingFile": "create",
+            "modId": "sodium",
+            "operations": []
+        }]
+    });
+    assert!(validate_client_manifest(&manifest_val, &release).is_ok());
+
+    let mut bad_mod_patch = manifest_val.clone();
+    bad_mod_patch["configPatches"][0]["modId"] = json!("missing-mod");
+    assert!(validate_client_manifest(&bad_mod_patch, &release).is_err());
+
+    let state_val = json!({
+        "pack": "Lampas 2",
+        "version": "2.6.92",
+        "installedAt": "2026-12-08T03:00:00Z",
+        "files": {
+            "mods/sodium.jar": {
+                "sha256": "b".repeat(64),
+                "size": 1024,
+                "policy": "MANAGED"
+            }
+        }
+    });
+    let state = validate_installation_state(&state_val, std::path::Path::new(".")).unwrap();
+    assert_eq!(state.files.len(), 1);
+}
+
+#[test]
+fn java_args_policy_blocks_privileged_and_allows_tuning() {
+    let ok_tokens = parse_java_args("-XX:+UseG1GC -XX:MaxGCPauseMillis=50 -Dfile.encoding=UTF-8");
+    let ok = classify_java_args(&ok_tokens);
+    assert!(!ok.is_privileged);
+    assert!(!ok.has_launch_target_override);
+
+    let bad_tokens = parse_java_args(
+        "-javaagent:evil.jar -agentpath:native.dll -agentlib:jdwp -XX:OnError=calc -XX:OnOutOfMemoryError=sh -Xbootclasspath/a:x.jar --patch-module java.base=x -cp foo.jar -jar bar.jar -Dlampas.launcher.session=fake @argfile.txt",
+    );
+    let bad = classify_java_args(&bad_tokens);
+    assert!(bad.is_privileged);
+    assert!(bad.has_launch_target_override);
+    assert!(bad.privileged_reasons.len() >= 10);
+}
+
+#[test]
+fn config_manager_and_operations_enforce_invariants() {
+    let _g = TEST_ENV_LOCK.lock().unwrap();
+    let dir = TempDir::new().unwrap();
+    unsafe {
+        std::env::set_var("LAMPAS_USER_DATA_DIR", dir.path());
+    }
+    ConfigManager::reset_for_testing();
+    OperationCoordinator::reset_for_testing();
+
+    assert_eq!(get_user_data_dir(), dir.path());
+    let loaded = ConfigManager::load();
+    assert_eq!(loaded.selected_channel, SelectedChannel::Stable);
+
+    let updated = ConfigManager::set(UpdateSettingsDto {
+        allocated_ram_gb: Some(128.0),
+        tray_on_game_start: Some(true),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(updated.allocated_ram_gb, 64.0);
+    assert_eq!(updated.tray_on_game_start, Some(true));
+    assert_eq!(updated.close_on_game_start, Some(false));
+
+    let updated2 = ConfigManager::set(UpdateSettingsDto {
+        close_on_game_start: Some(true),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(updated2.close_on_game_start, Some(true));
+    assert_eq!(updated2.tray_on_game_start, Some(false));
+
+    let raw_saved = fs::read_to_string(ConfigManager::config_path()).unwrap();
+    assert!(!raw_saved.contains("minecraftAccessToken"));
+
+    let scope = OperationCoordinator::acquire(LauncherOperationType::Sync, None).unwrap();
+    assert!(matches!(
+        OperationCoordinator::acquire(LauncherOperationType::Repair, None),
+        Err(OperationError::Busy { .. })
+    ));
+    scope.release();
+
+    OperationCoordinator::set_game_running(true);
+    assert!(
+        OperationCoordinator::assert_can_update_settings(&UpdateSettingsDto {
+            tray_on_game_start: Some(false),
+            ..Default::default()
+        })
+        .is_ok()
+    );
+    assert!(matches!(
+        OperationCoordinator::assert_can_update_settings(&UpdateSettingsDto {
+            allocated_ram_gb: Some(10.0),
+            ..Default::default()
+        }),
+        Err(OperationError::GameRunningConflict(_))
+    ));
+
+    OperationCoordinator::block_mutations("corrupt journal");
+    assert!(matches!(
+        OperationCoordinator::acquire(LauncherOperationType::Launch, None),
+        Err(OperationError::Blocked(_))
+    ));
+    OperationCoordinator::reset_for_testing();
+    ConfigManager::reset_for_testing();
+    unsafe {
+        std::env::remove_var("LAMPAS_USER_DATA_DIR");
+    }
+}

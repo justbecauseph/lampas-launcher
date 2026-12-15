@@ -26,57 +26,65 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
         with:
-          bun-version: 1.4.2
+          components: rustfmt, clippy
 
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
 
-      - name: Audit dependencies
-        run: bun audit
-
-      - name: Check formatting
-        run: bun run format:check
-
-      - name: Ensure Electron binary installed
-        run: node node_modules/electron/install.js
-
-      - name: Typecheck
-        run: bun run typecheck
-
-      - name: Build
-        run: bun run build
-
-      - name: Run test suite
-        run: bun run test
-
-      - name: Package for security smoke
-        timeout-minutes: 20
-        run: bun run package:dir
-
-      - name: Verify packaged fuses
-        run: node scripts/verify-fuses.cjs
-
-      - name: Configure Linux sandbox helpers
+      - name: Install Linux system dependencies
         if: runner.os == 'Linux'
         run: |
-          sudo chown root:root node_modules/electron/dist/chrome-sandbox release/linux-unpacked/chrome-sandbox
-          sudo chmod 4755 node_modules/electron/dist/chrome-sandbox release/linux-unpacked/chrome-sandbox
+          sudo apt-get update
+          sudo apt-get install -y \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libvulkan-dev libssl-dev libdbus-1-dev pkg-config
 
-      - name: Windows packaged smoke
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Run test suite
+        run: cargo test --workspace --locked
+
+      - name: Audit dependencies
+        uses: taiki-e/install-action@cargo-audit
+
+      - name: Run cargo audit
+        run: cargo audit
+
+      - name: Build release binary
+        run: cargo build --release --locked -p lampas-launcher-gpui
+
+      - name: Package Windows artifacts
         if: runner.os == 'Windows'
-        run: bun test/smoke/electron-smoke.ts --strict
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File scripts/package-win.ps1 -SkipBuild -RequireInstaller
+          pwsh -NoProfile -File scripts/package-msix.ps1
 
-      - name: Linux packaged smoke
+      - name: Package Linux artifacts
         if: runner.os == 'Linux'
-        run: xvfb-run -a bun test/smoke/electron-smoke.ts --strict
+        run: bash scripts/package-linux.sh --skip-build
 
-      - name: Windows packaged module workflow and repair restart
-        if: runner.os == 'Windows'
-        run: node node_modules/electron/cli.js test/smoke/packaged-workflow.cjs --asar=release/win-unpacked/resources/app.asar "--user-data-dir=$env:RUNNER_TEMP/lampas-packaged-workflow-ci"
+      - name: Verify CLI version and Windows tray smoke
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            ./target/release/lampas-launcher-gpui.exe --version
+            ./target/release/lampas-launcher-gpui.exe --mock --smoke-tray-test
+          else
+            ./target/release/lampas-launcher-gpui --version
+          fi
+        shell: bash
 
-      - name: Linux packaged module workflow and repair restart
-        if: runner.os == 'Linux'
-        run: xvfb-run -a node node_modules/electron/cli.js test/smoke/packaged-workflow.cjs --asar=release/linux-unpacked/resources/app.asar --user-data-dir="$RUNNER_TEMP/lampas-packaged-workflow-ci" --password-store=basic
+      - name: Generate SBOM and artifact checksums
+        run: python3 scripts/security-artifacts.py
+
+      - name: Verify checksums
+        working-directory: release
+        shell: bash
+        run: sha256sum --check SHA256SUMS-*.txt

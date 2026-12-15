@@ -1,0 +1,544 @@
+use std::fs;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use tempfile::TempDir;
+use zip::ZipWriter;
+use zip::write::SimpleFileOptions;
+
+use lampas_launcher_core::mc_runtime::*;
+use lampas_launcher_core::types::{
+    GameLogEntry, GameLogLevel, LaunchBlockReason, LauncherConfig, ResourcePackCompatibility,
+    SelectedChannel, UserProfile,
+};
+
+fn make_jwt(exp_secs: Option<u64>) -> String {
+    let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"RS256","typ":"JWT"}"#);
+    let payload_json = match exp_secs {
+        Some(e) => format!(r#"{{"sub":"player","exp":{e}}}"#),
+        None => r#"{"sub":"player"}"#.to_string(),
+    };
+    let payload = URL_SAFE_NO_PAD.encode(payload_json.as_bytes());
+    let sig = URL_SAFE_NO_PAD.encode(b"signature-bytes-padding-1234567890");
+    format!("{header}.{payload}.{sig}")
+}
+
+fn make_test_user(uuid: Option<&str>, mc_token: Option<&str>) -> UserProfile {
+    UserProfile {
+        id: "u1".to_string(),
+        name: "PlayerOne".to_string(),
+        discord_id: None,
+        discord_tag: None,
+        minecraft_uuid: uuid.map(str::to_string),
+        minecraft_username: Some("PlayerOne".to_string()),
+        minecraft_access_token: mc_token.map(str::to_string),
+        is_admin: false,
+        is_tech: false,
+        roles: vec![],
+        allowed_channels: vec!["stable".to_string()],
+    }
+}
+
+fn make_test_config(game_dir: &std::path::Path) -> LauncherConfig {
+    LauncherConfig {
+        portal_url: "https://lampas.town".to_string(),
+        selected_channel: SelectedChannel::Stable,
+        allocated_ram_gb: 8.0,
+        game_dir: game_dir.to_string_lossy().into_owned(),
+        game_dir_configured: Some(true),
+        game_dir_preexisting_entries: None,
+        java_path: None,
+        java_args: None,
+        disabled_client_mods: None,
+        custom_client_mods: None,
+        custom_shader_packs: None,
+        custom_resource_packs: None,
+        no_sync: None,
+        external_images: None,
+        close_on_game_start: None,
+        tray_on_game_start: None,
+        minimize_to_tray: None,
+        skip_auto_join: None,
+        token: None,
+        refresh_token: None,
+        minecraft_access_token: None,
+        session_portal_url: None,
+    }
+}
+
+fn write_zip(path: &std::path::Path, entries: &[(&str, &[u8])]) {
+    let file = fs::File::create(path).unwrap();
+    let mut zip = ZipWriter::new(file);
+    let options = SimpleFileOptions::default();
+    for (name, data) in entries {
+        zip.start_file(*name, options).unwrap();
+        zip.write_all(data).unwrap();
+    }
+    zip.finish().unwrap();
+}
+
+#[test]
+fn test_version_meta_26_2_parsing_and_library_rules() {
+    let meta = load_version_meta_26_2().expect("embedded version-meta-26.2.json should parse");
+    assert_eq!(meta.version, "26.2");
+    assert_eq!(meta.asset_index.id, "32");
+    assert!(!meta.libraries.is_empty());
+
+    // ca.weblite:java-objc-bridge:1.1 is osx-only in version-meta-26.2.json
+    let objc = meta
+        .libraries
+        .iter()
+        .find(|l| l.name.starts_with("ca.weblite:java-objc-bridge"))
+        .expect("java-objc-bridge present");
+    assert!(is_library_allowed(objc, "darwin", "arm64"));
+    assert!(!is_library_allowed(objc, "win32", "x64"));
+    assert!(!is_library_allowed(objc, "linux", "x64"));
+
+    // Native classifier filtering
+    let win_native = MavenCoordinate {
+        name: "org.lwjgl:lwjgl:3.3.3:natives-windows".to_string(),
+        url: None,
+        sha1: None,
+        rules: None,
+        downloads: None,
+    };
+    assert!(is_library_allowed(&win_native, "win32", "x64"));
+    assert!(!is_library_allowed(&win_native, "win32", "arm64"));
+    assert!(!is_library_allowed(&win_native, "linux", "x64"));
+
+    let win_arm64 = MavenCoordinate {
+        name: "org.lwjgl:lwjgl:3.3.3:natives-windows-arm64".to_string(),
+        url: None,
+        sha1: None,
+        rules: None,
+        downloads: None,
+    };
+    assert!(is_library_allowed(&win_arm64, "win32", "arm64"));
+    assert!(!is_library_allowed(&win_arm64, "win32", "x64"));
+}
+
+#[test]
+fn test_maven_coordinate_and_path() {
+    let coord = parse_maven_coordinate("net.fabricmc:fabric-loader:0.19.3").unwrap();
+    assert_eq!(
+        maven_to_path(&coord).unwrap(),
+        "net/fabricmc/fabric-loader/0.19.3/fabric-loader-0.19.3.jar"
+    );
+    assert!(parse_maven_coordinate("bad..group:art:1.0").is_err());
+    assert!(parse_maven_coordinate("only:two").is_err());
+}
+
+#[test]
+fn test_native_archive_zip_slip_and_zip_bomb_guards() {
+    let tmp = TempDir::new().unwrap();
+
+    // 1. Zip-slip rejection
+    let slip_zip = tmp.path().join("slip.zip");
+    write_zip(&slip_zip, &[("../evil.dll", b"MZ")]);
+    let mut budget = NativeExtractionBudget::default();
+    let err = extract_native_archive_bounded(&slip_zip, &mut budget).unwrap_err();
+    assert!(
+        err.to_string().contains(".."),
+        "expected zip-slip error, got: {err}"
+    );
+
+    // 2. Zip-bomb / entry size cap rejection (> 16 MiB single entry)
+    let big_zip = tmp.path().join("big.zip");
+    let big_data = vec![0u8; (MAX_NATIVE_ENTRY_BYTES as usize) + 1024];
+    write_zip(&big_zip, &[("huge.dll", &big_data)]);
+    let mut budget2 = NativeExtractionBudget::default();
+    let err2 = extract_native_archive_bounded(&big_zip, &mut budget2).unwrap_err();
+    assert!(
+        err2.to_string().contains("Transfer limit exceeded"),
+        "expected transfer limit error, got: {err2}"
+    );
+
+    // 3. Valid native extraction
+    let ok_zip = tmp.path().join("ok.zip");
+    write_zip(
+        &ok_zip,
+        &[
+            ("lwjgl.dll", b"native-bytes"),
+            ("META-INF/MANIFEST.MF", b"Manifest-Version: 1.0"),
+        ],
+    );
+    let mut budget3 = NativeExtractionBudget::default();
+    let extracted = extract_native_archive_bounded(&ok_zip, &mut budget3).unwrap();
+    assert_eq!(extracted.len(), 1);
+    assert_eq!(extracted["lwjgl.dll"].0, "lwjgl.dll");
+}
+
+#[test]
+fn test_jwt_expiry_validation_and_launch_identity() {
+    let now_ms: u64 = 1_700_000_000_000;
+    // Valid token (exp 120s in future)
+    let valid_jwt = make_jwt(Some(1_700_000_120));
+    assert_eq!(minecraft_token_problem(Some(&valid_jwt), now_ms), None);
+
+    // Within 60s skew (exp 30s in past) -> still accepted
+    let skew_jwt = make_jwt(Some(1_699_999_970));
+    assert_eq!(minecraft_token_problem(Some(&skew_jwt), now_ms), None);
+
+    // Expired beyond 60s skew (exp 120s in past) -> Expired
+    let expired_jwt = make_jwt(Some(1_699_999_880));
+    assert_eq!(
+        minecraft_token_problem(Some(&expired_jwt), now_ms),
+        Some(TokenProblem::Expired)
+    );
+
+    // Missing / malformed -> Missing
+    assert_eq!(
+        minecraft_token_problem(Some("not-a-jwt"), now_ms),
+        Some(TokenProblem::Missing)
+    );
+
+    // Unlinked account -> LaunchBlockReason::Link
+    let unlinked = make_test_user(None, Some(&valid_jwt));
+    assert_eq!(
+        resolve_launch_identity(&unlinked, None, now_ms),
+        Err(LaunchBlockReason::Link)
+    );
+
+    // Linked + valid -> Ok
+    let linked = make_test_user(
+        Some("12345678-1234-1234-1234-1234567890ab"),
+        Some(&valid_jwt),
+    );
+    let id = resolve_launch_identity(&linked, None, now_ms).unwrap();
+    assert_eq!(id.username, "PlayerOne");
+
+    // Linked + expired -> LaunchBlockReason::Expired (no offline fallback)
+    let expired_user = make_test_user(
+        Some("12345678-1234-1234-1234-1234567890ab"),
+        Some(&expired_jwt),
+    );
+    assert_eq!(
+        resolve_launch_identity(&expired_user, None, now_ms),
+        Err(LaunchBlockReason::Expired)
+    );
+}
+
+#[test]
+fn test_pack_mcmeta_88_0_compatibility() {
+    let tmp = TempDir::new().unwrap();
+    let game_fmt = game_resource_pack_format(Some("26.2"));
+    assert_eq!(game_fmt, Some((88, 0)));
+
+    let compat_zip = tmp.path().join("compat.zip");
+    write_zip(
+        &compat_zip,
+        &[(
+            "pack.mcmeta",
+            br#"{"pack":{"description":"Test","min_format":[88,0],"max_format":[88,0]}}"#,
+        )],
+    );
+    assert_eq!(
+        resource_pack_compatibility(&compat_zip, game_fmt),
+        ResourcePackCompatibility::Compatible
+    );
+
+    let old_zip = tmp.path().join("old.zip");
+    write_zip(
+        &old_zip,
+        &[(
+            "pack.mcmeta",
+            br#"{"pack":{"description":"Old","pack_format":34}}"#,
+        )],
+    );
+    assert_eq!(
+        resource_pack_compatibility(&old_zip, game_fmt),
+        ResourcePackCompatibility::Old
+    );
+
+    let new_zip = tmp.path().join("new.zip");
+    write_zip(
+        &new_zip,
+        &[(
+            "pack.mcmeta",
+            br#"{"pack":{"description":"New","min_format":[90,0],"max_format":[91,0]}}"#,
+        )],
+    );
+    assert_eq!(
+        resource_pack_compatibility(&new_zip, game_fmt),
+        ResourcePackCompatibility::New
+    );
+}
+
+#[test]
+fn test_options_txt_resource_packs_edits() {
+    let tmp = TempDir::new().unwrap();
+    let game_dir = tmp.path();
+    fs::write(
+        game_dir.join("options.txt"),
+        "fov:0.0\nresourcePacks:[\"vanilla\",\"file/server.zip\"]\n",
+    )
+    .unwrap();
+
+    // Turning on a custom pack places it below server.zip (before it in list)
+    set_resource_pack_selected(
+        game_dir,
+        "custom.zip",
+        true,
+        &["server.zip".to_string()],
+        true,
+    )
+    .unwrap();
+
+    let selected = read_selected_resource_packs(game_dir).unwrap().unwrap();
+    assert_eq!(
+        selected,
+        vec!["vanilla", "file/custom.zip", "file/server.zip"]
+    );
+
+    let options_text = fs::read_to_string(game_dir.join("options.txt")).unwrap();
+    assert!(options_text.contains("incompatibleResourcePacks:[\"file/custom.zip\"]"));
+
+    // Reconcile preserves user pack and removes old managed pack
+    let reconciled = reconcile_resource_packs(
+        &selected,
+        &["file/new_server.zip".to_string()],
+        &["file/server.zip".to_string()],
+    );
+    assert_eq!(
+        reconciled,
+        vec!["vanilla", "file/custom.zip", "file/new_server.zip"]
+    );
+}
+
+#[test]
+fn test_utf8_process_log_framer_and_bounded_batch_transport() {
+    // 1. Split 4-byte UTF-8 emoji across two chunks + secret sanitization + 16 KiB line cap
+    let entries = Arc::new(Mutex::new(Vec::<GameLogEntry>::new()));
+    let entries_cb = Arc::clone(&entries);
+    let mut framer = ProcessLogFramer::new(
+        GameLogLevel::Info,
+        move |entry| entries_cb.lock().unwrap().push(entry),
+        Some(ProcessLogFramerOptions {
+            max_line_length: 128,
+        }),
+    );
+
+    let full_line = "Hello 🦀 --accessToken supersecret123\n";
+    let bytes = full_line.as_bytes();
+    // Split right in the middle of the 4-byte '🦀' (index 8)
+    framer.push_chunk(&bytes[..8]);
+    framer.push_chunk(&bytes[8..]);
+
+    // Oversized line (> 128 bytes)
+    let long_line = format!("{}\n", "A".repeat(200));
+    framer.push_chunk(long_line.as_bytes());
+    framer.finish_once();
+
+    let collected = entries.lock().unwrap();
+    assert_eq!(collected.len(), 2);
+    assert!(collected[0].message.contains("🦀"));
+    assert!(collected[0].message.contains("--accessToken [REDACTED]"));
+    assert!(!collected[0].message.contains("supersecret123"));
+    assert_eq!(collected[1].message, DISCARDED_LOG_RECORD);
+
+    // 2. BoundedLogBatchTransport ring drop + ACK flow control
+    let dispatched = Arc::new(Mutex::new(Vec::new()));
+    let dispatched_cb = Arc::clone(&dispatched);
+    let transport = BoundedLogBatchTransport::new(
+        Arc::new(move |batch| {
+            dispatched_cb.lock().unwrap().push(batch);
+            true
+        }),
+        Some(LogBatchTransportOptions {
+            interval_ms: 50,
+            max_batch_size: 2,
+            max_batch_bytes: 64 * 1024,
+            max_queue_capacity: 3,
+            max_queue_bytes: 2 * 1024 * 1024,
+        }),
+    );
+
+    for i in 0..5 {
+        transport.push(GameLogEntry {
+            timestamp: "12:00:00".to_string(),
+            level: GameLogLevel::Info,
+            message: format!("msg-{i}"),
+        });
+    }
+    // First batch of 2 dispatched immediately at push #2; remaining 3 in queue -> capacity 3 drops 0?
+    // Wait: at push #2, 2 dispatched (in_flight=true); push #2, #3, #4 stay in queue (3 items, 0 dropped).
+    // Push #5 drops oldest queued ("msg-2") so queue has msg-3, msg-4, msg-5? Wait: 0..5 is 5 items:
+    // push 0 (q=1), push 1 (q=2 -> dispatch batch 1: msg-0, msg-1), push 2 (q=1), push 3 (q=2), push 4 (q=3).
+    // Push 1 more to trigger drop:
+    transport.push(GameLogEntry {
+        timestamp: "12:00:00".to_string(),
+        level: GameLogLevel::Info,
+        message: "msg-5".to_string(),
+    });
+    assert_eq!(transport.dropped_count(), 1);
+    transport.on_ack(1);
+    assert_eq!(dispatched.lock().unwrap().len(), 2);
+    assert_eq!(dispatched.lock().unwrap()[1].dropped, 1);
+
+    // 3. GameStartWatcher
+    let started_count = Arc::new(AtomicUsize::new(0));
+    let sc = Arc::clone(&started_count);
+    let watcher = GameStartWatcher::new(move || {
+        sc.fetch_add(1, Ordering::SeqCst);
+    });
+    watcher.on_entry(&GameLogEntry {
+        timestamp: "12:00:00".to_string(),
+        level: GameLogLevel::Info,
+        message: "[12:00:00] [Render thread/INFO]: Sound engine started".to_string(),
+    });
+    watcher.on_entry(&GameLogEntry {
+        timestamp: "12:00:01".to_string(),
+        level: GameLogLevel::Info,
+        message: "[12:00:01] [Render thread/INFO]: Error starting SoundSystem".to_string(),
+    });
+    assert_eq!(started_count.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn test_launch_secrets_argfile_and_crash_scrubbing() {
+    let tmp = TempDir::new().unwrap();
+    let args = vec!["--accessToken".to_string(), "secret_tok".to_string()];
+    let af = write_launch_argfile(&args, Some(tmp.path())).unwrap();
+    assert!(af.path.exists());
+    let content = fs::read_to_string(&af.path).unwrap();
+    assert!(content.contains("\"secret_tok\""));
+    af.dispose();
+    assert!(!tmp.path().read_dir().unwrap().any(|_| true));
+
+    let crash_dir = tmp.path().join("crash-reports");
+    fs::create_dir_all(&crash_dir).unwrap();
+    let crash_log = crash_dir.join("hs_err_pid1234.log");
+    fs::write(
+        &crash_log,
+        "Command Line: --accessToken my_secret_jwt_token --userType msa\n",
+    )
+    .unwrap();
+    let scrubbed = scrub_jvm_crash_files(tmp.path());
+    assert_eq!(scrubbed, 1);
+    let after = fs::read_to_string(&crash_log).unwrap();
+    assert!(after.contains("--accessToken [REDACTED]"));
+    assert!(!after.contains("my_secret_jwt_token"));
+}
+
+#[tokio::test]
+async fn test_detached_spawn_session_adoption_and_kill() {
+    let tmp = TempDir::new().unwrap();
+    let user_data = tmp.path().join("userdata");
+    let game_dir = tmp.path().join("game");
+    fs::create_dir_all(&user_data).unwrap();
+    fs::create_dir_all(&game_dir).unwrap();
+
+    // Spawn a real detached long-lived child process carrying the session marker
+    let session_id = new_game_session_id();
+    let marker = session_marker_arg(&session_id);
+
+    #[cfg(windows)]
+    let mut child = {
+        let cmd_exe = PathBuf::from(r"C:\Windows\System32\cmd.exe");
+        // /c echo <marker> >nul & ping -n 30 127.0.0.1 >nul keeps the marker on cmd.exe's command line
+        spawn_detached_process(
+            &cmd_exe,
+            &[
+                "/c".to_string(),
+                format!("echo {marker} >nul & ping -n 30 127.0.0.1 >nul"),
+            ],
+            &game_dir,
+            false,
+        )
+        .unwrap()
+    };
+    #[cfg(unix)]
+    let mut child = {
+        spawn_detached_process(
+            Path::new("/bin/sh"),
+            &["-c".to_string(), format!("sleep 30 # {marker}")],
+            &game_dir,
+            false,
+        )
+        .unwrap()
+    };
+
+    let pid = child.id().expect("spawned child must have PID");
+    write_game_session(
+        &user_data,
+        &GameSessionRecord {
+            version: 1,
+            pid,
+            session_id: session_id.clone(),
+            started_at: "1700000000".to_string(),
+            game_dir: game_dir.to_string_lossy().into_owned(),
+        },
+    )
+    .unwrap();
+
+    let runner = GameRunner::new(Arc::new(SystemProcessProbe)).with_timings(50, 50, 2);
+    assert!(!runner.is_process_running());
+    let exited = Arc::new(AtomicBool::new(false));
+    let exited_cb = Arc::clone(&exited);
+
+    let adopted = runner
+        .adopt_running_game(
+            &user_data,
+            &game_dir,
+            |_| {},
+            move |_| {
+                exited_cb.store(true, Ordering::SeqCst);
+            },
+        )
+        .await;
+    assert_eq!(
+        adopted,
+        Some(pid),
+        "should adopt detached child with matching marker"
+    );
+    assert!(runner.is_game_running());
+    assert!(runner.is_process_running());
+
+    // Kill the adopted process and wait for exit callback
+    runner.kill_game(3000).await;
+    let _ = child.wait().await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(
+        exited.load(Ordering::SeqCst),
+        "adoption poll should detect exit"
+    );
+    assert!(!runner.is_game_running());
+    assert!(!runner.is_process_running());
+}
+
+#[test]
+fn test_client_content_managers_and_server_address() {
+    assert!(is_valid_server_address("play.lampas.town"));
+    assert!(is_valid_server_address("play.lampas.town:25565"));
+    assert!(is_valid_server_address("[::1]:25565"));
+    assert!(!is_valid_server_address("https://play.lampas.town"));
+    assert!(!is_valid_server_address("play.lampas.town:99999"));
+
+    let tmp = TempDir::new().unwrap();
+    let game_dir = tmp.path().join("game");
+    let src_dir = tmp.path().join("src");
+    fs::create_dir_all(&game_dir).unwrap();
+    fs::create_dir_all(&src_dir).unwrap();
+
+    let jar_src = src_dir.join("cool-mod.jar");
+    fs::write(&jar_src, b"PK\x03\x04fakejar").unwrap();
+
+    let mut cfg = make_test_config(&game_dir);
+    let added = ClientModManager::add(&mut cfg, &[jar_src]).unwrap();
+    assert_eq!(added.len(), 1);
+    assert!(added[0].enabled);
+    assert!(game_dir.join("mods").join("cool-mod.jar").exists());
+
+    let disabled = ClientModManager::set_enabled(&mut cfg, "cool-mod.jar", false).unwrap();
+    assert!(!disabled[0].enabled);
+    assert!(game_dir.join("mods").join("cool-mod.jar.disabled").exists());
+
+    let removed = ClientModManager::remove(&mut cfg, "cool-mod.jar").unwrap();
+    assert!(removed.is_empty());
+    assert!(!game_dir.join("mods").join("cool-mod.jar.disabled").exists());
+}
