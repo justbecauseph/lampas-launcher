@@ -211,6 +211,7 @@ impl LauncherApp {
                 }
             })
         });
+        cx.observe(&ram_slider, |_, _, cx| cx.notify()).detach();
 
         let mut app = Self {
             started_at,
@@ -1278,6 +1279,22 @@ impl LauncherApp {
             let bottom_path = cfg.screenshot_dir.join("gpui_maraha_settings_bottom.png");
             let bottom_dims = win_metrics::capture_process_window_png(&bottom_path).ok();
             screenshots.push((bottom_path.display().to_string(), bottom_dims));
+
+            let _ = this.update(cx, |this, cx| {
+                this.active_view = ActiveView::Play;
+                this.game_running = true;
+                cx.notify();
+            });
+            cx.background_executor()
+                .timer(Duration::from_millis(120))
+                .await;
+            let running_path = cfg.screenshot_dir.join("gpui_maraha_play_running.png");
+            let running_dims = win_metrics::capture_process_window_png(&running_path).ok();
+            screenshots.push((running_path.display().to_string(), running_dims));
+            let _ = this.update(cx, |this, cx| {
+                this.game_running = false;
+                cx.notify();
+            });
 
             let memory = win_metrics::sample_process_memory().ok();
             let _ = this.update(cx, |this, cx| {

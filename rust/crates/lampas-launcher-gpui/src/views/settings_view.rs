@@ -11,7 +11,7 @@ use crate::theme::{
 };
 
 pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl IntoElement {
-    let ram = app.settings.allocated_ram_gb.round() as i32;
+    let ram = app.ram_slider.read(cx).value_gb();
 
     let channel_tab = |id: &'static str, label: &'static str, ch: SelectedChannel| {
         let active = app.settings.selected_channel == ch;

@@ -10,7 +10,7 @@ use crate::app_state::{ActiveView, LauncherApp};
 use crate::assets::{ICON_EXTERNAL_OPEN, ICON_HERO_MIST, ICON_HERO_STARS, icon_svg};
 use crate::theme::{
     ASH, BONE, DUSK, DUSK_RAISED, EMBER, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, GILT_BRIGHT,
-    HAIRLINE, MIASMA, VAULT, VAULT_DEEP, btn_secondary, card,
+    HAIRLINE, MIASMA, MIASMA_DEEP, VAULT, VAULT_DEEP, btn_secondary, card,
 };
 use crate::utils::display_game_dir;
 
@@ -326,78 +326,53 @@ pub fn render_play_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                         // .launch-panel
                         .child(
                             div()
+                                .w_full()
+                                .max_w(px(520.0))
                                 .flex()
                                 .flex_col()
-                                .gap_3()
-                                .when_some(app.launch_error.as_ref(), |el, err| {
-                                    el.child(
-                                        div()
-                                            .id("launch-error")
-                                            .w_full()
-                                            .min_w_0()
-                                            .p_4()
-                                            .bg(rgb(VAULT_DEEP))
-                                            .border_1()
-                                            .border_color(rgb(MIASMA))
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap_4()
-                                            .child(
+                                .gap(px(12.0))
+                                // .launch-actions
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(10.0))
+                                        .child(render_play_button(app, is_syncing, cx))
+                                        .when(app.game_running, |row| {
+                                            row.child(
                                                 div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .gap_1()
-                                                    .child(
-                                                        div()
-                                                            .font_family(FONT_SANS)
-                                                            .font_weight(FontWeight::BOLD)
-                                                            .text_size(px(14.0))
-                                                            .text_color(rgb(BONE))
-                                                            .child("Minecraft didn't start"),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .font_family(FONT_SANS)
-                                                            .text_size(px(13.0))
-                                                            .text_color(rgb(MIASMA))
-                                                            .child(err.clone()),
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_shrink_0()
+                                                    .id("btn-stop-game")
+                                                    .h(px(52.0))
+                                                    .px(px(24.0))
                                                     .flex()
                                                     .items_center()
-                                                    .gap_2()
-                                                    .child(
-                                                        btn_secondary("btn-err-logs", "View logs")
-                                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                                this.active_view =
-                                                                    ActiveView::Console;
-                                                                cx.notify();
-                                                            })),
-                                                    )
-                                                    .when(app.launch_error_can_repair, |row| {
-                                                        row.child(
-                                                            btn_secondary(
-                                                                "btn-err-repair",
-                                                                "Repair and try again",
-                                                            )
-                                                            .on_click(cx.listener(
-                                                                |this, _, _, cx| {
-                                                                    this.trigger_sync_check(
-                                                                        true, cx,
-                                                                    );
-                                                                },
-                                                            )),
-                                                        )
+                                                    .justify_center()
+                                                    .border_1()
+                                                    .border_color(rgb(MIASMA_DEEP))
+                                                    .bg(rgba(0x00000000))
+                                                    .text_color(rgb(MIASMA))
+                                                    .font_family(FONT_SANS)
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_size(px(14.0))
+                                                    .whitespace_nowrap()
+                                                    .cursor_pointer()
+                                                    .hover(|s| {
+                                                        s.border_color(rgb(MIASMA))
+                                                            .bg(rgb(MIASMA))
+                                                            .text_color(rgb(VAULT_DEEP))
+                                                    })
+                                                    .active(|s| s.opacity(0.9))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.trigger_stop_game(cx);
+                                                    }))
+                                                    .child(if app.stopping_game {
+                                                        "Stopping…"
+                                                    } else {
+                                                        "Stop"
                                                     }),
-                                            ),
-                                    )
-                                })
+                                            )
+                                        }),
+                                )
                                 .when(is_syncing, |el| {
                                     el.child(
                                         card()
@@ -436,57 +411,106 @@ pub fn render_play_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                             .child(
                                                 div()
                                                     .w_full()
-                                                    .h(px(6.0))
+                                                    .h(px(4.0))
                                                     .bg(rgb(VAULT_DEEP))
-                                                    .border_1()
-                                                    .border_color(rgba(HAIRLINE))
                                                     .child(
                                                         div()
                                                             .w(gpui::relative((pct / 100.0) as f32))
                                                             .h_full()
-                                                            .bg(rgb(MIASMA)),
+                                                            .bg(rgb(GILT)),
                                                     ),
                                             ),
                                     )
                                 })
+                                .when_some(app.launch_error.as_ref(), |el, err| {
+                                    el.child(
+                                        div()
+                                            .id("launch-error")
+                                            .w_full()
+                                            .min_w_0()
+                                            .px_4()
+                                            .py_3()
+                                            .bg(rgba(0x14102699))
+                                            .border_l_2()
+                                            .border_color(rgb(MIASMA))
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_4()
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap_0p5()
+                                                    .child(
+                                                        div()
+                                                            .font_family(FONT_SANS)
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_size(px(14.0))
+                                                            .text_color(rgb(MIASMA))
+                                                            .child("Minecraft didn't start"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .font_family(FONT_SANS)
+                                                            .text_size(px(14.0))
+                                                            .text_color(rgba(0xece6dae6))
+                                                            .child(err.clone()),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(
+                                                        btn_secondary("btn-err-logs", "View logs")
+                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                this.active_view =
+                                                                    ActiveView::Console;
+                                                                cx.notify();
+                                                            })),
+                                                    )
+                                                    .when(app.launch_error_can_repair, |row| {
+                                                        row.child(
+                                                            btn_secondary(
+                                                                "btn-err-repair",
+                                                                "Repair and try again",
+                                                            )
+                                                            .on_click(cx.listener(
+                                                                |this, _, _, cx| {
+                                                                    this.trigger_sync_check(
+                                                                        true, cx,
+                                                                    );
+                                                                },
+                                                            )),
+                                                        )
+                                                    }),
+                                            ),
+                                    )
+                                })
+                                // .launch-wiki
                                 .child(
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap_3()
-                                        .child(render_play_button(app, is_syncing, cx))
-                                        .when(app.game_running, |row| {
-                                            row.child(
-                                                div()
-                                                    .id("btn-stop-game")
-                                                    .px_5()
-                                                    .py_3()
-                                                    .bg(rgb(DUSK_RAISED))
-                                                    .border_1()
-                                                    .border_color(rgb(MIASMA))
-                                                    .text_color(rgb(MIASMA))
-                                                    .font_family(FONT_SANS)
-                                                    .font_weight(FontWeight::BOLD)
-                                                    .text_size(px(15.0))
-                                                    .cursor_pointer()
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.trigger_stop_game(cx);
-                                                    }))
-                                                    .child(if app.stopping_game {
-                                                        "Stopping…"
-                                                    } else {
-                                                        "Stop"
-                                                    }),
-                                            )
-                                        })
+                                        .gap_1()
+                                        .font_family(FONT_SANS)
+                                        .text_size(px(14.0))
+                                        .child(div().text_color(rgb(ASH)).child("New here?"))
                                         .child(
                                             div()
                                                 .id("lnk-play-wiki")
-                                                .ml_2()
-                                                .font_family(FONT_SANS)
-                                                .text_size(px(13.0))
-                                                .text_color(rgb(ASH))
-                                                .hover(|s| s.text_color(rgb(BONE)))
+                                                .text_color(rgb(BONE))
+                                                .border_b_1()
+                                                .border_color(rgba(HAIRLINE))
+                                                .hover(|s| {
+                                                    s.text_color(rgb(GILT))
+                                                        .border_color(rgb(GILT))
+                                                })
                                                 .cursor_pointer()
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.open_external_url(
@@ -494,7 +518,7 @@ pub fn render_play_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                                         cx,
                                                     );
                                                 }))
-                                                .child("New here? Read the player wiki"),
+                                                .child("Read the player wiki"),
                                         ),
                                 ),
                         ),
@@ -601,15 +625,20 @@ fn render_play_button(
     if app.game_running {
         return div()
             .id("btn-play")
-            .px_8()
-            .py_3()
+            .h(px(52.0))
+            .min_w(px(170.0))
+            .px(px(40.0))
+            .flex()
+            .items_center()
+            .justify_center()
             .border_1()
-            .border_color(rgb(MIASMA))
-            .bg(rgb(VAULT_DEEP))
-            .text_color(rgb(MIASMA))
+            .border_color(rgba(0xe2b45c80))
+            .bg(rgba(0x00000000))
+            .text_color(rgb(GILT))
             .font_family(FONT_SANS)
             .font_weight(FontWeight::BOLD)
-            .text_size(px(16.0))
+            .text_size(px(20.0))
+            .cursor_default()
             .child("Playing");
     }
 
@@ -624,22 +653,27 @@ fn render_play_button(
         };
         return div()
             .id("btn-play")
-            .px_8()
-            .py_3()
-            .bg(rgb(GILT))
-            .text_color(rgb(VAULT_DEEP))
-            .font_family(FONT_SANS)
-            .font_weight(FontWeight::BOLD)
-            .text_size(px(16.0))
+            .h(px(52.0))
+            .min_w(px(170.0))
+            .px(px(40.0))
             .flex()
             .items_center()
-            .gap_2()
+            .justify_center()
+            .gap(px(10.0))
+            .border_1()
+            .border_color(rgb(GILT))
+            .bg(rgb(GILT))
+            .opacity(0.7)
+            .text_color(rgb(VAULT))
+            .font_family(FONT_SANS)
+            .font_weight(FontWeight::BOLD)
+            .text_size(px(20.0))
             .child(
                 div()
                     .size(px(9.0))
                     .rounded_full()
                     .border_1()
-                    .border_color(rgb(VAULT_DEEP)),
+                    .border_color(rgb(VAULT)),
             )
             .child(label);
     }
@@ -652,14 +686,21 @@ fn render_play_button(
 
     div()
         .id("btn-play")
-        .px_8()
-        .py_3()
+        .h(px(52.0))
+        .min_w(px(170.0))
+        .px(px(40.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .border_1()
+        .border_color(rgb(GILT))
         .bg(rgb(GILT))
-        .hover(|s| s.bg(rgb(GILT_BRIGHT)))
-        .text_color(rgb(VAULT_DEEP))
+        .hover(|s| s.bg(rgb(GILT_BRIGHT)).border_color(rgb(GILT_BRIGHT)))
+        .active(|s| s.opacity(0.92))
+        .text_color(rgb(VAULT))
         .font_family(FONT_SANS)
         .font_weight(FontWeight::BOLD)
-        .text_size(px(16.0))
+        .text_size(px(20.0))
         .cursor_pointer()
         .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
             let force_repair = event.modifiers().shift || event.modifiers().control;
