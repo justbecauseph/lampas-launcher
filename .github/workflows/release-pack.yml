@@ -74,6 +74,19 @@ jobs:
       - name: Audit dependencies
         run: cargo audit
 
+      - name: Install NSIS (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
+            if (Get-Command choco -ErrorAction SilentlyContinue) {
+              choco install nsis --no-progress -y
+            } else {
+              winget install --id NSIS.NSIS --exact --silent --accept-package-agreements --accept-source-agreements
+            }
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
       - name: Package Windows artifacts without publishing
         if: runner.os == 'Windows'
         timeout-minutes: 20

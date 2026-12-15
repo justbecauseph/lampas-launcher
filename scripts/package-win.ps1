@@ -68,8 +68,17 @@ $makensisPath = $null
 $makensisCmd = Get-Command makensis -ErrorAction SilentlyContinue
 if ($makensisCmd) {
     $makensisPath = $makensisCmd.Source
-} elseif (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe") {
-    $makensisPath = "C:\Program Files (x86)\NSIS\makensis.exe"
+} else {
+    foreach ($candidate in @(
+        "C:\Program Files (x86)\NSIS\makensis.exe",
+        "C:\Program Files\NSIS\makensis.exe",
+        "C:\ProgramData\chocolatey\bin\makensis.exe"
+    )) {
+        if (Test-Path $candidate) {
+            $makensisPath = $candidate
+            break
+        }
+    }
 }
 
 if ($makensisPath) {
