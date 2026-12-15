@@ -1268,6 +1268,17 @@ impl LauncherApp {
                 screenshots.push((out_path.display().to_string(), dims));
             }
 
+            let _ = this.update(cx, |this, cx| {
+                this.settings_scroll_handle.scroll_to_bottom();
+                cx.notify();
+            });
+            cx.background_executor()
+                .timer(Duration::from_millis(80))
+                .await;
+            let bottom_path = cfg.screenshot_dir.join("gpui_maraha_settings_bottom.png");
+            let bottom_dims = win_metrics::capture_process_window_png(&bottom_path).ok();
+            screenshots.push((bottom_path.display().to_string(), bottom_dims));
+
             let memory = win_metrics::sample_process_memory().ok();
             let _ = this.update(cx, |this, cx| {
                 let report = SmokeBenchmarkReport {

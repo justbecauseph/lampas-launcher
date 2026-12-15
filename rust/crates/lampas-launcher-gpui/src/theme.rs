@@ -1,4 +1,6 @@
-use gpui::{Div, Rgba, div, prelude::*, px, rgb, rgba};
+use gpui::{Div, ElementId, FontWeight, Rgba, Stateful, div, prelude::*, px, rgb, rgba};
+
+use crate::assets::icon_svg;
 
 pub const VAULT: u32 = 0x141026;
 pub const VAULT_DEEP: u32 = 0x0d0a18;
@@ -35,16 +37,137 @@ pub fn deep_panel() -> Div {
     div().bg(rgb(VAULT_DEEP)).border_1().border_color(rgba(HAIRLINE))
 }
 
-pub fn pill(label: impl Into<String>, active: bool) -> Div {
+pub fn btn_primary(id: impl Into<ElementId>, label: impl Into<String>) -> Stateful<Div> {
     div()
-        .px_3()
-        .py_1()
-        .border_1()
-        .border_color(if active { rgb(GILT) } else { rgba(HAIRLINE) })
-        .bg(if active { rgb(DUSK_RAISED) } else { rgb(VAULT_DEEP) })
-        .text_color(if active { rgb(BONE) } else { rgb(ASH) })
-        .font_family(FONT_MONO)
-        .text_size(px(11.0))
+        .id(id.into())
+        .h(px(36.0))
+        .px(px(18.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .whitespace_nowrap()
+        .flex_shrink_0()
         .cursor_pointer()
+        .bg(rgb(GILT))
+        .hover(|s| s.bg(rgb(GILT_BRIGHT)))
+        .active(|s| s.opacity(0.9))
+        .font_family(FONT_SANS)
+        .font_weight(FontWeight::MEDIUM)
+        .text_size(px(14.0))
+        .text_color(rgb(VAULT))
+        .child(label.into())
+}
+
+pub fn btn_secondary(id: impl Into<ElementId>, label: impl Into<String>) -> Stateful<Div> {
+    div()
+        .id(id.into())
+        .h(px(36.0))
+        .px(px(16.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .whitespace_nowrap()
+        .flex_shrink_0()
+        .cursor_pointer()
+        .border_1()
+        .border_color(rgba(0xece6da3d))
+        .bg(rgba(0x14102659))
+        .hover(|s| {
+            s.border_color(rgba(0xe2b45cb3))
+                .bg(rgb(DUSK))
+                .text_color(rgb(GILT_BRIGHT))
+        })
+        .active(|s| s.bg(rgb(VAULT)))
+        .font_family(FONT_SANS)
+        .font_weight(FontWeight::MEDIUM)
+        .text_size(px(14.0))
+        .text_color(rgb(BONE))
+        .child(label.into())
+}
+
+pub fn btn_danger_sm(id: impl Into<ElementId>, label: impl Into<String>) -> Stateful<Div> {
+    div()
+        .id(id.into())
+        .h(px(36.0))
+        .px(px(16.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .whitespace_nowrap()
+        .flex_shrink_0()
+        .cursor_pointer()
+        .border_1()
+        .border_color(rgb(MIASMA_DEEP))
+        .bg(rgba(0x14102659))
+        .text_color(rgb(MIASMA))
+        .hover(|s| {
+            s.border_color(rgb(MIASMA))
+                .bg(rgb(MIASMA))
+                .text_color(rgb(VAULT_DEEP))
+        })
+        .active(|s| s.opacity(0.9))
+        .font_family(FONT_SANS)
+        .font_weight(FontWeight::MEDIUM)
+        .text_size(px(14.0))
+        .child(label.into())
+}
+
+pub fn btn_primary_icon(
+    id: impl Into<ElementId>,
+    icon_bytes: &'static [u8],
+    label: impl Into<String>,
+) -> Stateful<Div> {
+    div()
+        .id(id.into())
+        .h(px(36.0))
+        .px(px(18.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(8.0))
+        .whitespace_nowrap()
+        .flex_shrink_0()
+        .cursor_pointer()
+        .bg(rgb(GILT))
+        .hover(|s| s.bg(rgb(GILT_BRIGHT)))
+        .active(|s| s.opacity(0.9))
+        .font_family(FONT_SANS)
+        .font_weight(FontWeight::MEDIUM)
+        .text_size(px(14.0))
+        .text_color(rgb(VAULT))
+        .child(icon_svg(icon_bytes, 14.0, VAULT))
+        .child(label.into())
+}
+
+pub fn btn_secondary_icon(
+    id: impl Into<ElementId>,
+    icon_bytes: &'static [u8],
+    label: impl Into<String>,
+) -> Stateful<Div> {
+    div()
+        .id(id.into())
+        .h(px(36.0))
+        .px(px(16.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(8.0))
+        .whitespace_nowrap()
+        .flex_shrink_0()
+        .cursor_pointer()
+        .border_1()
+        .border_color(rgba(0xece6da3d))
+        .bg(rgba(0x14102659))
+        .hover(|s| {
+            s.border_color(rgba(0xe2b45cb3))
+                .bg(rgb(DUSK))
+                .text_color(rgb(GILT_BRIGHT))
+        })
+        .active(|s| s.bg(rgb(VAULT)))
+        .font_family(FONT_SANS)
+        .font_weight(FontWeight::MEDIUM)
+        .text_size(px(14.0))
+        .text_color(rgb(BONE))
+        .child(icon_svg(icon_bytes, 14.0, BONE))
         .child(label.into())
 }

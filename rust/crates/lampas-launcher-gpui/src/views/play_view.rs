@@ -10,7 +10,7 @@ use crate::app_state::{ActiveView, LauncherApp};
 use crate::assets::{ICON_EXTERNAL_OPEN, ICON_HERO_MIST, ICON_HERO_STARS, icon_svg};
 use crate::theme::{
     ASH, BONE, DUSK, DUSK_RAISED, EMBER, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, GILT_BRIGHT,
-    HAIRLINE, MIASMA, VAULT, VAULT_DEEP, card,
+    HAIRLINE, MIASMA, VAULT, VAULT_DEEP, btn_secondary, card,
 };
 use crate::utils::display_game_dir;
 
@@ -373,40 +373,26 @@ pub fn render_play_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                                     .items_center()
                                                     .gap_2()
                                                     .child(
-                                                        div()
-                                                            .id("btn-err-logs")
-                                                            .px_3()
-                                                            .py_1p5()
-                                                            .border_1()
-                                                            .border_color(rgba(HAIRLINE))
-                                                            .text_color(rgb(BONE))
-                                                            .font_family(FONT_MONO)
-                                                            .text_size(px(11.0))
-                                                            .cursor_pointer()
+                                                        btn_secondary("btn-err-logs", "View logs")
                                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                                this.active_view = ActiveView::Console;
+                                                                this.active_view =
+                                                                    ActiveView::Console;
                                                                 cx.notify();
-                                                            }))
-                                                            .child("View logs"),
+                                                            })),
                                                     )
                                                     .when(app.launch_error_can_repair, |row| {
                                                         row.child(
-                                                            div()
-                                                                .id("btn-err-repair")
-                                                                .px_3()
-                                                                .py_1p5()
-                                                                .border_1()
-                                                                .border_color(rgb(MIASMA))
-                                                                .text_color(rgb(MIASMA))
-                                                                .font_family(FONT_MONO)
-                                                                .text_size(px(11.0))
-                                                                .cursor_pointer()
-                                                                .on_click(cx.listener(
-                                                                    |this, _, _, cx| {
-                                                                        this.trigger_sync_check(true, cx);
-                                                                    },
-                                                                ))
-                                                                .child("Repair and try again"),
+                                                            btn_secondary(
+                                                                "btn-err-repair",
+                                                                "Repair and try again",
+                                                            )
+                                                            .on_click(cx.listener(
+                                                                |this, _, _, cx| {
+                                                                    this.trigger_sync_check(
+                                                                        true, cx,
+                                                                    );
+                                                                },
+                                                            )),
                                                         )
                                                     }),
                                             ),

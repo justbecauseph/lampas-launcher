@@ -4,10 +4,10 @@ use lampas_launcher_core::types::{
 };
 
 use crate::app_state::LauncherApp;
-use crate::assets::{ICON_FOLDER, ICON_PLUS, icon_svg};
+use crate::assets::{ICON_FOLDER, ICON_PLUS};
 use crate::theme::{
     ASH, BONE, DUSK_RAISED, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, HAIRLINE, MIASMA, VAULT,
-    VAULT_DEEP,
+    VAULT_DEEP, btn_primary_icon, btn_secondary_icon,
 };
 use crate::utils::{clean_mod_display_name, format_size};
 
@@ -27,26 +27,6 @@ pub fn render_resource_packs_view(
         .filter(|p| p.source == ResourcePackSource::Pack)
         .collect();
     let can_toggle = listing.options_readable && listing.game_options_exist;
-
-    let action_btn = |id: &'static str, icon: &'static [u8], label: &'static str| {
-        div()
-            .id(id)
-            .px_3()
-            .py_1p5()
-            .border_1()
-            .border_color(rgba(HAIRLINE))
-            .bg(rgb(DUSK_RAISED))
-            .hover(|s| s.border_color(rgb(GILT)))
-            .flex()
-            .items_center()
-            .gap_1p5()
-            .font_family(FONT_SANS)
-            .text_size(px(12.0))
-            .text_color(rgb(BONE))
-            .cursor_pointer()
-            .child(icon_svg(icon, 14.0, BONE))
-            .child(label)
-    };
 
     div()
         .id("rp-drop-zone")
@@ -113,14 +93,13 @@ pub fn render_resource_packs_view(
                         .items_center()
                         .gap_2()
                         .child(
-                            action_btn("btn-add-rp", ICON_PLUS, "Add resource packs").on_click(
-                                cx.listener(|this, _, _, cx| {
+                            btn_primary_icon("btn-add-rp", ICON_PLUS, "Add resource packs")
+                                .on_click(cx.listener(|this, _, _, cx| {
                                     this.prompt_add_resource_packs(cx);
-                                }),
-                            ),
+                                })),
                         )
                         .child(
-                            action_btn(
+                            btn_secondary_icon(
                                 "btn-open-rp-dir",
                                 ICON_FOLDER,
                                 "Open resource packs folder",

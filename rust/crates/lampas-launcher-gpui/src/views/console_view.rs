@@ -3,8 +3,8 @@ use lampas_launcher_core::types::{GameLogLevel, KnownLocationId, SyncStatus};
 
 use crate::app_state::LauncherApp;
 use crate::theme::{
-    ASH, BONE, DUSK_RAISED, FONT_CONSOLE, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, HAIRLINE,
-    MIASMA, VAULT, VAULT_DEEP,
+    ASH, BONE, DUSK, FONT_CONSOLE, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, HAIRLINE, MIASMA,
+    VAULT, VAULT_DEEP, btn_danger_sm,
 };
 
 pub fn render_console_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl IntoElement {
@@ -33,11 +33,18 @@ pub fn render_console_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> 
             .py_1()
             .border_1()
             .border_color(rgba(HAIRLINE))
-            .bg(rgb(DUSK_RAISED))
+            .bg(rgba(0x14102659))
             .text_color(rgb(ASH))
-            .hover(|s| s.text_color(rgb(BONE)).border_color(rgb(GILT)))
-            .font_family(FONT_MONO)
-            .text_size(px(11.0))
+            .hover(|s| {
+                s.bg(rgb(DUSK))
+                    .text_color(rgb(BONE))
+                    .border_color(rgba(0xe2b45c80))
+            })
+            .font_family(FONT_SANS)
+            .font_weight(FontWeight::MEDIUM)
+            .text_size(px(13.0))
+            .whitespace_nowrap()
+            .flex_shrink_0()
             .cursor_pointer()
             .child(label)
     };
@@ -106,22 +113,11 @@ pub fn render_console_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> 
                 )
                 .when(app.game_running, |row| {
                     row.child(
-                        div()
-                            .id("btn-console-stop")
-                            .px_3()
-                            .py_1p5()
-                            .bg(rgb(DUSK_RAISED))
-                            .border_1()
-                            .border_color(rgb(MIASMA))
-                            .text_color(rgb(MIASMA))
-                            .font_family(FONT_SANS)
-                            .font_weight(FontWeight::BOLD)
-                            .text_size(px(12.0))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
+                        btn_danger_sm("btn-console-stop", "Stop game").on_click(cx.listener(
+                            |this, _, _, cx| {
                                 this.trigger_stop_game(cx);
-                            }))
-                            .child("Stop game"),
+                            },
+                        )),
                     )
                 }),
         )

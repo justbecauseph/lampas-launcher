@@ -1,10 +1,10 @@
-use gpui::{Context, FontWeight, div, prelude::*, px, rgb, rgba};
+use gpui::{Context, div, prelude::*, px, rgb, rgba};
 use lampas_launcher_core::types::DirectoryMovePhase;
 
 use crate::app_state::{ActiveModal, LauncherApp};
 use crate::theme::{
-    ASH, BONE, DUSK_RAISED, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, GILT_BRIGHT, HAIRLINE,
-    MIASMA, VAULT_DEEP, card, pill,
+    ASH, BONE, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, HAIRLINE, MIASMA, VAULT_DEEP,
+    btn_danger_sm, btn_primary, btn_secondary, card,
 };
 use crate::utils::format_bytes_for_dialog;
 
@@ -82,11 +82,11 @@ pub fn render_modal_overlay(
                                     .child(app.initial_dir_input.clone()),
                             )
                             .child(
-                                pill("Browse…", false)
-                                    .id("btn-initial-browse")
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                btn_secondary("btn-initial-browse", "Browse…").on_click(
+                                    cx.listener(|this, _, _, cx| {
                                         this.prompt_initial_directory(cx);
-                                    })),
+                                    }),
+                                ),
                             ),
                     )
                     .when(app.directory_status.default_is_app_storage, |el| {
@@ -112,24 +112,17 @@ pub fn render_modal_overlay(
             )
             .child(
                 div()
+                    .pt_4()
+                    .border_t_1()
+                    .border_color(rgba(HAIRLINE))
                     .flex()
                     .justify_end()
                     .child(
-                        div()
-                            .id("btn-initial-confirm")
-                            .px_4()
-                            .py_2()
-                            .bg(rgb(GILT))
-                            .hover(|s| s.bg(rgb(GILT_BRIGHT)))
-                            .text_color(rgb(VAULT_DEEP))
-                            .font_family(FONT_SANS)
-                            .font_weight(FontWeight::BOLD)
-                            .text_size(px(13.0))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
+                        btn_primary("btn-initial-confirm", "Use this folder").on_click(cx.listener(
+                            |this, _, _, cx| {
                                 this.confirm_initial_directory(cx);
-                            }))
-                            .child("Use this folder"),
+                            },
+                        )),
                     ),
             ),
 
@@ -341,31 +334,26 @@ pub fn render_modal_overlay(
                     })
                     .child(
                         div()
+                            .pt_4()
+                            .border_t_1()
+                            .border_color(rgba(HAIRLINE))
                             .flex()
                             .justify_end()
                             .gap_2()
-                            .child(pill("Cancel", false).id("btn-cancel-move").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.active_modal = None;
-                                    cx.notify();
-                                }),
-                            ))
                             .child(
-                                div()
-                                    .id("btn-confirm-move")
-                                    .px_4()
-                                    .py_1p5()
-                                    .bg(rgb(GILT))
-                                    .hover(|s| s.bg(rgb(GILT_BRIGHT)))
-                                    .text_color(rgb(VAULT_DEEP))
-                                    .font_family(FONT_SANS)
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_size(px(13.0))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                btn_secondary("btn-cancel-move", "Cancel").on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.active_modal = None;
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                btn_primary("btn-confirm-move", "Move folder").on_click(
+                                    cx.listener(move |this, _, _, cx| {
                                         this.confirm_move_directory(target_ok.clone(), cx);
-                                    }))
-                                    .child("Move folder"),
+                                    }),
+                                ),
                             ),
                     )
             }
@@ -439,32 +427,26 @@ pub fn render_modal_overlay(
                 )
                 .child(
                     div()
+                        .pt_4()
+                        .border_t_1()
+                        .border_color(rgba(HAIRLINE))
                         .flex()
                         .justify_end()
                         .gap_2()
-                        .child(pill("Cancel", false).id("mdl-rm-cancel").on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.active_modal = None;
-                                cx.notify();
-                            }),
-                        ))
                         .child(
-                            div()
-                                .id("mdl-rm-confirm")
-                                .px_4()
-                                .py_1p5()
-                                .bg(rgb(DUSK_RAISED))
-                                .border_1()
-                                .border_color(rgb(MIASMA))
-                                .text_color(rgb(MIASMA))
-                                .font_family(FONT_SANS)
-                                .font_weight(FontWeight::BOLD)
-                                .text_size(px(13.0))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                            btn_secondary("mdl-rm-cancel", "Cancel").on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.active_modal = None;
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            btn_danger_sm("mdl-rm-confirm", "Remove files").on_click(cx.listener(
+                                move |this, _, _, cx| {
                                     this.confirm_remove_game_files(reset_val, cx);
-                                }))
-                                .child("Remove files"),
+                                },
+                            )),
                         ),
                 )
         }

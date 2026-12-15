@@ -2,10 +2,10 @@ use gpui::{Context, ExternalPaths, FontWeight, div, img, prelude::*, px, rgb, rg
 use lampas_launcher_core::types::{KnownLocationId, ModCatalogEntry, ModSource};
 
 use crate::app_state::{LauncherApp, ModsFilter};
-use crate::assets::{ICON_CHECK_SYNC, ICON_FOLDER, ICON_PLUS, ICON_REPAIR_COG, icon_svg};
+use crate::assets::{ICON_CHECK_SYNC, ICON_FOLDER, ICON_PLUS, ICON_REPAIR_COG};
 use crate::theme::{
     ASH, BONE, DUSK_RAISED, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, GILT_BRIGHT, HAIRLINE,
-    MIASMA, VAULT, VAULT_DEEP,
+    MIASMA, VAULT, VAULT_DEEP, btn_primary_icon, btn_secondary_icon,
 };
 use crate::utils::{clean_mod_display_name, format_size};
 
@@ -68,26 +68,6 @@ pub fn render_mods_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                 this.mods_filter = f;
                 cx.notify();
             }))
-            .child(label)
-    };
-
-    let action_btn = |id: &'static str, icon: &'static [u8], label: &'static str| {
-        div()
-            .id(id)
-            .px_3()
-            .py_1p5()
-            .border_1()
-            .border_color(rgba(HAIRLINE))
-            .bg(rgb(DUSK_RAISED))
-            .hover(|s| s.border_color(rgb(GILT)))
-            .flex()
-            .items_center()
-            .gap_1p5()
-            .font_family(FONT_SANS)
-            .text_size(px(12.0))
-            .text_color(rgb(BONE))
-            .cursor_pointer()
-            .child(icon_svg(icon, 14.0, BONE))
             .child(label)
     };
 
@@ -164,29 +144,37 @@ pub fn render_mods_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                         .items_center()
                         .gap_2()
                         .child(
-                            action_btn("btn-add-mods", ICON_PLUS, add_label).on_click(
+                            btn_primary_icon("btn-add-mods", ICON_PLUS, add_label).on_click(
                                 cx.listener(|this, _, _, cx| {
                                     this.prompt_add_mod_files(cx);
                                 }),
                             ),
                         )
                         .child(
-                            action_btn("btn-repair-pack", ICON_REPAIR_COG, "Repair game files")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.trigger_sync_check(true, cx);
-                                })),
+                            btn_secondary_icon(
+                                "btn-repair-pack",
+                                ICON_REPAIR_COG,
+                                "Repair game files",
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.trigger_sync_check(true, cx);
+                            })),
                         )
                         .child(
-                            action_btn("btn-verify-pack", ICON_CHECK_SYNC, "Check files")
+                            btn_secondary_icon("btn-verify-pack", ICON_CHECK_SYNC, "Check files")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.trigger_sync_check(false, cx);
                                 })),
                         )
                         .child(
-                            action_btn("btn-mods-open-dir", ICON_FOLDER, "Open mods folder")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.open_known_location(KnownLocationId::ModsDir, cx);
-                                })),
+                            btn_secondary_icon(
+                                "btn-mods-open-dir",
+                                ICON_FOLDER,
+                                "Open mods folder",
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_known_location(KnownLocationId::ModsDir, cx);
+                            })),
                         ),
                 ),
         )

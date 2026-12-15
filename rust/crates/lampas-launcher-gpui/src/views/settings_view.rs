@@ -6,8 +6,8 @@ use lampas_launcher_core::types::{
 
 use crate::app_state::LauncherApp;
 use crate::theme::{
-    ASH, BONE, DUSK_RAISED, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, HAIRLINE, MIASMA, VAULT,
-    VAULT_DEEP, card, pill,
+    ASH, BONE, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, HAIRLINE, MIASMA, VAULT, btn_danger_sm,
+    btn_secondary, card,
 };
 
 pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl IntoElement {
@@ -77,7 +77,8 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                     .child(
                         div()
                             .font_family(FONT_SANS)
-                            .text_size(px(12.0))
+                            .text_size(px(13.0))
+                            .line_height(px(19.5))
                             .text_color(rgb(ASH))
                             .child(help),
                     ),
@@ -86,15 +87,16 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                 div()
                     .id(id)
                     .flex_shrink_0()
-                    .w(px(28.0))
-                    .h(px(16.0))
-                    .bg(if value {
-                        rgb(MIASMA)
-                    } else {
-                        rgb(VAULT_DEEP)
-                    })
+                    .w(px(34.0))
+                    .h(px(18.0))
+                    .bg(rgb(VAULT))
                     .border_1()
-                    .border_color(rgba(HAIRLINE))
+                    .border_color(if value {
+                        rgba(0xe2b45c99)
+                    } else {
+                        rgba(0xece6da3d)
+                    })
+                    .hover(|s| s.border_color(rgba(0xe2b45c99)))
                     .p(px(2.0))
                     .flex()
                     .items_center()
@@ -104,7 +106,11 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                     .on_click(cx.listener(move |this, _, _, cx| {
                         on_toggle(this, !value, cx);
                     }))
-                    .child(div().size(px(10.0)).bg(rgb(BONE))),
+                    .child(
+                        div()
+                            .size(px(12.0))
+                            .bg(if value { rgb(GILT) } else { rgb(ASH) }),
+                    ),
             )
     };
 
@@ -219,14 +225,15 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                                         .w_full()
                                         .min_w_0()
                                         .overflow_hidden()
-                                        .p_5()
+                                        .px(px(24.0))
+                                        .py(px(20.0))
                 .flex()
                 .flex_col()
                 .gap_4()
                 .child(
                     div()
                         .font_family(FONT_DISPLAY)
-                        .text_size(px(18.0))
+                        .text_size(px(22.0))
                         .text_color(rgb(BONE))
                         .child("Game"),
                 )
@@ -292,8 +299,10 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                                     div()
                                         .flex_1()
                                         .min_w_0()
+                                        .h(px(36.0))
                                         .px_3()
-                                        .py_2()
+                                        .flex()
+                                        .items_center()
                                         .bg(rgb(VAULT))
                                         .border_1()
                                         .border_color(rgba(HAIRLINE))
@@ -306,22 +315,18 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                                         .child(app.settings.game_dir.clone()),
                                 )
                                 .child(
-                                    pill("Open", false)
-                                        .id("btn-settings-open-dir")
-                                        .flex_shrink_0()
-                                        .whitespace_nowrap()
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                    btn_secondary("btn-settings-open-dir", "Open").on_click(
+                                        cx.listener(|this, _, _, cx| {
                                             this.open_known_location(KnownLocationId::GameDir, cx);
-                                        })),
+                                        }),
+                                    ),
                                 )
                                 .child(
-                                    pill("Move…", false)
-                                        .id("btn-settings-move-dir")
-                                        .flex_shrink_0()
-                                        .whitespace_nowrap()
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                    btn_secondary("btn-settings-move-dir", "Move…").on_click(
+                                        cx.listener(|this, _, _, cx| {
                                             this.prompt_move_directory(cx);
-                                        })),
+                                        }),
+                                    ),
                                 ),
                         ),
                 )
@@ -407,11 +412,12 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                 .w_full()
                 .min_w_0()
                 .overflow_hidden()
-                .p_5()
+                .px(px(24.0))
+                .py(px(20.0))
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap_4()
+                .gap(px(24.0))
                 .child(
                     div()
                         .flex_1()
@@ -422,23 +428,22 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                         .child(
                             div()
                                 .font_family(FONT_DISPLAY)
-                                .text_size(px(18.0))
+                                .text_size(px(22.0))
                                 .text_color(rgb(BONE))
                                 .child("Something not working?"),
                         )
                         .child(
                             div()
                                 .font_family(FONT_SANS)
-                                .text_size(px(12.0))
+                                .text_size(px(13.0))
+                                .line_height(px(19.5))
                                 .text_color(rgb(ASH))
                                 .child("Re-checks every game file, library and the Java runtime, and re-downloads anything that's missing or damaged."),
                         ),
                 )
                 .child(
-                    pill("Repair game files", false)
-                        .id("btn-repair-settings")
-                        .flex_shrink_0()
-                        .whitespace_nowrap()
+                    btn_secondary("btn-repair-settings", "Repair game files")
+                        .w(px(180.0))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.trigger_sync_check(true, cx);
                         })),
@@ -450,11 +455,12 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                 .w_full()
                 .min_w_0()
                 .overflow_hidden()
-                .p_5()
+                .px(px(24.0))
+                .py(px(20.0))
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap_4()
+                .gap(px(24.0))
                 .child(
                     div()
                         .flex_1()
@@ -465,36 +471,25 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                         .child(
                             div()
                                 .font_family(FONT_DISPLAY)
-                                .text_size(px(18.0))
+                                .text_size(px(22.0))
                                 .text_color(rgb(BONE))
                                 .child("Remove game files"),
                         )
                         .child(
                             div()
                                 .font_family(FONT_SANS)
-                                .text_size(px(12.0))
+                                .text_size(px(13.0))
+                                .line_height(px(19.5))
                                 .text_color(rgb(ASH))
                                 .child("Deletes Minecraft, mods and other game files to free space or clean up before uninstalling. You'll see what goes before anything is deleted."),
                         ),
                 )
                 .child(
-                    div()
-                        .id("btn-remove-game-files")
-                        .flex_shrink_0()
-                        .whitespace_nowrap()
-                        .px_3()
-                        .py_1()
-                        .border_1()
-                        .border_color(rgb(MIASMA))
-                        .bg(rgb(DUSK_RAISED))
-                        .text_color(rgb(MIASMA))
-                        .font_family(FONT_MONO)
-                        .text_size(px(11.0))
-                        .cursor_pointer()
+                    btn_danger_sm("btn-remove-game-files", "Remove game files…")
+                        .w(px(180.0))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.open_remove_files_modal(cx);
-                        }))
-                        .child("Remove game files…"),
+                        })),
                 ),
         )
         // Card 4: Advanced disclosure
@@ -503,7 +498,8 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                 .w_full()
                 .min_w_0()
                 .overflow_hidden()
-                .p_5()
+                .px(px(24.0))
+                .py(px(20.0))
                 .flex()
                 .flex_col()
                 .gap_4()
@@ -532,7 +528,7 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                         .child(
                             div()
                                 .font_family(FONT_DISPLAY)
-                                .text_size(px(18.0))
+                                .text_size(px(22.0))
                                 .text_color(rgb(BONE))
                                 .child("Advanced"),
                         ),
@@ -615,11 +611,7 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                                             .child(app.java_args_input.clone()),
                                     )
                                     .child(
-                                        pill("Save", true)
-                                            .id("btn-save-java-args")
-                                            .flex_shrink_0()
-                                            .whitespace_nowrap()
-                                            .on_click(
+                                        btn_secondary("btn-save-java-args", "Save").on_click(
                                         cx.listener(|this, _, _, cx| {
                                             let val =
                                                 this.java_args_input.read(cx).value().to_string();
@@ -697,11 +689,7 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                                             .child(app.portal_url_input.clone()),
                                     )
                                     .child(
-                                        pill("Apply", true)
-                                            .id("btn-apply-portal")
-                                            .flex_shrink_0()
-                                            .whitespace_nowrap()
-                                            .on_click(
+                                        btn_secondary("btn-apply-portal", "Apply").on_click(
                                         cx.listener(|this, _, _, cx| {
                                             let val =
                                                 this.portal_url_input.read(cx).value().to_string();
@@ -731,14 +719,15 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                 .w_full()
                 .min_w_0()
                 .overflow_hidden()
-                .p_5()
+                .px(px(24.0))
+                .py(px(20.0))
                 .flex()
                 .flex_col()
                 .gap_3()
                 .child(
                     div()
                         .font_family(FONT_DISPLAY)
-                        .text_size(px(18.0))
+                        .text_size(px(22.0))
                         .text_color(rgb(BONE))
                         .child("About"),
                 )
