@@ -1,4 +1,3 @@
-#[cfg(windows)]
 use std::fs;
 #[cfg(windows)]
 use std::fs::OpenOptions;
@@ -428,6 +427,10 @@ impl CredentialStore {
 
             match res {
                 Ok(()) => {
+                    let marker = self.invalidation_marker_path();
+                    if marker.exists() {
+                        let _ = fs::remove_file(&marker);
+                    }
                     *self.last_persistence_error.lock().unwrap() = None;
                     SaveCredentialsResult {
                         success: true,
@@ -455,6 +458,10 @@ impl CredentialStore {
                 .and_then(|entry| entry.set_password(&plain_json))
             {
                 Ok(()) => {
+                    let marker = self.invalidation_marker_path();
+                    if marker.exists() {
+                        let _ = fs::remove_file(&marker);
+                    }
                     *self.last_persistence_error.lock().unwrap() = None;
                     SaveCredentialsResult {
                         success: true,
@@ -515,6 +522,14 @@ impl CredentialStore {
 
         #[cfg(not(windows))]
         {
+            let marker = self.invalidation_marker_path();
+            if marker.exists() {
+                if let Ok(entry) = keyring::Entry::new("lampas-launcher", "credentials") {
+                    let _ = entry.delete_credential();
+                }
+                let _ = fs::remove_file(&marker);
+                return None;
+            }
             let Ok(entry) = keyring::Entry::new("lampas-launcher", "credentials") else {
                 return self.session_mem.lock().unwrap().clone();
             };
@@ -540,56 +555,71 @@ impl CredentialStore {
         let mut durably_invalidated = false;
         let mut error_msg: Option<String> = None;
 
-        #[cfg(windows)]
-        {
-            let target = self.credentials_file_path();
-            if target.exists() {
-                match fs::remove_file(&target) {
-                    Ok(()) => deleted_target = true,
-                    Err(e) => {
-                        error_msg = Some(format!("Failed to delete credentials.enc: {e}"));
-                        // Write durable invalidation marker
-                        let marker = self.invalidation_marker_path();
-                        if fs::write(&marker, b"invalidated").is_ok() {
-                            durably_invalidated = true;
+        if self.force_session_only {
+            deleted_target = true;
+            durably_invalidated = true;
+        } else {
+            #[cfg(windows)]
+            {
+                let target = self.credentials_file_path();
+                if target.exists() {
+                    match fs::remove_file(&target) {
+                        Ok(()) => deleted_target = true,
+                        Err(e) => {
+                            error_msg = Some(format!("Failed to delete credentials.enc: {e}"));
+                            // Write durable invalidation marker
+                            let marker = self.invalidation_marker_path();
+                            if fs::write(&marker, b"invalidated").is_ok() {
+                                durably_invalidated = true;
+                            }
+                        }
+                    }
+                } else {
+                    deleted_target = true;
+                    durably_invalidated = true;
+                }
+
+                if let Ok(entries) = fs::read_dir(&self.user_data_dir) {
+                    for entry in entries.flatten() {
+                        let name = entry.file_name();
+                        let name_str = name.to_string_lossy();
+                        if name_str.starts_with("credentials.enc.tmp")
+                            && fs::remove_file(entry.path()).is_ok()
+                        {
+                            deleted_temp = true;
                         }
                     }
                 }
-            } else {
-                deleted_target = true;
-                durably_invalidated = true;
             }
 
-            if let Ok(entries) = fs::read_dir(&self.user_data_dir) {
-                for entry in entries.flatten() {
-                    let name = entry.file_name();
-                    let name_str = name.to_string_lossy();
-                    if name_str.starts_with("credentials.enc.tmp")
-                        && fs::remove_file(entry.path()).is_ok()
-                    {
-                        deleted_temp = true;
-                    }
-                }
-            }
-        }
-
-        #[cfg(not(windows))]
-        {
-            match keyring::Entry::new("lampas-launcher", "credentials") {
-                Ok(entry) => match entry.delete_credential() {
-                    Ok(())
-                    | Err(keyring::Error::NoEntry)
-                    | Err(keyring::Error::NoStorageAccess(_)) => {
+            #[cfg(not(windows))]
+            {
+                match keyring::Entry::new("lampas-launcher", "credentials") {
+                    Ok(entry) => match entry.delete_credential() {
+                        Ok(())
+                        | Err(keyring::Error::NoEntry)
+                        | Err(keyring::Error::NoStorageAccess(_)) => {
+                            deleted_target = true;
+                            durably_invalidated = true;
+                        }
+                        Err(e) => {
+                            if entry.get_password().is_ok() {
+                                error_msg = Some(format!("Failed to delete keyring entry: {e}"));
+                                let _ = fs::create_dir_all(&self.user_data_dir);
+                                let marker = self.invalidation_marker_path();
+                                if fs::write(&marker, b"invalidated").is_ok() {
+                                    durably_invalidated = true;
+                                }
+                            } else {
+                                deleted_target = true;
+                                durably_invalidated = true;
+                            }
+                        }
+                    },
+                    Err(_) => {
                         deleted_target = true;
                         durably_invalidated = true;
                     }
-                    Err(e) => {
-                        error_msg = Some(format!("Failed to delete keyring entry: {e}"));
-                    }
-                },
-                Err(_) => {
-                    deleted_target = true;
-                    durably_invalidated = true;
                 }
             }
         }
