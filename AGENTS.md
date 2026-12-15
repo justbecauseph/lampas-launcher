@@ -1,6 +1,6 @@
 # Agent guidelines: lampas-launcher
 
-Rust + GPUI `0.3.0` desktop launcher for Lampas SMP.
+Rust + GPUI desktop launcher for Lampas SMP (`gpui` / `gpui_platform` pinned by commit SHA to `zed-industries/gpui` with upstream Linux `[patch.crates-io]` overrides).
 
 ## Workspace layout
 

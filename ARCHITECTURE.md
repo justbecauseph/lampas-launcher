@@ -7,7 +7,7 @@ Technical reference for building, releasing and maintaining Lampas Launcher. For
 - **Windows (x64):** Windows 10 and 11. GitHub Releases ship an NSIS installer (`LampasLauncher-Setup-<version>.exe`) and a portable `.exe` (`LampasLauncher-<version>-Windows.exe`). The Microsoft Store AppX/MSIX (`LampasLauncher-<version>-Windows.appx`) needs Windows 10 version 1809 (build 17763) or later (`MinVersion="10.0.17763.0"` in `packaging/msix/AppxManifest.prod.xml`).
 - **Linux (x64):** AppImage (`LampasLauncher-<version>-Linux.AppImage`) and `.tar.gz` (`LampasLauncher-<version>-Linux.tar.gz`) for glibc distributions.
 - **Rust toolchain:** Rust `2024` edition (`rustc >= 1.100`), pinned in CI via `dtolnay/rust-toolchain@stable` (`rustfmt`, `clippy`).
-- **UI & runtime stack:** **GPUI** `0.3.0` (`gpui` / `gpui_platform`, Direct3D 11 on Windows, Vulkan/Blade on Wayland/X11 Linux), **Tokio** `1`, **Reqwest** `0.12` (`native-tls`).
+- **UI & runtime stack:** **GPUI** (`gpui` / `gpui_platform` pinned by commit SHA to [`zed-industries/gpui`](https://github.com/zed-industries/gpui) `0.3.0` with upstream `[patch.crates-io]` Linux fixes for `calloop` and `khronos-egl`; Direct3D 11 on Windows, Vulkan/Blade on Wayland/X11 Linux), **Tokio** `1`, **Reqwest** `0.12` (`native-tls`).
 - **Packaging & security tooling:** **NSIS** (`makensis`), Windows SDK (`rc.exe`, `makeappx.exe`, `signtool.exe`), `appimagetool`, `cargo-audit`, and Python 3 (`scripts/security-artifacts.py`).
 
 ## Workspace crates

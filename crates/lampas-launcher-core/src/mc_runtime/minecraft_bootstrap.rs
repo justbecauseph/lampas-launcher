@@ -293,7 +293,12 @@ pub fn extract_native_archive_bounded(
         let entry = archive.by_index(i).map_err(|e| {
             RuntimeError::Other(format!("Failed to read native archive entry: {e}"))
         })?;
-        let entry_name = entry.name().to_string();
+        let entry_name = entry
+            .name()
+            .map_err(|e| {
+                RuntimeError::Other(format!("Failed to read native archive entry name: {e}"))
+            })?
+            .into_owned();
         check_zip_entry_safety(&entry_name, entry.unix_mode())?;
 
         if entry.is_dir() {

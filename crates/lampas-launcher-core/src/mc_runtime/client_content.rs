@@ -242,7 +242,16 @@ pub fn list_zip_entry_names(archive_path: &Path) -> Result<Vec<String>> {
                     .unwrap_or("")
             ))
         })?;
-        names.push(entry.name().to_string());
+        let name = entry.name().map_err(|_| {
+            RuntimeError::InvalidInput(format!(
+                "{} is not a valid .zip archive.",
+                archive_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+            ))
+        })?;
+        names.push(name.into_owned());
     }
     Ok(names)
 }
