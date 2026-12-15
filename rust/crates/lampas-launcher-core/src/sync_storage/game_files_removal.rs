@@ -35,6 +35,27 @@ pub struct RemovalPlan {
     pub game_dir: PathBuf,
     pub entries_to_remove: Vec<PathBuf>,
     pub preexisting_kept: usize,
+    pub leftover_entry_names: Vec<String>,
+}
+
+pub fn measure_entry_bytes(path: &Path) -> u64 {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if is_reparse_or_symlink(&meta) {
+        return 0;
+    }
+    if meta.is_dir() {
+        let mut sum = 0u64;
+        if let Ok(rd) = fs::read_dir(path) {
+            for child in rd.flatten() {
+                sum = sum.saturating_add(measure_entry_bytes(&child.path()));
+            }
+        }
+        sum
+    } else {
+        meta.len()
+    }
 }
 
 fn is_home_dir(p: &Path) -> bool {
@@ -96,6 +117,7 @@ pub fn plan_game_files_removal(
 
     let mut entries_to_remove = Vec::new();
     let mut preexisting_kept = 0usize;
+    let mut leftover_entry_names = Vec::new();
     let mut lampas_entry: Option<PathBuf> = None;
 
     for entry in fs::read_dir(game_dir)? {
@@ -104,10 +126,12 @@ pub fn plan_game_files_removal(
         let lower = name.to_ascii_lowercase();
         if preexisting.contains(&lower) {
             preexisting_kept += 1;
+            leftover_entry_names.push(name);
             continue;
         }
         if !preexisting_entries.is_empty() && !managed.contains(lower.as_str()) {
             preexisting_kept += 1;
+            leftover_entry_names.push(name);
             continue;
         }
         if lower == ".lampas" {
@@ -121,11 +145,13 @@ pub fn plan_game_files_removal(
     if let Some(lp) = lampas_entry {
         entries_to_remove.push(lp);
     }
+    leftover_entry_names.sort();
 
     Ok(RemovalPlan {
         game_dir: game_dir.to_path_buf(),
         entries_to_remove,
         preexisting_kept,
+        leftover_entry_names,
     })
 }
 

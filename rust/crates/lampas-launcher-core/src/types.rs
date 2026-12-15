@@ -286,6 +286,16 @@ pub struct DirectoryMoveResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct GameFilesRemovalPlanDto {
+    pub game_dir: String,
+    pub total_bytes: u64,
+    pub is_default_folder: bool,
+    pub entries: Vec<String>,
+    pub leftover_entries: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct GameFilesRemovalResultDto {
     pub cancelled: bool,
     pub game_dir: String,

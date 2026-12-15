@@ -1,206 +1,636 @@
-use gpui::{Context, FontWeight, div, linear_color_stop, linear_gradient, prelude::*, px, rgb, rgba};
-use lampas_launcher_core::types::SyncStatus;
+use std::time::Duration;
 
-use crate::app_state::LauncherApp;
-use crate::theme::{
-    ASH, BONE, DUSK, EMBER, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, GILT_BRIGHT, HAIRLINE,
-    MIASMA, VAULT, VAULT_DEEP, card,
+use gpui::{
+    Animation, AnimationExt, Context, FontWeight, div, linear_color_stop,
+    linear_gradient, prelude::*, px, rgb, rgba, svg,
 };
+use lampas_launcher_core::types::{MinecraftServerState, SyncStatus};
+
+use crate::app_state::{ActiveView, LauncherApp};
+use crate::assets::{ICON_EXTERNAL_OPEN, ICON_HERO_MIST, ICON_HERO_STARS, icon_svg};
+use crate::theme::{
+    ASH, BONE, DUSK, DUSK_RAISED, EMBER, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, GILT_BRIGHT,
+    HAIRLINE, MIASMA, VAULT, VAULT_DEEP, card,
+};
+use crate::utils::display_game_dir;
 
 pub fn render_play_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl IntoElement {
     let pct = app.sync_progress.percent.clamp(0.0, 100.0);
     let mb_done = (app.sync_progress.bytes_downloaded as f64) / (1024.0 * 1024.0);
     let mb_total = (app.sync_progress.total_bytes as f64) / (1024.0 * 1024.0);
-    let runtime_label = match &app.installed_runtime {
-        Some(rt) => format!(
-            "Minecraft {} · {} {} · Java 25",
-            rt.minecraft, rt.loader.loader_type, rt.loader.version
-        ),
-        None => "Minecraft 26.2 · Fabric 0.20.1 · Java 25".into(),
+    let is_syncing = matches!(
+        app.sync_progress.status,
+        SyncStatus::Checking | SyncStatus::Downloading | SyncStatus::Verifying | SyncStatus::Staging | SyncStatus::Repairing
+    );
+
+    let (dot_color, presence_label) = if app.user.is_none() {
+        (ASH, "Status unknown")
+    } else {
+        match app.server_status.server.state {
+            MinecraftServerState::Online => (MIASMA, "Server online"),
+            MinecraftServerState::Starting => (GILT, "Server starting"),
+            MinecraftServerState::Stopping => (GILT, "Server stopping"),
+            MinecraftServerState::Offline => (EMBER, "Server offline"),
+            MinecraftServerState::Unknown => (ASH, "Status unknown"),
+        }
     };
-    let show_sync_bar = app.sync_progress.status != SyncStatus::Idle;
+
+    let online_count = if app.user.is_none() {
+        None
+    } else {
+        app.server_status.players.online
+    };
+    let players = if app.user.is_none() {
+        &[][..]
+    } else {
+        &app.server_status.players.list[..]
+    };
+    let shown_players: Vec<_> = players.iter().take(8).collect();
+    let extra_players = players.len().saturating_sub(8);
+    let presence_detail: Option<&str> = if app.user.is_none() {
+        Some("Sign in to see the server status.")
+    } else {
+        match app.server_status.server.state {
+            MinecraftServerState::Online => {
+                if online_count == Some(0) {
+                    Some("No one is online right now.")
+                } else {
+                    None
+                }
+            }
+            MinecraftServerState::Starting => {
+                Some("The server is starting. It should be ready by the time the game loads.")
+            }
+            MinecraftServerState::Stopping => {
+                Some("The server is shutting down, maybe for a restart.")
+            }
+            MinecraftServerState::Offline => {
+                Some("The server is down. You can start the game, but you can't join until it's back.")
+            }
+            MinecraftServerState::Unknown => {
+                Some("Couldn't check the server just now. You can still start the game.")
+            }
+        }
+    };
+
+    let ram_gb = app.settings.allocated_ram_gb.round() as i32;
+    let folder_display = display_game_dir(&app.directory_status, &app.settings.game_dir);
 
     div()
         .flex_1()
         .h_full()
+        .bg(rgb(VAULT))
+        .px(px(36.0))
+        .py(px(28.0))
         .flex()
         .flex_col()
-        .justify_between()
-        .bg(linear_gradient(
-            180.0,
-            linear_color_stop(rgb(DUSK), 0.0),
-            linear_color_stop(rgb(VAULT), 0.55),
-        ))
-        .p_8()
+        .gap(px(20.0))
+        // .play-hero
         .child(
             div()
-                .flex()
-                .flex_col()
-                .gap_3()
+                .relative()
+                .flex_1()
+                .overflow_hidden()
+                .border_1()
+                .border_color(rgba(HAIRLINE))
+                .bg(linear_gradient(
+                    180.0,
+                    linear_color_stop(rgb(VAULT), 0.0),
+                    linear_color_stop(rgb(DUSK), 1.0),
+                ))
+                // Stars background
                 .child(
                     div()
-                        .font_family(FONT_MONO)
-                        .text_size(px(12.0))
-                        .text_color(rgb(MIASMA))
-                        .child("ELANDRIA · 500 YEARS BEFORE LAMPAS 1"),
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(420.0))
+                        .child(
+                            svg()
+                                .data(ICON_HERO_STARS)
+                                .w_full()
+                                .h(px(420.0))
+                                .text_color(rgb(BONE)),
+                        ),
                 )
+                // Warm gilt bottom glow
                 .child(
                     div()
-                        .font_family(FONT_DISPLAY)
-                        .text_size(px(72.0))
-                        .line_height(px(74.0))
-                        .text_color(rgb(BONE))
-                        .child("LAMPAS"),
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(160.0))
+                        .bg(linear_gradient(
+                            0.0,
+                            linear_color_stop(rgba(0xe2b45c1a), 0.0),
+                            linear_color_stop(rgba(0xe2b45c00), 1.0),
+                        )),
                 )
+                // Mist layer 1
                 .child(
                     div()
-                        .font_family(FONT_DISPLAY)
-                        .italic()
-                        .text_size(px(22.0))
-                        .text_color(rgb(ASH))
-                        .child("The Last Resort 2"),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_4()
-                .when_some(app.launch_error.as_ref(), |el, err| {
-                    el.child(
-                        div()
-                            .id("launch-error")
-                            .p_4()
-                            .bg(rgb(VAULT_DEEP))
-                            .border_1()
-                            .border_color(rgb(MIASMA))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_4()
-                            .child(
-                                div()
-                                    .font_family(FONT_SANS)
-                                    .text_size(px(13.0))
-                                    .text_color(rgb(MIASMA))
-                                    .child(err.clone()),
-                            )
-                            .when(app.launch_error_can_repair, |box_el| {
-                                box_el.child(
-                                    div()
-                                        .id("btn-repair-retry")
-                                        .px_3()
-                                        .py_1p5()
-                                        .border_1()
-                                        .border_color(rgb(MIASMA))
-                                        .text_color(rgb(MIASMA))
-                                        .font_family(FONT_MONO)
-                                        .text_size(px(11.0))
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.trigger_repair(cx);
-                                        }))
-                                        .child("Repair and try again"),
-                                )
-                            }),
-                    )
-                })
-                .when(show_sync_bar, |el| {
-                    let fill_width = (pct / 100.0 * 520.0) as f32;
-                    el.child(
-                        card()
-                            .p_4()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex()
-                                    .justify_between()
-                                    .font_family(FONT_MONO)
-                                    .text_size(px(12.0))
-                                    .text_color(rgb(BONE))
-                                    .child(format!(
-                                        "{} ({}/{} files)",
-                                        app.sync_progress.message,
-                                        app.sync_progress.files_completed,
-                                        app.sync_progress.total_files
-                                    ))
-                                    .child(format!(
-                                        "{mb_done:.1} / {mb_total:.1} MB · {pct:.0}%"
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .w(px(520.0))
-                                    .h(px(6.0))
-                                    .bg(rgb(VAULT_DEEP))
-                                    .border_1()
-                                    .border_color(rgba(HAIRLINE))
-                                    .child(div().w(px(fill_width)).h_full().bg(rgb(MIASMA))),
-                            ),
-                    )
-                })
+                        .id("hero-mist-1")
+                        .absolute()
+                        .bottom(px(-20.0))
+                        .left_0()
+                        .w(px(2400.0))
+                        .h(px(280.0))
+                        .opacity(0.18)
+                        .child(
+                            svg()
+                                .data(ICON_HERO_MIST)
+                                .w(px(2400.0))
+                                .h(px(280.0))
+                                .text_color(rgb(MIASMA)),
+                        )
+                        .with_animation(
+                            "mist-drift-1",
+                            Animation::new(Duration::from_secs(48)).repeat(),
+                            |el, t| el.left(px(-600.0 * t)),
+                        ),
+                )
+                // Mist layer 2
                 .child(
                     div()
+                        .id("hero-mist-2")
+                        .absolute()
+                        .bottom(px(-10.0))
+                        .left(px(-300.0))
+                        .w(px(2400.0))
+                        .h(px(280.0))
+                        .opacity(0.12)
+                        .child(
+                            svg()
+                                .data(ICON_HERO_MIST)
+                                .w(px(2400.0))
+                                .h(px(280.0))
+                                .text_color(rgb(BONE)),
+                        )
+                        .with_animation(
+                            "mist-drift-2",
+                            Animation::new(Duration::from_secs(68)).repeat(),
+                            |el, t| el.left(px(-300.0 + 450.0 * t)),
+                        ),
+                )
+                // Foreground content
+                .child(
+                    div()
+                        .relative()
+                        .size_full()
+                        .px(px(48.0))
+                        .py(px(44.0))
                         .flex()
-                        .items_center()
+                        .flex_col()
                         .justify_between()
-                        .child(if app.game_running {
-                            div()
-                                .id("btn-stop-game")
-                                .px_8()
-                                .py_3()
-                                .bg(rgb(EMBER))
-                                .text_color(rgb(VAULT_DEEP))
-                                .font_family(FONT_SANS)
-                                .font_weight(FontWeight::BOLD)
-                                .text_size(px(16.0))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.trigger_stop_game(cx);
-                                }))
-                                .child("STOP")
-                        } else {
-                            div()
-                                .id("btn-play-game")
-                                .px_8()
-                                .py_3()
-                                .bg(rgb(GILT))
-                                .hover(|s| s.bg(rgb(GILT_BRIGHT)))
-                                .text_color(rgb(VAULT_DEEP))
-                                .font_family(FONT_SANS)
-                                .font_weight(FontWeight::BOLD)
-                                .text_size(px(16.0))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
-                                    let force_repair =
-                                        event.modifiers().shift || event.modifiers().control;
-                                    this.trigger_launch(force_repair, cx);
-                                }))
-                                .child("PLAY")
-                        })
                         .child(
                             div()
                                 .flex()
                                 .flex_col()
-                                .items_end()
-                                .gap_1()
+                                .gap_3()
+                                // h1.play-title
                                 .child(
                                     div()
-                                        .font_family(FONT_MONO)
-                                        .text_size(px(12.0))
-                                        .text_color(rgb(ASH))
-                                        .child(runtime_label),
+                                        .flex()
+                                        .items_baseline()
+                                        .font_family(FONT_DISPLAY)
+                                        .text_size(px(72.0))
+                                        .line_height(px(74.0))
+                                        .child(div().text_color(rgb(BONE)).child("Lampas "))
+                                        .child(
+                                            div()
+                                                .italic()
+                                                .text_color(rgb(GILT_BRIGHT))
+                                                .child("2"),
+                                        ),
                                 )
+                                // #server-presence
+                                .child(
+                                    div()
+                                        .id("server-presence")
+                                        .flex()
+                                        .flex_col()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .size(px(8.0))
+                                                        .rounded_full()
+                                                        .bg(rgb(dot_color)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .font_family(FONT_SANS)
+                                                        .font_weight(FontWeight::BOLD)
+                                                        .text_size(px(14.0))
+                                                        .text_color(rgb(BONE))
+                                                        .child(presence_label),
+                                                )
+                                                .when_some(online_count, |row, count| {
+                                                    let noun = if count == 1 { "player" } else { "players" };
+                                                    row.child(
+                                                        div()
+                                                            .font_family(FONT_MONO)
+                                                            .text_size(px(12.0))
+                                                            .text_color(rgb(ASH))
+                                                            .child(format!("· {count} {noun}")),
+                                                    )
+                                                }),
+                                        )
+                                        .when(!shown_players.is_empty(), |box_el| {
+                                            let names_joined = shown_players
+                                                .iter()
+                                                .map(|p| p.username.as_str())
+                                                .collect::<Vec<_>>()
+                                                .join(", ");
+                                            let names_line = if extra_players > 0 {
+                                                format!("{names_joined} and {extra_players} more")
+                                            } else {
+                                                names_joined
+                                            };
+                                            box_el.child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_3()
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .items_center()
+                                                            .children(shown_players.iter().enumerate().map(|(i, p)| {
+                                                                let init = p
+                                                                    .username
+                                                                    .chars()
+                                                                    .next()
+                                                                    .unwrap_or('?')
+                                                                    .to_uppercase()
+                                                                    .to_string();
+                                                                div()
+                                                                    .when(i > 0, |d| d.ml(px(-6.0)))
+                                                                    .size(px(26.0))
+                                                                    .rounded_full()
+                                                                    .bg(rgb(DUSK_RAISED))
+                                                                    .border_1()
+                                                                    .border_color(rgb(VAULT))
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .justify_center()
+                                                                    .font_family(FONT_MONO)
+                                                                    .text_size(px(10.0))
+                                                                    .text_color(rgb(BONE))
+                                                                    .child(init)
+                                                            })),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .font_family(FONT_SANS)
+                                                            .text_size(px(13.0))
+                                                            .text_color(rgb(ASH))
+                                                            .child(names_line),
+                                                    ),
+                                            )
+                                        })
+                                        .when_some(presence_detail, |box_el, detail| {
+                                            box_el.child(
+                                                div()
+                                                    .font_family(FONT_SANS)
+                                                    .text_size(px(13.0))
+                                                    .text_color(rgb(ASH))
+                                                    .child(detail),
+                                            )
+                                        }),
+                                ),
+                        )
+                        // .launch-panel
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_3()
+                                .when_some(app.launch_error.as_ref(), |el, err| {
+                                    el.child(
+                                        div()
+                                            .id("launch-error")
+                                            .p_4()
+                                            .bg(rgb(VAULT_DEEP))
+                                            .border_1()
+                                            .border_color(rgb(MIASMA))
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_4()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap_1()
+                                                    .child(
+                                                        div()
+                                                            .font_family(FONT_SANS)
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .text_size(px(14.0))
+                                                            .text_color(rgb(BONE))
+                                                            .child("Minecraft didn't start"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .font_family(FONT_SANS)
+                                                            .text_size(px(13.0))
+                                                            .text_color(rgb(MIASMA))
+                                                            .child(err.clone()),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .id("btn-err-logs")
+                                                            .px_3()
+                                                            .py_1p5()
+                                                            .border_1()
+                                                            .border_color(rgba(HAIRLINE))
+                                                            .text_color(rgb(BONE))
+                                                            .font_family(FONT_MONO)
+                                                            .text_size(px(11.0))
+                                                            .cursor_pointer()
+                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                this.active_view = ActiveView::Console;
+                                                                cx.notify();
+                                                            }))
+                                                            .child("View logs"),
+                                                    )
+                                                    .when(app.launch_error_can_repair, |row| {
+                                                        row.child(
+                                                            div()
+                                                                .id("btn-err-repair")
+                                                                .px_3()
+                                                                .py_1p5()
+                                                                .border_1()
+                                                                .border_color(rgb(MIASMA))
+                                                                .text_color(rgb(MIASMA))
+                                                                .font_family(FONT_MONO)
+                                                                .text_size(px(11.0))
+                                                                .cursor_pointer()
+                                                                .on_click(cx.listener(
+                                                                    |this, _, _, cx| {
+                                                                        this.trigger_sync_check(true, cx);
+                                                                    },
+                                                                ))
+                                                                .child("Repair and try again"),
+                                                        )
+                                                    }),
+                                            ),
+                                    )
+                                })
+                                .when(is_syncing, |el| {
+                                    el.child(
+                                        card()
+                                            .id("progress-container")
+                                            .p_3p5()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .justify_between()
+                                                    .font_family(FONT_MONO)
+                                                    .text_size(px(11.0))
+                                                    .text_color(rgb(BONE))
+                                                    .child(app.sync_progress.message.clone())
+                                                    .child(format!(
+                                                        "{mb_done:.1} / {mb_total:.1} MB · {pct:.0}%"
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .h(px(6.0))
+                                                    .bg(rgb(VAULT_DEEP))
+                                                    .border_1()
+                                                    .border_color(rgba(HAIRLINE))
+                                                    .child(
+                                                        div()
+                                                            .w(gpui::relative((pct / 100.0) as f32))
+                                                            .h_full()
+                                                            .bg(rgb(MIASMA)),
+                                                    ),
+                                            ),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_3()
+                                        .child(render_play_button(app, is_syncing, cx))
+                                        .when(app.game_running, |row| {
+                                            row.child(
+                                                div()
+                                                    .id("btn-stop-game")
+                                                    .px_5()
+                                                    .py_3()
+                                                    .bg(rgb(DUSK_RAISED))
+                                                    .border_1()
+                                                    .border_color(rgb(MIASMA))
+                                                    .text_color(rgb(MIASMA))
+                                                    .font_family(FONT_SANS)
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_size(px(15.0))
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.trigger_stop_game(cx);
+                                                    }))
+                                                    .child(if app.stopping_game {
+                                                        "Stopping…"
+                                                    } else {
+                                                        "Stop"
+                                                    }),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .id("lnk-play-wiki")
+                                                .ml_2()
+                                                .font_family(FONT_SANS)
+                                                .text_size(px(13.0))
+                                                .text_color(rgb(ASH))
+                                                .hover(|s| s.text_color(rgb(BONE)))
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.open_external_url(
+                                                        "https://wiki.lampas.town/",
+                                                        cx,
+                                                    );
+                                                }))
+                                                .child("New here? Read the player wiki"),
+                                        ),
+                                ),
+                        ),
+                ),
+        )
+        // .play-footer
+        .child(
+            div()
+                .px_1()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_8()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
                                 .child(
                                     div()
                                         .font_family(FONT_MONO)
                                         .text_size(px(10.0))
                                         .text_color(rgb(ASH))
-                                        .child(app.settings.game_dir.clone()),
+                                        .child("MEMORY"),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(12.0))
+                                        .text_color(rgb(BONE))
+                                        .child(format!("{ram_gb} GB RAM")),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(10.0))
+                                        .text_color(rgb(ASH))
+                                        .child("FOLDER"),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(12.0))
+                                        .text_color(rgb(BONE))
+                                        .child(folder_display),
+                                )
+                                .child(
+                                    div()
+                                        .id("btn-play-open-dir")
+                                        .p_1()
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.open_known_location(
+                                                lampas_launcher_core::types::KnownLocationId::GameDir,
+                                                cx,
+                                            );
+                                        }))
+                                        .child(icon_svg(ICON_EXTERNAL_OPEN, 14.0, ASH)),
                                 ),
                         ),
+                )
+                .child(
+                    div()
+                        .id("btn-change-in-settings")
+                        .font_family(FONT_SANS)
+                        .text_size(px(13.0))
+                        .text_color(rgb(ASH))
+                        .hover(|s| s.text_color(rgb(BONE)))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.active_view = ActiveView::Settings;
+                            cx.notify();
+                        }))
+                        .child("Change in settings"),
                 ),
         )
+}
+
+fn render_play_button(
+    app: &LauncherApp,
+    is_syncing: bool,
+    cx: &mut Context<LauncherApp>,
+) -> impl IntoElement {
+    if app.game_running {
+        return div()
+            .id("btn-play")
+            .px_8()
+            .py_3()
+            .border_1()
+            .border_color(rgb(MIASMA))
+            .bg(rgb(VAULT_DEEP))
+            .text_color(rgb(MIASMA))
+            .font_family(FONT_SANS)
+            .font_weight(FontWeight::BOLD)
+            .text_size(px(16.0))
+            .child("Playing");
+    }
+
+    if is_syncing {
+        let label = match app.sync_progress.status {
+            SyncStatus::Checking => "Checking…",
+            SyncStatus::Downloading => "Downloading…",
+            SyncStatus::Verifying => "Verifying…",
+            SyncStatus::Staging => "Staging…",
+            SyncStatus::Repairing => "Repairing…",
+            _ => "Syncing…",
+        };
+        return div()
+            .id("btn-play")
+            .px_8()
+            .py_3()
+            .bg(rgb(GILT))
+            .text_color(rgb(VAULT_DEEP))
+            .font_family(FONT_SANS)
+            .font_weight(FontWeight::BOLD)
+            .text_size(px(16.0))
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .size(px(9.0))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(rgb(VAULT_DEEP)),
+            )
+            .child(label);
+    }
+
+    let label = if app.user.is_none() {
+        "Sign in to play"
+    } else {
+        "Play"
+    };
+
+    div()
+        .id("btn-play")
+        .px_8()
+        .py_3()
+        .bg(rgb(GILT))
+        .hover(|s| s.bg(rgb(GILT_BRIGHT)))
+        .text_color(rgb(VAULT_DEEP))
+        .font_family(FONT_SANS)
+        .font_weight(FontWeight::BOLD)
+        .text_size(px(16.0))
+        .cursor_pointer()
+        .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+            let force_repair = event.modifiers().shift || event.modifiers().control;
+            this.trigger_launch(force_repair, cx);
+        }))
+        .child(label)
 }

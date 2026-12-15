@@ -1,33 +1,58 @@
-use gpui::{Context, div, prelude::*, px, rgb, rgba, uniform_list};
-use lampas_launcher_core::types::{GameLogLevel, KnownLocationId};
+use gpui::{Context, FontWeight, div, prelude::*, px, rgb, rgba, uniform_list};
+use lampas_launcher_core::types::{GameLogLevel, KnownLocationId, SyncStatus};
 
-use crate::app_state::{LauncherApp, LogFilter};
+use crate::app_state::LauncherApp;
 use crate::theme::{
-    BONE, EMBER, FONT_CONSOLE, FONT_DISPLAY, FONT_MONO, GILT, HAIRLINE, MIASMA, VAULT,
-    VAULT_DEEP, pill,
+    ASH, BONE, DUSK_RAISED, EMBER, FONT_CONSOLE, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT,
+    HAIRLINE, MIASMA, VAULT, VAULT_DEEP,
 };
 
 pub fn render_console_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl IntoElement {
-    let filter_btn = |id: &'static str, label: &'static str, f: LogFilter| {
-        pill(label, app.log_filter == f)
-            .id(id)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.log_filter = f;
-                this.rebuild_log_filter();
-                cx.notify();
-            }))
+    let total_lines = app.all_logs.len();
+    let count_label = if total_lines == 1 {
+        "1 line".to_string()
+    } else {
+        format!("{total_lines} lines")
     };
 
-    let visible_count = app.filtered_log_indices.len();
+    let (dot_color, status_text) = if app.game_running {
+        (MIASMA, "PLAYING")
+    } else if matches!(
+        app.sync_progress.status,
+        SyncStatus::Checking | SyncStatus::Downloading | SyncStatus::Verifying | SyncStatus::Staging | SyncStatus::Repairing
+    ) {
+        (GILT, "UPDATING…")
+    } else {
+        (ASH, "NOT RUNNING")
+    };
+
+    let toolbar_btn = |id: &'static str, label: &'static str| {
+        div()
+            .id(id)
+            .px_2p5()
+            .py_1()
+            .border_1()
+            .border_color(rgba(HAIRLINE))
+            .bg(rgb(DUSK_RAISED))
+            .text_color(rgb(ASH))
+            .hover(|s| s.text_color(rgb(BONE)).border_color(rgb(GILT)))
+            .font_family(FONT_MONO)
+            .text_size(px(11.0))
+            .cursor_pointer()
+            .child(label)
+    };
 
     div()
         .flex_1()
+        .min_w_0()
         .h_full()
         .bg(rgb(VAULT))
-        .p_5()
+        .px(px(36.0))
+        .py(px(28.0))
         .flex()
         .flex_col()
-        .gap_3()
+        .gap_4()
+        // .console-header
         .child(
             div()
                 .flex()
@@ -41,108 +66,64 @@ pub fn render_console_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> 
                         .child(
                             div()
                                 .font_family(FONT_DISPLAY)
-                                .text_size(px(24.0))
+                                .text_size(px(26.0))
                                 .text_color(rgb(BONE))
-                                .child("Game Console"),
+                                .child("Logs"),
+                        )
+                        .child(
+                            div()
+                                .px_2p5()
+                                .py_1()
+                                .bg(rgb(VAULT_DEEP))
+                                .border_1()
+                                .border_color(rgba(HAIRLINE))
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .size(px(8.0))
+                                        .rounded_full()
+                                        .bg(rgb(dot_color)),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(10.0))
+                                        .text_color(rgb(BONE))
+                                        .child(status_text),
+                                ),
                         )
                         .child(
                             div()
                                 .font_family(FONT_MONO)
                                 .text_size(px(11.0))
-                                .text_color(rgb(MIASMA))
-                                .child(format!(
-                                    "{visible_count} / {} lines · dropped: {}",
-                                    app.all_logs.len(),
-                                    app.dropped_logs
-                                )),
+                                .text_color(rgb(ASH))
+                                .child(count_label),
                         ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .child(filter_btn("cf-all", "ALL", LogFilter::All))
-                        .child(filter_btn("cf-info", "INFO", LogFilter::Info))
-                        .child(filter_btn("cf-warn", "WARN", LogFilter::Warn))
-                        .child(filter_btn("cf-err", "ERROR", LogFilter::Error))
-                        .child(filter_btn("cf-chat", "CHAT", LogFilter::Chat))
-                        .child(
-                            pill(
-                                if app.autoscroll {
-                                    "AUTOSCROLL: ON"
-                                } else {
-                                    "AUTOSCROLL: OFF"
-                                },
-                                app.autoscroll,
-                            )
-                            .id("btn-autoscroll")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.autoscroll = !this.autoscroll;
-                                this.rebuild_log_filter();
-                                cx.notify();
-                            })),
-                        ),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    pill("Copy", false)
-                        .id("btn-log-copy")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.copy_filtered_logs(cx);
-                        })),
-                )
-                .child(
-                    pill("Clear", false)
-                        .id("btn-log-clear")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.clear_logs(cx);
-                        })),
-                )
-                .child(
-                    pill("Open Log", false)
-                        .id("btn-log-open")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_known_location(KnownLocationId::LauncherLog, cx);
-                        })),
-                )
-                .child(
-                    pill("Logs Folder", false)
-                        .id("btn-logs-folder")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_known_location(KnownLocationId::LogsDir, cx);
-                        })),
-                )
-                .child(
-                    pill("Minecraft Log", false)
-                        .id("btn-mc-log")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_known_location(KnownLocationId::MinecraftLog, cx);
-                        })),
                 )
                 .when(app.game_running, |row| {
                     row.child(
                         div()
                             .id("btn-console-stop")
                             .px_3()
-                            .py_1()
-                            .bg(rgb(EMBER))
-                            .text_color(rgb(VAULT_DEEP))
-                            .font_family(FONT_MONO)
-                            .text_size(px(11.0))
+                            .py_1p5()
+                            .bg(rgb(DUSK_RAISED))
+                            .border_1()
+                            .border_color(rgb(MIASMA))
+                            .text_color(rgb(MIASMA))
+                            .font_family(FONT_SANS)
+                            .font_weight(FontWeight::BOLD)
+                            .text_size(px(12.0))
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.trigger_stop_game(cx);
                             }))
-                            .child("Stop"),
+                            .child("Stop game"),
                     )
                 }),
         )
+        // .console-panel
         .child(
             div()
                 .flex_1()
@@ -150,38 +131,144 @@ pub fn render_console_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> 
                 .bg(rgb(VAULT_DEEP))
                 .border_1()
                 .border_color(rgba(HAIRLINE))
-                .p_2()
+                .flex()
+                .flex_col()
+                // .console-toolbar
                 .child(
-                    uniform_list(
-                        "console-virtual-list",
-                        visible_count,
-                        cx.processor(|this, range: std::ops::Range<usize>, _window, _cx| {
-                            range
-                                .map(|row_idx| {
-                                    let log_idx = this.filtered_log_indices[row_idx];
-                                    let entry = &this.all_logs[log_idx];
-                                    let color = match entry.level {
-                                        GameLogLevel::Error => EMBER,
-                                        GameLogLevel::Warn => GILT,
-                                        GameLogLevel::Chat => MIASMA,
-                                        GameLogLevel::Info => BONE,
-                                    };
+                    div()
+                        .px_3()
+                        .py_2()
+                        .border_b_1()
+                        .border_color(rgba(HAIRLINE))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .id("chk-autoscroll")
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.autoscroll = !this.autoscroll;
+                                    if this.autoscroll && !this.all_logs.is_empty() {
+                                        let last = this.all_logs.len().saturating_sub(1);
+                                        this.console_scroll_handle
+                                            .scroll_to_item(last, gpui::ScrollStrategy::Bottom);
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(
                                     div()
-                                        .id(row_idx)
-                                        .h(px(20.0))
-                                        .px_2()
-                                        .flex()
-                                        .items_center()
-                                        .font_family(FONT_CONSOLE)
+                                        .size(px(13.0))
+                                        .border_1()
+                                        .border_color(if app.autoscroll {
+                                            rgb(GILT)
+                                        } else {
+                                            rgba(HAIRLINE)
+                                        })
+                                        .bg(if app.autoscroll {
+                                            rgb(GILT)
+                                        } else {
+                                            rgb(VAULT_DEEP)
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(FONT_SANS)
                                         .text_size(px(12.0))
-                                        .text_color(rgb(color))
-                                        .child(format!("[{}] {}", entry.timestamp, entry.message))
-                                })
-                                .collect()
-                        }),
-                    )
-                    .track_scroll(&app.console_scroll_handle)
-                    .size_full(),
-                ),
+                                        .text_color(rgb(BONE))
+                                        .child("Auto-scroll"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    toolbar_btn("btn-open-log-file", "Launcher log").on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.open_known_location(
+                                                KnownLocationId::LauncherLog,
+                                                cx,
+                                            );
+                                        }),
+                                    ),
+                                )
+                                .child(
+                                    toolbar_btn("btn-open-minecraft-log", "Minecraft log")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.open_known_location(
+                                                KnownLocationId::MinecraftLog,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                                .child(div().w(px(1.0)).h(px(16.0)).bg(rgba(HAIRLINE)))
+                                .child(toolbar_btn("btn-copy-logs", "Copy").on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.copy_all_logs(cx);
+                                    }),
+                                ))
+                                .child(toolbar_btn("btn-clear-logs", "Clear").on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.clear_logs(cx);
+                                    }),
+                                )),
+                        ),
+                )
+                // #console-output
+                .child(if total_lines == 0 {
+                    div()
+                        .flex_1()
+                        .p_4()
+                        .font_family(FONT_CONSOLE)
+                        .text_size(px(12.0))
+                        .text_color(rgb(ASH))
+                        .child("Logs from the launcher and Minecraft appear here when you press Play.")
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex_1()
+                        .p_2()
+                        .child(
+                            uniform_list(
+                                "console-virtual-list",
+                                total_lines,
+                                cx.processor(|this, range: std::ops::Range<usize>, _, _| {
+                                    range
+                                        .filter_map(|ix| this.all_logs.get(ix))
+                                        .enumerate()
+                                        .map(|(i, entry)| {
+                                            let color = match entry.level {
+                                                GameLogLevel::Error => EMBER,
+                                                GameLogLevel::Warn => GILT,
+                                                GameLogLevel::Chat => MIASMA,
+                                                GameLogLevel::Info => BONE,
+                                            };
+                                            div()
+                                                .id(("log-line", i))
+                                                .h(px(20.0))
+                                                .px_2()
+                                                .flex()
+                                                .items_center()
+                                                .font_family(FONT_CONSOLE)
+                                                .text_size(px(12.0))
+                                                .text_color(rgb(color))
+                                                .child(format!(
+                                                    "[{}] {}",
+                                                    entry.timestamp, entry.message
+                                                ))
+                                        })
+                                        .collect()
+                                }),
+                            )
+                            .track_scroll(&app.console_scroll_handle)
+                            .size_full(),
+                        )
+                        .into_any_element()
+                }),
         )
 }

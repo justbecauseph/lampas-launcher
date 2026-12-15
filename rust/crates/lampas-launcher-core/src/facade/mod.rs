@@ -16,7 +16,9 @@ use crate::auth_services::credential_store::CredentialStore;
 use crate::auth_services::normalize_portal_url;
 use crate::auth_services::server_status::ServerStatusClient;
 use crate::auth_services::session_manager::SessionManager;
-use crate::auth_services::update_check::{LauncherUpdateChecker, is_newer, parse_semver};
+use crate::auth_services::update_check::{
+    LauncherUpdateChecker, STORE_APP_URI, is_newer, parse_semver,
+};
 use crate::mc_runtime::client_content::{
     ClientModManager, ResourcePackManager, ShaderPackManager,
 };
@@ -28,21 +30,23 @@ use crate::mc_runtime::internal::current_unix_ms;
 use crate::platform_win;
 use crate::policy_config::{
     ConfigManager, LauncherLogger, LauncherOperationType, OperationCoordinator, classify_java_args,
-    config_manager::{default_game_dir, to_external_path},
-    get_user_data_dir, parse_java_args,
+    config_manager::{default_config, default_game_dir, to_external_path},
+    get_user_data_dir, parse_java_args, validate_web_url,
 };
 use crate::sync_storage::{
     ClientManifest, GameDirectoryManager, LauncherSync, SyncOptions, build_mod_catalog,
-    get_installed_runtime, remove_game_files,
+    get_installed_runtime,
+    game_files_removal::{measure_entry_bytes, plan_game_files_removal, remove_game_files},
 };
 use crate::types::{
-    AuthStorageStatusDto, CosmeticImageResult, CustomShaderPack,
-    DirectoryMoveResult, DirectoryStatus, DirectoryValidationResult, GameFilesRemovalResultDto,
-    GameLogEntry, InstalledRuntimeInfo, KnownLocationId, LAUNCHER_VERSION, LaunchBlockReason,
-    LaunchReadiness, LauncherUpdateInfo, MinecraftServerState, ModCatalogEntry,
-    PresenceFreshness, ReleaseDescriptor, RendererSettingsDto, RendererUserProfile, ResourcePackListing, ServerPlayersInfo,
-    ServerPresenceInfo, ServerStateInfo, ServerStatus, SyncProgress, SyncResult, SyncStatus,
-    UpdateSettingsDto, UserProfile,
+    AuthStorageStatusDto, CosmeticImageResult, CustomShaderPack, DirectoryMoveProgress,
+    DirectoryMoveResult, DirectoryStatus, DirectoryValidationResult, GameFilesRemovalPlanDto,
+    GameFilesRemovalResultDto, GameLogEntry, InstalledRuntimeInfo, KnownLocationId,
+    LAUNCHER_VERSION, LaunchBlockReason, LaunchReadiness, LauncherUpdateInfo, MinecraftServerState,
+    ModCatalogEntry, PresenceFreshness, ReleaseDescriptor, RendererSettingsDto,
+    RendererUserProfile, ResourcePackListing, ServerPlayersInfo, ServerPresenceInfo,
+    ServerStateInfo, ServerStatus, SyncProgress, SyncResult, SyncStatus, UpdateSettingsDto,
+    UserProfile,
 };
 
 #[derive(Debug, Clone, Deserialize)]
@@ -75,6 +79,7 @@ pub struct LauncherService {
     pub logs: Arc<Mutex<Vec<GameLogEntry>>>,
     pub dropped_logs: Arc<Mutex<u64>>,
     pub last_sync_progress: Arc<Mutex<SyncProgress>>,
+    pub last_move_progress: Arc<Mutex<Option<DirectoryMoveProgress>>>,
     pub cached_manifest: Arc<Mutex<Option<ClientManifest>>>,
     cached_mod_catalog: Arc<Mutex<Option<CachedModCatalog>>>,
     pub http_client: reqwest::Client,
@@ -168,6 +173,7 @@ impl LauncherService {
                 bytes_downloaded: 0,
                 total_bytes: 0,
             })),
+            last_move_progress: Arc::new(Mutex::new(None)),
             cached_manifest: Arc::new(Mutex::new(None)),
             cached_mod_catalog: Arc::new(Mutex::new(None)),
             http_client,
@@ -253,10 +259,20 @@ impl LauncherService {
         self.cosmetics.get_avatar(user.as_ref()).await
     }
 
+    pub async fn get_avatar_bytes(&self) -> Option<(String, Vec<u8>)> {
+        let res = self.get_avatar().await?;
+        CosmeticImageBroker::decode_data_url(&res.data_url)
+    }
+
     pub async fn get_mod_icon(&self, id: &str) -> Option<CosmeticImageResult> {
         let catalog = self.get_mod_catalog();
         let resolver = create_mod_icon_resolver(catalog);
         self.cosmetics.get_mod_icon(id, &resolver).await
+    }
+
+    pub async fn get_mod_icon_bytes(&self, id: &str) -> Option<(String, Vec<u8>)> {
+        let res = self.get_mod_icon(id).await?;
+        CosmeticImageBroker::decode_data_url(&res.data_url)
     }
 
     // --- Server Status & Updates ---
@@ -361,20 +377,61 @@ impl LauncherService {
         )
     }
 
+    pub fn configure_initial_directory(&self, target: &str) -> Result<RendererSettingsDto> {
+        let val = self.validate_directory(target);
+        if !val.valid {
+            bail!(
+                "{}",
+                val.reason.unwrap_or_else(|| "Invalid game directory".to_string())
+            );
+        }
+        let target_path = Path::new(target);
+        let mut preexisting = Vec::new();
+        if target_path.exists() {
+            for entry in std::fs::read_dir(target_path)? {
+                let entry = entry?;
+                preexisting.push(entry.file_name().to_string_lossy().to_string());
+            }
+            preexisting.sort();
+        } else {
+            std::fs::create_dir_all(target_path)?;
+        }
+        let mut cfg = ConfigManager::get();
+        cfg.game_dir = target.to_string();
+        cfg.game_dir_configured = Some(true);
+        cfg.game_dir_preexisting_entries = if preexisting.is_empty() {
+            None
+        } else {
+            Some(preexisting)
+        };
+        ConfigManager::save(&cfg)?;
+        Ok(ConfigManager::to_renderer_dto(&cfg))
+    }
+
     pub async fn move_directory(&self, target: &str) -> Result<DirectoryMoveResult> {
         let _scope = OperationCoordinator::acquire(
             LauncherOperationType::Move,
             Some("Moving game directory".to_string()),
         )?;
         let cfg = ConfigManager::get();
-        let res = GameDirectoryManager::move_game_directory(
+        let move_arc = Arc::clone(&self.last_move_progress);
+        let cb = move |p: DirectoryMoveProgress| {
+            if let Ok(mut g) = move_arc.lock() {
+                *g = Some(p);
+            }
+        };
+        let move_res = GameDirectoryManager::move_game_directory(
             &self.user_data_dir,
             Path::new(&cfg.game_dir),
             Path::new(target),
             false,
-            None,
+            Some(&cb),
         )
-        .await?;
+        .await;
+        if let Ok(mut g) = self.last_move_progress.lock() {
+            *g = None;
+        }
+        let res = move_res?;
         if res.success {
             let mut next = cfg;
             next.game_dir = res.game_dir.clone();
@@ -384,19 +441,90 @@ impl LauncherService {
         Ok(res)
     }
 
-    pub fn remove_game_files(&self) -> Result<GameFilesRemovalResultDto> {
+    pub fn plan_remove_game_files(&self) -> Result<GameFilesRemovalPlanDto> {
+        let cfg = ConfigManager::get();
+        let pre = cfg.game_dir_preexisting_entries.clone().unwrap_or_default();
+        let game_dir = Path::new(&cfg.game_dir);
+        let plan = plan_game_files_removal(game_dir, &pre)?;
+
+        let mut total_bytes = 0u64;
+        let mut entries: Vec<String> = Vec::with_capacity(plan.entries_to_remove.len());
+        for p in &plan.entries_to_remove {
+            total_bytes = total_bytes.saturating_add(measure_entry_bytes(p));
+            if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                entries.push(name.to_string());
+            }
+        }
+        entries.sort();
+
+        let cur_norm = cfg.game_dir.replace('\\', "/");
+        let cur_trim = cur_norm.trim_end_matches('/');
+        let def_str = default_game_dir().to_string_lossy().replace('\\', "/");
+        let def_trim = def_str.trim_end_matches('/');
+        let is_default_folder = if cfg!(windows) {
+            cur_trim.eq_ignore_ascii_case(def_trim)
+        } else {
+            cur_trim == def_trim
+        };
+
+        Ok(GameFilesRemovalPlanDto {
+            game_dir: cfg.game_dir,
+            total_bytes,
+            is_default_folder,
+            entries,
+            leftover_entries: plan.leftover_entry_names,
+        })
+    }
+
+    pub async fn remove_game_files(
+        &self,
+        reset_settings: bool,
+    ) -> Result<GameFilesRemovalResultDto> {
         let _scope = OperationCoordinator::acquire(
             LauncherOperationType::Remove,
             Some("Removing game files".to_string()),
         )?;
         let cfg = ConfigManager::get();
         let pre = cfg.game_dir_preexisting_entries.clone().unwrap_or_default();
-        let mut res = remove_game_files(Path::new(&cfg.game_dir), &pre)?;
-        if cfg.no_sync.unwrap_or(false) {
-            let mut next = cfg;
+        let game_dir = PathBuf::from(&cfg.game_dir);
+        let mut res = remove_game_files(&game_dir, &pre)?;
+
+        if reset_settings && res.failed_entries.is_empty() {
+            if let Err(err) = self.logout().await {
+                res.sign_out_warning = Some(err.to_string());
+            }
+            let defaults = default_config();
+            ConfigManager::save(&defaults)?;
+            res.settings_reset = true;
+            return Ok(res);
+        }
+
+        let mut next = cfg.clone();
+        let mut changed = false;
+        let failed_lower: HashSet<String> = res
+            .failed_entries
+            .iter()
+            .map(|s| s.to_ascii_lowercase())
+            .collect();
+        if !failed_lower.contains("mods") && !game_dir.join("mods").exists() {
+            next.custom_client_mods = Some(Vec::new());
+            changed = true;
+        }
+        if !failed_lower.contains("shaderpacks") && !game_dir.join("shaderpacks").exists() {
+            next.custom_shader_packs = Some(Vec::new());
+            changed = true;
+        }
+        if !failed_lower.contains("resourcepacks") && !game_dir.join("resourcepacks").exists() {
+            next.custom_resource_packs = Some(Vec::new());
+            changed = true;
+        }
+        if next.no_sync.unwrap_or(false) {
             next.no_sync = Some(false);
-            ConfigManager::save(&next)?;
             res.no_sync_turned_off = Some(true);
+            changed = true;
+        }
+        if changed {
+            ConfigManager::save(&next)?;
         }
         Ok(res)
     }
@@ -857,6 +985,36 @@ impl LauncherService {
         self.game_runner.kill_game(5000).await;
         OperationCoordinator::set_game_running(false);
         Ok(())
+    }
+
+    pub fn open_external_url(&self, url: &str) -> Result<()> {
+        let safe = validate_web_url(url)?;
+        #[cfg(windows)]
+        {
+            platform_win::shell_open_windows(&safe)?;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = std::process::Command::new("open").arg(&safe).spawn();
+        }
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        {
+            let _ = std::process::Command::new("xdg-open").arg(&safe).spawn();
+        }
+        Ok(())
+    }
+
+    pub fn open_store_listing(&self) -> Result<()> {
+        #[cfg(windows)]
+        {
+            platform_win::shell_open_windows(STORE_APP_URI)?;
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = STORE_APP_URI;
+            bail!("Microsoft Store listing is only supported on Windows")
+        }
     }
 
     pub fn open_known_location(&self, loc: KnownLocationId) -> Result<()> {

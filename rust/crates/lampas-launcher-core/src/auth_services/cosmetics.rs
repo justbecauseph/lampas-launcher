@@ -259,6 +259,16 @@ impl CosmeticImageBroker {
         (st.cache.len(), st.cache_bytes)
     }
 
+    pub fn decode_data_url(data_url: &str) -> Option<(String, Vec<u8>)> {
+        let rest = data_url.strip_prefix("data:")?;
+        let (meta, payload) = rest.split_once(";base64,")?;
+        if !matches!(meta, "image/png" | "image/jpeg" | "image/webp") {
+            return None;
+        }
+        let bytes = BASE64.decode(payload.trim()).ok()?;
+        Some((meta.to_string(), bytes))
+    }
+
     pub async fn get_avatar(&self, user: Option<&UserProfile>) -> Option<CosmeticImageResult> {
         let identity = validate_avatar_identity(user)?;
         let key = format!("avatar:{identity}");

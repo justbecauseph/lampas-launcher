@@ -5,6 +5,8 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use lampas_launcher_core::types::*;
 
+use crate::assets::decode_gpui_image;
+
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 
 #[derive(Debug, Clone)]
@@ -29,6 +31,7 @@ pub struct InitialSnapshot {
 #[derive(Debug, Clone)]
 pub struct LiveTickSnapshot {
     pub sync_progress: SyncProgress,
+    pub move_progress: Option<DirectoryMoveProgress>,
     pub logs: Vec<GameLogEntry>,
     pub dropped_logs: u64,
     pub game_running: bool,
@@ -53,9 +56,15 @@ pub trait LauncherBackend: Send + Sync + 'static {
     fn add_resource_packs(&self, paths: Vec<String>) -> BoxFuture<'_, ResourcePackListing>;
     fn remove_resource_pack(&self, filename: String) -> BoxFuture<'_, ResourcePackListing>;
     fn validate_directory(&self, target: String) -> BoxFuture<'_, DirectoryValidationResult>;
+    fn configure_initial_directory(&self, target: String) -> BoxFuture<'_, RendererSettingsDto>;
     fn move_directory(&self, target: String) -> BoxFuture<'_, DirectoryMoveResult>;
-    fn remove_game_files(&self) -> BoxFuture<'_, GameFilesRemovalResultDto>;
+    fn plan_remove_game_files(&self) -> BoxFuture<'_, GameFilesRemovalPlanDto>;
+    fn remove_game_files(&self, reset_settings: bool) -> BoxFuture<'_, GameFilesRemovalResultDto>;
     fn open_location(&self, loc: KnownLocationId) -> BoxFuture<'_, ()>;
+    fn get_avatar_image(&self) -> BoxFuture<'_, Option<Arc<gpui::Image>>>;
+    fn get_mod_icon_image(&self, id: String) -> BoxFuture<'_, Option<Arc<gpui::Image>>>;
+    fn open_external_url(&self, url: String) -> BoxFuture<'_, ()>;
+    fn open_store_listing(&self) -> BoxFuture<'_, ()>;
 }
 
 pub struct MockBackend {
@@ -100,7 +109,7 @@ impl MockBackend {
                 filename: Some("sodium-fabric-0.6.13+mc26.2.jar".into()),
                 description: Some("Modern rendering engine and client-side optimization mod.".into()),
                 side: ModSide::Client,
-                categories: Some(vec!["Performance".into(), "Graphics".into()]),
+                categories: Some(vec!["Optimization".into(), "Utility".into()]),
                 source: ModSource::Official,
                 kind: Some(ModKind::Mod),
                 enabled: true,
@@ -115,7 +124,7 @@ impl MockBackend {
                 filename: Some("iris-fabric-1.8.8+mc26.2.jar".into()),
                 description: Some("Modern shaders mod compatible with OptiFine shader packs.".into()),
                 side: ModSide::Client,
-                categories: Some(vec!["Graphics".into(), "Shaders".into()]),
+                categories: Some(vec!["Optimization".into()]),
                 source: ModSource::Official,
                 kind: Some(ModKind::Mod),
                 enabled: true,
@@ -130,7 +139,7 @@ impl MockBackend {
                 filename: Some("lampas-yggdrasil-2.6.92.jar".into()),
                 description: Some("Core Miasma, World Tiers, and combat system for Lampas 2.".into()),
                 side: ModSide::Both,
-                categories: Some(vec!["Gameplay".into(), "Core".into()]),
+                categories: Some(vec!["Adventure".into()]),
                 source: ModSource::Official,
                 kind: Some(ModKind::Mod),
                 enabled: true,
@@ -145,7 +154,7 @@ impl MockBackend {
                 filename: Some("distant-decorations-1.2.0.jar".into()),
                 description: Some("First-party Maraha architectural detail blocks.".into()),
                 side: ModSide::Both,
-                categories: Some(vec!["Building".into()]),
+                categories: Some(vec!["Decoration".into(), "World gen".into()]),
                 source: ModSource::Official,
                 kind: Some(ModKind::Mod),
                 enabled: false,
@@ -299,14 +308,14 @@ impl MockBackend {
                 message: None,
             },
             sync_progress: SyncProgress {
-                status: SyncStatus::Downloading,
-                message: "Syncing pack 2.6.92 · 142 / 220 mods".into(),
-                current_file: Some("lampas-yggdrasil-2.6.92.jar".into()),
-                files_completed: 142,
+                status: SyncStatus::Idle,
+                message: "Ready".into(),
+                current_file: None,
+                files_completed: 220,
                 total_files: 220,
-                percent: 64.5,
-                bytes_downloaded: 184 * 1024 * 1024,
-                total_bytes: 285 * 1024 * 1024,
+                percent: 100.0,
+                bytes_downloaded: 0,
+                total_bytes: 0,
             },
             logs,
             dropped_logs: 0,
@@ -525,6 +534,16 @@ impl LauncherBackend for MockBackend {
         })
     }
 
+    fn configure_initial_directory(&self, target: String) -> BoxFuture<'_, RendererSettingsDto> {
+        let mut s = self.state.lock().unwrap();
+        s.settings.game_dir = target.clone();
+        s.settings.game_dir_configured = Some(true);
+        s.directory_status.game_dir = target;
+        s.directory_status.is_configured = true;
+        let res = s.settings.clone();
+        Box::pin(async move { Ok(res) })
+    }
+
     fn move_directory(&self, target: String) -> BoxFuture<'_, DirectoryMoveResult> {
         let mut s = self.state.lock().unwrap();
         let prev = s.settings.game_dir.clone();
@@ -540,9 +559,26 @@ impl LauncherBackend for MockBackend {
         })
     }
 
-    fn remove_game_files(&self) -> BoxFuture<'_, GameFilesRemovalResultDto> {
+    fn plan_remove_game_files(&self) -> BoxFuture<'_, GameFilesRemovalPlanDto> {
         let s = self.state.lock().unwrap();
         let game_dir = s.settings.game_dir.clone();
+        Box::pin(async move {
+            Ok(GameFilesRemovalPlanDto {
+                game_dir,
+                total_bytes: 512 * 1024 * 1024,
+                is_default_folder: true,
+                entries: vec!["mods".into(), "libraries".into(), "assets".into(), "runtime".into()],
+                leftover_entries: Vec::new(),
+            })
+        })
+    }
+
+    fn remove_game_files(&self, reset_settings: bool) -> BoxFuture<'_, GameFilesRemovalResultDto> {
+        let mut s = self.state.lock().unwrap();
+        let game_dir = s.settings.game_dir.clone();
+        if reset_settings {
+            s.user = None;
+        }
         Box::pin(async move {
             Ok(GameFilesRemovalResultDto {
                 cancelled: false,
@@ -552,7 +588,7 @@ impl LauncherBackend for MockBackend {
                 failed_entries: Vec::new(),
                 leftover_entries: 0,
                 folder_removed: false,
-                settings_reset: true,
+                settings_reset: reset_settings,
                 settings_reset_skipped: None,
                 sign_out_warning: None,
                 no_sync_turned_off: Some(true),
@@ -564,11 +600,28 @@ impl LauncherBackend for MockBackend {
         Box::pin(async move { Ok(()) })
     }
 
+    fn get_avatar_image(&self) -> BoxFuture<'_, Option<Arc<gpui::Image>>> {
+        Box::pin(async move { Ok(None) })
+    }
+
+    fn get_mod_icon_image(&self, _id: String) -> BoxFuture<'_, Option<Arc<gpui::Image>>> {
+        Box::pin(async move { Ok(None) })
+    }
+
+    fn open_external_url(&self, _url: String) -> BoxFuture<'_, ()> {
+        Box::pin(async move { Ok(()) })
+    }
+
+    fn open_store_listing(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move { Ok(()) })
+    }
+
     fn poll_live_state(&self) -> BoxFuture<'_, LiveTickSnapshot> {
         let s = self.state.lock().unwrap().clone();
         Box::pin(async move {
             Ok(LiveTickSnapshot {
                 sync_progress: s.sync_progress,
+                move_progress: None,
                 logs: s.logs,
                 dropped_logs: s.dropped_logs,
                 game_running: s.game_running,
@@ -639,6 +692,7 @@ impl LauncherBackend for LiveBackend {
         Box::pin(async move {
             Ok(LiveTickSnapshot {
                 sync_progress: svc.last_sync_progress.lock().unwrap().clone(),
+                move_progress: svc.last_move_progress.lock().unwrap().clone(),
                 logs: svc.logs.lock().unwrap().clone(),
                 dropped_logs: *svc.dropped_logs.lock().unwrap(),
                 game_running: svc.game_runner.is_game_running(),
@@ -735,18 +789,58 @@ impl LauncherBackend for LiveBackend {
         Box::pin(async move { Ok(svc.validate_directory(&target)) })
     }
 
+    fn configure_initial_directory(&self, target: String) -> BoxFuture<'_, RendererSettingsDto> {
+        let svc = Arc::clone(&self.service);
+        Box::pin(async move { svc.configure_initial_directory(&target) })
+    }
+
     fn move_directory(&self, target: String) -> BoxFuture<'_, DirectoryMoveResult> {
         let svc = Arc::clone(&self.service);
         Box::pin(async move { svc.move_directory(&target).await })
     }
 
-    fn remove_game_files(&self) -> BoxFuture<'_, GameFilesRemovalResultDto> {
+    fn plan_remove_game_files(&self) -> BoxFuture<'_, GameFilesRemovalPlanDto> {
         let svc = Arc::clone(&self.service);
-        Box::pin(async move { svc.remove_game_files() })
+        Box::pin(async move { svc.plan_remove_game_files() })
+    }
+
+    fn remove_game_files(&self, reset_settings: bool) -> BoxFuture<'_, GameFilesRemovalResultDto> {
+        let svc = Arc::clone(&self.service);
+        Box::pin(async move { svc.remove_game_files(reset_settings).await })
     }
 
     fn open_location(&self, loc: KnownLocationId) -> BoxFuture<'_, ()> {
         let svc = Arc::clone(&self.service);
         Box::pin(async move { svc.open_known_location(loc) })
+    }
+
+    fn get_avatar_image(&self) -> BoxFuture<'_, Option<Arc<gpui::Image>>> {
+        let svc = Arc::clone(&self.service);
+        Box::pin(async move {
+            Ok(svc
+                .get_avatar_bytes()
+                .await
+                .and_then(|(mime, bytes)| decode_gpui_image(&mime, &bytes)))
+        })
+    }
+
+    fn get_mod_icon_image(&self, id: String) -> BoxFuture<'_, Option<Arc<gpui::Image>>> {
+        let svc = Arc::clone(&self.service);
+        Box::pin(async move {
+            Ok(svc
+                .get_mod_icon_bytes(&id)
+                .await
+                .and_then(|(mime, bytes)| decode_gpui_image(&mime, &bytes)))
+        })
+    }
+
+    fn open_external_url(&self, url: String) -> BoxFuture<'_, ()> {
+        let svc = Arc::clone(&self.service);
+        Box::pin(async move { svc.open_external_url(&url) })
+    }
+
+    fn open_store_listing(&self) -> BoxFuture<'_, ()> {
+        let svc = Arc::clone(&self.service);
+        Box::pin(async move { svc.open_store_listing() })
     }
 }

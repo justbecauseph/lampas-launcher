@@ -10,6 +10,7 @@ use crate::types::{LauncherUpdateInfo, UpdateSource};
 use super::{build_no_redirect_client, read_response_bytes_capped};
 
 pub const STORE_PRODUCT_ID: &str = "9P9WWSV7L7RS";
+pub const STORE_APP_URI: &str = "ms-windows-store://pdp/?ProductId=9P9WWSV7L7RS";
 pub const STORE_PACKAGE_IDENTITY_PREFIX: &str = "59450PUPProgGuild.LampasLauncher_";
 pub const STORE_CATALOG_API: &str = "https://displaycatalog.mp.microsoft.com/v7.0/products?bigIds=9P9WWSV7L7RS&market=US&languages=en-US";
 pub const GITHUB_RELEASES_API: &str =

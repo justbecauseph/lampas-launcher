@@ -1,65 +1,52 @@
-use gpui::{Context, FontWeight, div, prelude::*, px, rgb, rgba};
-use lampas_launcher_core::types::{AuthStorageBackend, MinecraftServerState, UpdateSource};
+use gpui::{Context, FontWeight, div, img, prelude::*, px, rgb, rgba};
+use lampas_launcher_core::types::{AuthStorageBackend, UpdateSource};
 
 use crate::app_state::{ActiveView, LauncherApp};
+use crate::assets::{
+    ICON_EXTERNAL_SM, ICON_LOGIN, ICON_LOGOUT, ICON_NAV_LOGS, ICON_NAV_MODS, ICON_NAV_PLAY,
+    ICON_NAV_RESOURCES, ICON_NAV_SETTINGS, ICON_NAV_WIKI, icon_svg,
+};
 use crate::theme::{
-    ASH, BONE, DUSK_RAISED, EMBER, FONT_MONO, FONT_SANS, GILT, GILT_BRIGHT, HAIRLINE, MIASMA,
-    VAULT, VAULT_DEEP, card,
+    ASH, BONE, DUSK_RAISED, FONT_MONO, FONT_SANS, GILT, GILT_BRIGHT, HAIRLINE, MIASMA, VAULT,
+    VAULT_DEEP, card,
 };
 
 pub fn render_sidebar(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl IntoElement {
-    let nav_item = |id: &'static str, label: &'static str, view: ActiveView| {
+    let nav_item = |id: &'static str, label: &'static str, icon: &'static [u8], view: ActiveView| {
         let active = app.active_view == view;
+        let icon_color = if active { GILT } else { ASH };
         div()
             .id(id)
-            .px_3()
-            .py_2()
-            .border_1()
-            .border_color(if active { rgb(GILT) } else { rgba(HAIRLINE) })
-            .bg(if active {
-                rgb(DUSK_RAISED)
-            } else {
-                rgb(VAULT_DEEP)
-            })
+            .pl(px(14.0))
+            .py(px(7.0))
+            .border_l_1()
+            .border_color(if active { rgb(GILT) } else { rgba(0x00000000) })
+            .flex()
+            .items_center()
+            .gap(px(10.0))
             .text_color(if active { rgb(BONE) } else { rgb(ASH) })
-            .hover(|s| s.bg(rgb(DUSK_RAISED)).text_color(rgb(BONE)))
+            .hover(|s| s.text_color(rgb(BONE)))
             .font_family(FONT_SANS)
             .font_weight(FontWeight::MEDIUM)
-            .text_size(px(14.0))
+            .text_size(px(15.0))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.active_view = view;
-                if view == ActiveView::Console {
-                    this.rebuild_log_filter();
-                }
                 cx.notify();
             }))
+            .child(icon_svg(icon, 16.0, icon_color))
             .child(label)
     };
-
-    let (dot_color, state_label) = match app.server_status.server.state {
-        MinecraftServerState::Online => (MIASMA, "Online"),
-        MinecraftServerState::Starting => (GILT, "Starting"),
-        MinecraftServerState::Stopping => (GILT, "Stopping"),
-        MinecraftServerState::Offline => (EMBER, "Offline"),
-        MinecraftServerState::Unknown => (ASH, "Unknown"),
-    };
-    let players = &app.server_status.players.list;
-    let online_count = app
-        .server_status
-        .players
-        .online
-        .unwrap_or(players.len() as u32);
-    let shown_players = players.iter().take(8);
-    let extra_players = players.len().saturating_sub(8);
 
     div()
         .w(px(230.0))
         .h_full()
-        .bg(rgb(VAULT_DEEP))
+        .bg(rgb(VAULT))
         .border_r_1()
         .border_color(rgba(HAIRLINE))
-        .p_3()
+        .pt(px(28.0))
+        .pb(px(20.0))
+        .px(px(20.0))
         .flex()
         .flex_col()
         .justify_between()
@@ -67,209 +54,208 @@ pub fn render_sidebar(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl 
             div()
                 .flex()
                 .flex_col()
-                .gap_1p5()
-                .child(
-                    div()
-                        .font_family(FONT_MONO)
-                        .text_size(px(10.0))
-                        .text_color(rgb(ASH))
-                        .mb_1()
-                        .child("MARAHA · SKY CITY"),
-                )
-                .child(nav_item("nav-play", "Play", ActiveView::Play))
-                .child(nav_item("nav-mods", "Mods", ActiveView::Mods))
+                .gap(px(6.0))
+                .child(nav_item("nav-play", "Play", ICON_NAV_PLAY, ActiveView::Play))
+                .child(nav_item("nav-mods", "Mods", ICON_NAV_MODS, ActiveView::Mods))
                 .child(nav_item(
                     "nav-packs",
-                    "Resource Packs",
+                    "Resource packs",
+                    ICON_NAV_RESOURCES,
                     ActiveView::ResourcePacks,
                 ))
-                .child(nav_item("nav-console", "Console", ActiveView::Console))
-                .child(nav_item("nav-settings", "Settings", ActiveView::Settings)),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                // Server Status Card
+                .child(nav_item(
+                    "nav-console",
+                    "Logs",
+                    ICON_NAV_LOGS,
+                    ActiveView::Console,
+                ))
+                .child(nav_item(
+                    "nav-settings",
+                    "Settings",
+                    ICON_NAV_SETTINGS,
+                    ActiveView::Settings,
+                ))
+                .child(div().my_2().h(px(1.0)).w_full().bg(rgba(HAIRLINE)))
                 .child(
-                    card()
-                        .p_2p5()
-                        .bg(rgb(VAULT))
+                    div()
+                        .id("nav-wiki")
+                        .pl(px(14.0))
+                        .py(px(7.0))
                         .flex()
-                        .flex_col()
-                        .gap_1p5()
+                        .items_center()
+                        .justify_between()
+                        .text_color(rgb(ASH))
+                        .hover(|s| s.text_color(rgb(BONE)))
+                        .font_family(FONT_SANS)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(15.0))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_external_url("https://wiki.lampas.town/", cx);
+                        }))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .size(px(8.0))
-                                                .rounded_full()
-                                                .bg(rgb(dot_color)),
-                                        )
-                                        .child(
-                                            div()
-                                                .font_family(FONT_MONO)
-                                                .text_size(px(11.0))
-                                                .text_color(rgb(BONE))
-                                                .child(state_label),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .font_family(FONT_MONO)
-                                        .text_size(px(11.0))
-                                        .text_color(rgb(MIASMA))
-                                        .child(format!("{online_count} online")),
-                                ),
+                                .gap(px(10.0))
+                                .child(icon_svg(ICON_NAV_WIKI, 16.0, ASH))
+                                .child("Wiki"),
                         )
-                        .child(
-                            div()
-                                .font_family(FONT_MONO)
-                                .text_size(px(10.0))
-                                .text_color(rgb(ASH))
-                                .child("play.lampas.town"),
-                        )
-                        .when(!players.is_empty(), |el| {
-                            el.child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap_1()
-                                    .children(shown_players.map(|p| {
-                                        let initial = p
-                                            .username
-                                            .chars()
-                                            .next()
-                                            .unwrap_or('?')
-                                            .to_uppercase()
-                                            .to_string();
-                                        div()
-                                            .size(px(20.0))
-                                            .rounded_full()
-                                            .bg(rgb(DUSK_RAISED))
-                                            .border_1()
-                                            .border_color(rgba(HAIRLINE))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .font_family(FONT_MONO)
-                                            .text_size(px(10.0))
-                                            .text_color(rgb(BONE))
-                                            .child(initial)
-                                    }))
-                                    .when(extra_players > 0, |row| {
-                                        row.child(
-                                            div()
-                                                .font_family(FONT_MONO)
-                                                .text_size(px(10.0))
-                                                .text_color(rgb(ASH))
-                                                .self_center()
-                                                .child(format!("and {extra_players} more")),
-                                        )
-                                    }),
-                            )
-                        }),
-                )
-                // Update Card
+                        .child(icon_svg(ICON_EXTERNAL_SM, 12.0, ASH)),
+                ),
+        )
+        .child(
+            div()
+                .id("user-section")
+                .pt_3()
+                .border_t_1()
+                .border_color(rgba(HAIRLINE))
+                .flex()
+                .flex_col()
+                .gap_3()
                 .when_some(app.update_info.as_ref(), |el, upd| {
-                    let action_label = match upd.source {
-                        UpdateSource::Store => "Open Store",
-                        UpdateSource::Github => "View Release",
+                    let is_store = upd.source == UpdateSource::Store;
+                    let action_label = if is_store { "Open Store" } else { "Download" };
+                    let subtitle = if is_store {
+                        format!("Version {}", upd.version)
+                    } else {
+                        format!("Version {} · What's new", upd.version)
                     };
-                    let url = upd.release_url.clone().unwrap_or_else(|| {
-                        "ms-windows-store://pdp/?ProductId=9P9WWSV7L7RS".into()
+                    let release_url = upd.release_url.clone().unwrap_or_else(|| {
+                        "https://github.com/justbecauseph/lampas-launcher/releases/latest".into()
                     });
+
                     el.child(
                         card()
+                            .id("update-card")
                             .p_2p5()
                             .flex()
-                            .items_center()
-                            .justify_between()
+                            .flex_col()
+                            .gap_2()
                             .child(
                                 div()
                                     .flex()
                                     .flex_col()
                                     .child(
                                         div()
-                                            .font_family(FONT_MONO)
-                                            .text_size(px(10.0))
-                                            .text_color(rgb(MIASMA))
-                                            .child(format!("Update v{}", upd.version)),
+                                            .font_family(FONT_SANS)
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_size(px(13.0))
+                                            .text_color(rgb(BONE))
+                                            .child("Update available"),
                                     )
                                     .child(
                                         div()
-                                            .font_family(FONT_SANS)
-                                            .text_size(px(12.0))
-                                            .text_color(rgb(ASH))
-                                            .child("Available"),
+                                            .font_family(FONT_MONO)
+                                            .text_size(px(10.0))
+                                            .text_color(rgb(MIASMA))
+                                            .child(subtitle),
                                     ),
                             )
                             .child(
                                 div()
                                     .id("btn-open-update")
-                                    .px_2()
+                                    .w_full()
                                     .py_1()
                                     .border_1()
                                     .border_color(rgb(MIASMA))
                                     .text_color(rgb(MIASMA))
                                     .font_family(FONT_MONO)
-                                    .text_size(px(10.0))
+                                    .text_size(px(11.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
                                     .cursor_pointer()
-                                    .on_click(move |_, _, cx| {
-                                        cx.open_url(&url);
-                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if is_store {
+                                            this.open_store_listing(cx);
+                                        } else {
+                                            this.open_external_url(release_url.clone(), cx);
+                                        }
+                                    }))
                                     .child(action_label),
                             ),
                     )
                 })
-                // Auth Card
-                .child(render_auth_card(app, cx)),
+                .child(render_auth_card(app, cx))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap_2()
+                        .font_family(FONT_MONO)
+                        .text_size(px(10.0))
+                        .text_color(rgb(ASH))
+                        .child(
+                            div()
+                                .id("lnk-privacy")
+                                .cursor_pointer()
+                                .hover(|s| s.text_color(rgb(BONE)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_external_url("https://dev.lampas.town/privacy", cx);
+                                }))
+                                .child("Privacy"),
+                        )
+                        .child("·")
+                        .child(
+                            div()
+                                .id("lnk-terms")
+                                .cursor_pointer()
+                                .hover(|s| s.text_color(rgb(BONE)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_external_url("https://dev.lampas.town/terms", cx);
+                                }))
+                                .child("Terms"),
+                        ),
+                ),
         )
 }
 
 fn render_auth_card(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl IntoElement {
     match &app.user {
-        None => card().p_2p5().flex().flex_col().gap_2().child(
-            div()
-                .id("btn-sign-in")
-                .w_full()
-                .py_2()
-                .bg(rgb(GILT))
-                .hover(|s| s.bg(rgb(GILT_BRIGHT)))
-                .text_color(rgb(VAULT_DEEP))
-                .font_family(FONT_SANS)
-                .font_weight(FontWeight::BOLD)
-                .text_size(px(13.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.trigger_sign_in(cx);
-                }))
-                .child("Sign in with Lampas Portal"),
-        ),
+        None => div()
+            .id("btn-login")
+            .w_full()
+            .py_2()
+            .bg(rgb(GILT))
+            .hover(|s| s.bg(rgb(GILT_BRIGHT)))
+            .text_color(rgb(VAULT_DEEP))
+            .font_family(FONT_SANS)
+            .font_weight(FontWeight::BOLD)
+            .text_size(px(13.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.trigger_sign_in(cx);
+            }))
+            .child(icon_svg(ICON_LOGIN, 16.0, VAULT_DEEP))
+            .child(if app.signing_in {
+                "Signing in…"
+            } else {
+                "Sign in"
+            })
+            .into_any_element(),
         Some(user) => {
-            let initial = user
-                .name
+            let display_name = user
+                .minecraft_username
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&user.name)
+                .to_string();
+            let initial = display_name
                 .chars()
                 .next()
                 .unwrap_or('L')
                 .to_uppercase()
                 .to_string();
             let role_tag = if user.is_admin {
-                "Admin"
+                "Administrator"
             } else if user.is_tech {
-                "Tech"
+                "Tech team"
             } else {
                 "Member"
             };
@@ -278,6 +264,7 @@ fn render_auth_card(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl In
                 || app.auth_status.backend == AuthStorageBackend::SessionOnly;
 
             card()
+                .id("user-card")
                 .p_2p5()
                 .flex()
                 .flex_col()
@@ -289,12 +276,18 @@ fn render_auth_card(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl In
                         .justify_between()
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .flex()
                                 .items_center()
                                 .gap_2()
-                                .child(
-                                    div()
-                                        .size(px(28.0))
+                                .child(match app.avatar_image.as_ref() {
+                                    Some(image) => img(image.clone())
+                                        .size(px(32.0))
+                                        .rounded_full()
+                                        .into_any_element(),
+                                    None => div()
+                                        .size(px(32.0))
                                         .rounded_full()
                                         .bg(rgb(VAULT_DEEP))
                                         .border_1()
@@ -305,8 +298,9 @@ fn render_auth_card(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl In
                                         .font_family(FONT_MONO)
                                         .text_size(px(12.0))
                                         .text_color(rgb(BONE))
-                                        .child(initial),
-                                )
+                                        .child(initial)
+                                        .into_any_element(),
+                                })
                                 .child(
                                     div()
                                         .flex()
@@ -317,7 +311,7 @@ fn render_auth_card(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl In
                                                 .font_weight(FontWeight::BOLD)
                                                 .text_size(px(13.0))
                                                 .text_color(rgb(BONE))
-                                                .child(user.name.clone()),
+                                                .child(display_name),
                                         )
                                         .child(
                                             div()
@@ -331,19 +325,15 @@ fn render_auth_card(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl In
                         .child(
                             div()
                                 .id("btn-sign-out")
-                                .px_2()
-                                .py_1()
+                                .p_1p5()
                                 .border_1()
                                 .border_color(rgba(HAIRLINE))
-                                .text_color(rgb(ASH))
-                                .hover(|s| s.text_color(rgb(BONE)).border_color(rgb(GILT)))
-                                .font_family(FONT_MONO)
-                                .text_size(px(10.0))
+                                .hover(|s| s.bg(rgb(DUSK_RAISED)).border_color(rgb(GILT)))
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.trigger_sign_out(cx);
                                 }))
-                                .child("Sign Out"),
+                                .child(icon_svg(ICON_LOGOUT, 16.0, ASH)),
                         ),
                 )
                 .when(persistence_warn, |el| {
@@ -357,9 +347,10 @@ fn render_auth_card(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl In
                             .font_family(FONT_MONO)
                             .text_size(px(10.0))
                             .text_color(rgb(MIASMA))
-                            .child("Session-only: keyring unavailable"),
+                            .child("Session only (won't stay signed in)"),
                     )
                 })
+                .into_any_element()
         }
     }
 }

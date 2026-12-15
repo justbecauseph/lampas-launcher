@@ -1,8 +1,12 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod app_state;
+mod assets;
 mod backend_bridge;
 mod fonts;
 mod gpui_tokio;
 mod theme;
+mod utils;
 mod views;
 mod widgets;
 mod win_metrics;
@@ -12,14 +16,18 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
-    App, Bounds, Context, TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowOptions,
-    div, prelude::*, px, rgb, rgba, size,
+    App, AppContext, Bounds, Context, TitlebarOptions, Window, WindowBounds, WindowControlArea,
+    WindowOptions, div, prelude::*, px, rgb, rgba, size,
 };
 use gpui_platform::application;
+use lampas_launcher_core::types::{LAUNCHER_VERSION, SelectedChannel, SyncStatus};
 
 use crate::app_state::{ActiveView, BenchmarkConfig, LauncherApp};
+use crate::assets::apply_windows_window_icon;
 use crate::backend_bridge::{LauncherBackend, LiveBackend, MockBackend};
-use crate::theme::{ASH, BONE, DUSK_RAISED, EMBER, FONT_DISPLAY, FONT_MONO, HAIRLINE, VAULT, VAULT_DEEP};
+use crate::theme::{
+    ASH, BONE, DUSK_RAISED, FONT_DISPLAY, FONT_MONO, GILT, HAIRLINE, MIASMA, VAULT, VAULT_DEEP,
+};
 use crate::views::{
     console_view::render_console_view,
     modals::render_modal_overlay,
@@ -28,13 +36,36 @@ use crate::views::{
     resource_packs_view::render_resource_packs_view,
     settings_view::render_settings_view,
     sidebar::render_sidebar,
+    toasts::render_toasts,
 };
 use crate::widgets::text_input::bind_text_input_keys;
 
 const DEFAULT_SCREENSHOT_DIR: &str =
     r"C:\Users\markj\.gemini\antigravity\brain\b7dded48-f9c0-42a9-ba00-9bc07e815aea";
 
-fn render_titlebar(cx: &mut Context<LauncherApp>) -> impl IntoElement {
+fn render_titlebar(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl IntoElement {
+    let channel_badge = match app.settings.selected_channel {
+        SelectedChannel::Stable => None,
+        SelectedChannel::Beta => Some("Beta"),
+        SelectedChannel::Dev => Some("Dev"),
+    };
+    let updates_off = app.settings.no_sync == Some(true);
+    let is_syncing = matches!(
+        app.sync_progress.status,
+        SyncStatus::Checking
+            | SyncStatus::Downloading
+            | SyncStatus::Verifying
+            | SyncStatus::Staging
+            | SyncStatus::Repairing
+    );
+    let game_badge = if app.game_running {
+        Some("Playing")
+    } else if is_syncing {
+        Some("Updating")
+    } else {
+        None
+    };
+
     div()
         .h(px(38.0))
         .w_full()
@@ -55,18 +86,62 @@ fn render_titlebar(cx: &mut Context<LauncherApp>) -> impl IntoElement {
                 .window_control_area(WindowControlArea::Drag)
                 .child(
                     div()
+                        .mr(px(6.0))
                         .font_family(FONT_DISPLAY)
-                        .text_size(px(15.0))
+                        .text_size(px(16.0))
                         .text_color(rgb(BONE))
                         .child("Lampas Launcher"),
                 )
                 .child(
                     div()
+                        .px_2()
+                        .py_0p5()
+                        .border_1()
+                        .border_color(rgba(HAIRLINE))
                         .font_family(FONT_MONO)
-                        .text_size(px(11.0))
+                        .text_size(px(10.0))
                         .text_color(rgb(ASH))
-                        .child("GPUI 0.3.0"),
-                ),
+                        .child(format!("v{LAUNCHER_VERSION}")),
+                )
+                .when_some(channel_badge, |row, ch| {
+                    row.child(
+                        div()
+                            .px_2()
+                            .py_0p5()
+                            .border_1()
+                            .border_color(rgb(GILT))
+                            .font_family(FONT_MONO)
+                            .text_size(px(10.0))
+                            .text_color(rgb(GILT))
+                            .child(ch),
+                    )
+                })
+                .when(updates_off, |row| {
+                    row.child(
+                        div()
+                            .px_2()
+                            .py_0p5()
+                            .border_1()
+                            .border_color(rgb(MIASMA))
+                            .font_family(FONT_MONO)
+                            .text_size(px(10.0))
+                            .text_color(rgb(MIASMA))
+                            .child("Updates off"),
+                    )
+                })
+                .when_some(game_badge, |row, st| {
+                    row.child(
+                        div()
+                            .px_2()
+                            .py_0p5()
+                            .border_1()
+                            .border_color(rgb(MIASMA))
+                            .font_family(FONT_MONO)
+                            .text_size(px(10.0))
+                            .text_color(rgb(MIASMA))
+                            .child(st),
+                    )
+                }),
         )
         .child(
             div()
@@ -75,7 +150,7 @@ fn render_titlebar(cx: &mut Context<LauncherApp>) -> impl IntoElement {
                 .child(
                     div()
                         .id("win-min")
-                        .w(px(42.0))
+                        .w(px(40.0))
                         .h_full()
                         .flex()
                         .items_center()
@@ -87,12 +162,12 @@ fn render_titlebar(cx: &mut Context<LauncherApp>) -> impl IntoElement {
                         .on_click(cx.listener(|_, _, window, _| {
                             window.minimize_window();
                         }))
-                        .child("—"),
+                        .child("─"),
                 )
                 .child(
                     div()
                         .id("win-max")
-                        .w(px(42.0))
+                        .w(px(40.0))
                         .h_full()
                         .flex()
                         .items_center()
@@ -109,19 +184,19 @@ fn render_titlebar(cx: &mut Context<LauncherApp>) -> impl IntoElement {
                 .child(
                     div()
                         .id("win-close")
-                        .w(px(42.0))
+                        .w(px(40.0))
                         .h_full()
                         .flex()
                         .items_center()
                         .justify_center()
                         .text_color(rgb(ASH))
-                        .hover(|s| s.bg(rgb(EMBER)).text_color(rgb(VAULT_DEEP)))
+                        .hover(|s| s.bg(rgb(MIASMA)).text_color(rgb(VAULT_DEEP)))
                         .cursor_pointer()
                         .window_control_area(WindowControlArea::Close)
                         .on_click(cx.listener(|_, _, window, _| {
                             window.remove_window();
                         }))
-                        .child("×"),
+                        .child("✕"),
                 ),
         )
 }
@@ -140,7 +215,7 @@ impl Render for LauncherApp {
             .text_color(rgb(BONE))
             .flex()
             .flex_col()
-            .child(render_titlebar(cx))
+            .child(render_titlebar(self, cx))
             .child(
                 div()
                     .flex_1()
@@ -161,21 +236,29 @@ impl Render for LauncherApp {
             .when_some(self.active_modal.as_ref(), |root, modal| {
                 root.child(render_modal_overlay(self, modal, cx))
             })
+            .when(!self.toasts.is_empty(), |root| {
+                root.child(render_toasts(self, cx))
+            })
     }
 }
 
-fn parse_cli_args() -> (Option<BenchmarkConfig>, ActiveView) {
+fn parse_cli_args() -> (Option<BenchmarkConfig>, ActiveView, bool) {
     let mut args = std::env::args().skip(1);
     let mut report_path: Option<PathBuf> = None;
     let mut screenshot_dir = PathBuf::from(DEFAULT_SCREENSHOT_DIR);
     let mut initial_view = ActiveView::Play;
+    let mut use_mock = false;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--smoke-benchmark" => {
+                use_mock = true;
                 if let Some(p) = args.next() {
                     report_path = Some(PathBuf::from(p));
                 }
+            }
+            "--mock" => {
+                use_mock = true;
             }
             "--screenshot-dir" => {
                 if let Some(p) = args.next() {
@@ -187,7 +270,7 @@ fn parse_cli_args() -> (Option<BenchmarkConfig>, ActiveView) {
                     initial_view = match v.as_str() {
                         "mods" => ActiveView::Mods,
                         "packs" | "resource-packs" => ActiveView::ResourcePacks,
-                        "console" => ActiveView::Console,
+                        "console" | "logs" => ActiveView::Console,
                         "settings" => ActiveView::Settings,
                         _ => ActiveView::Play,
                     };
@@ -201,33 +284,36 @@ fn parse_cli_args() -> (Option<BenchmarkConfig>, ActiveView) {
         report_path,
         screenshot_dir,
     });
-    (benchmark, initial_view)
+    (benchmark, initial_view, use_mock)
 }
 
 fn main() {
     let started_at = Instant::now();
-    let (benchmark, initial_view) = parse_cli_args();
+    let (benchmark, initial_view, use_mock) = parse_cli_args();
+
+    let live_backend: Option<Arc<dyn LauncherBackend>> = if use_mock {
+        None
+    } else {
+        let rt = tokio::runtime::Runtime::new().expect("Failed to create bootstrap Tokio runtime");
+        Some(Arc::new(
+            rt.block_on(LiveBackend::initialize())
+                .expect("Failed to initialize Lampas Launcher backend"),
+        ))
+    };
 
     application().run(move |cx: &mut App| {
         gpui_tokio::init(cx);
         bind_text_input_keys(cx);
         let fonts = fonts::load_and_verify_maraha_fonts(cx).expect("Failed to load Maraha fonts");
-        let backend: Arc<dyn LauncherBackend> = if benchmark.is_some() {
-            Arc::new(MockBackend::new())
-        } else {
-            let live = gpui_tokio::Tokio::spawn(cx, async move { LiveBackend::initialize().await });
-            let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
-            drop(live);
-            Arc::new(
-                rt.block_on(LiveBackend::initialize())
-                    .expect("Failed to initialize Lampas Launcher backend"),
-            )
-        };
+        let backend: Arc<dyn LauncherBackend> = live_backend
+            .clone()
+            .unwrap_or_else(|| Arc::new(MockBackend::new()));
 
-        let bounds = Bounds::centered(None, size(px(1140.0), px(720.0)), cx);
+        let bounds = Bounds::centered(None, size(px(1180.0), px(800.0)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(1100.0), px(600.0))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Lampas Launcher".into()),
                     appears_transparent: true,
@@ -235,7 +321,8 @@ fn main() {
                 }),
                 ..Default::default()
             },
-            move |_, cx| {
+            move |window, cx| {
+                apply_windows_window_icon(window);
                 cx.new(|cx| {
                     LauncherApp::new(started_at, backend, fonts, benchmark, initial_view, cx)
                 })

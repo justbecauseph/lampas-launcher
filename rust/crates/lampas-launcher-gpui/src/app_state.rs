@@ -1,15 +1,19 @@
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext, ClipboardItem, Context, Entity, PathPromptOptions, Task, UniformListScrollHandle,
+    AppContext, ClipboardItem, Context, Entity, Image, PathPromptOptions, Task,
+    UniformListScrollHandle,
 };
 use lampas_launcher_core::types::*;
 
 use crate::backend_bridge::LauncherBackend;
 use crate::fonts::FontCheckResult;
 use crate::gpui_tokio::Tokio;
+use crate::utils::format_friendly_error;
+use crate::widgets::slider::RamSlider;
 use crate::widgets::text_input::MarahaTextInput;
 use crate::win_metrics::{self, ProcessMemorySample};
 
@@ -23,27 +27,28 @@ pub enum ActiveView {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ModsMode {
-    Mods,
-    Shaders,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModsFilter {
     All,
+    MyMods,
+    Shaders,
     Optional,
-    Required,
     Disabled,
-    Custom,
+    Required,
+    Category(&'static str),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LogFilter {
-    All,
+pub enum ToastKind {
     Info,
-    Warn,
+    Success,
     Error,
-    Chat,
+}
+
+#[derive(Debug, Clone)]
+pub struct ToastItem {
+    pub id: u64,
+    pub message: String,
+    pub kind: ToastKind,
 }
 
 #[derive(Debug, Clone)]
@@ -57,7 +62,10 @@ pub enum ActiveModal {
         progress: Option<DirectoryMoveProgress>,
         error: Option<String>,
     },
-    RemoveFilesConfirm,
+    RemoveFilesConfirm {
+        plan: GameFilesRemovalPlanDto,
+        reset_settings: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -103,14 +111,21 @@ pub struct LauncherApp {
     pub resource_packs: ResourcePackListing,
     pub sync_progress: SyncProgress,
     pub game_running: bool,
+    pub signing_in: bool,
+    pub stopping_game: bool,
     pub launch_error: Option<String>,
     pub launch_error_can_repair: bool,
-    pub status_toast: Option<String>,
+
+    // Images & toasts
+    pub avatar_image: Option<Arc<Image>>,
+    pub mod_icons: HashMap<String, Arc<Image>>,
+    pub mod_icons_in_flight: HashSet<String>,
+    pub toasts: Vec<ToastItem>,
+    pub next_toast_id: u64,
+    pub saved_flash_until: Option<Instant>,
 
     // Mods view state
-    pub mods_mode: ModsMode,
     pub mods_filter: ModsFilter,
-    pub mods_category: Option<String>,
     pub mods_search_input: Entity<MarahaTextInput>,
     pub mods_search_query: String,
     pub mods_debounce_task: Option<Task<()>>,
@@ -119,19 +134,19 @@ pub struct LauncherApp {
     // Console view state
     pub all_logs: Arc<Vec<GameLogEntry>>,
     pub dropped_logs: u64,
-    pub filtered_log_indices: Vec<usize>,
-    pub log_filter: LogFilter,
     pub autoscroll: bool,
     pub console_scroll_handle: UniformListScrollHandle,
 
-    // Settings view inputs & errors
+    // Settings view state
+    pub ram_slider: Entity<RamSlider>,
+    pub settings_advanced_open: bool,
     pub portal_url_input: Entity<MarahaTextInput>,
     pub java_args_input: Entity<MarahaTextInput>,
     pub java_args_error: Option<String>,
-    pub portal_toast: Option<String>,
 
     // Modals
     pub active_modal: Option<ActiveModal>,
+    pub initial_dir_input: Entity<MarahaTextInput>,
 }
 
 impl LauncherApp {
@@ -143,18 +158,44 @@ impl LauncherApp {
         initial_view: ActiveView,
         cx: &mut Context<Self>,
     ) -> Self {
+        let app_weak = cx.entity().downgrade();
+
         let mods_search_input = cx.new(|cx| {
-            let view = cx.entity().clone();
-            let _ = view;
-            MarahaTextInput::new("Search mods by name, ID, or category...", cx)
+            let app_entity = app_weak.clone();
+            MarahaTextInput::new("Search mods, categories…", cx).on_change(move |text, _, cx| {
+                let q = text.to_string();
+                if let Some(app_entity) = app_entity.upgrade() {
+                    let _ = app_entity.update(cx, |app, cx| {
+                        app.schedule_mods_search_debounce(q.clone(), cx);
+                    });
+                }
+            })
         });
+
         let portal_url_input = cx.new(|cx| {
-            MarahaTextInput::new("https://portal.lampas.town", cx)
+            MarahaTextInput::new("https://dev.lampas.town", cx)
                 .with_value("https://portal.lampas.town")
         });
         let java_args_input = cx.new(|cx| {
-            MarahaTextInput::new("-XX:+UseG1GC ...", cx)
-                .with_value("-XX:+UseG1GC -XX:+ParallelRefProcEnabled")
+            MarahaTextInput::new("-Dexample=value -XX:+UseStringDeduplication", cx)
+        });
+        let initial_dir_input = cx.new(|cx| MarahaTextInput::new("", cx));
+
+        let ram_slider = cx.new(|_cx| {
+            let app_entity = app_weak.clone();
+            RamSlider::new(8, move |gb, _, cx| {
+                if let Some(app_entity) = app_entity.upgrade() {
+                    let _ = app_entity.update(cx, |app, cx| {
+                        app.apply_settings_patch(
+                            UpdateSettingsDto {
+                                allocated_ram_gb: Some(gb as f64),
+                                ..Default::default()
+                            },
+                            cx,
+                        );
+                    });
+                }
+            })
         });
 
         let mut app = Self {
@@ -234,87 +275,126 @@ impl LauncherApp {
                 total_bytes: 0,
             },
             game_running: false,
+            signing_in: false,
+            stopping_game: false,
             launch_error: None,
             launch_error_can_repair: false,
-            status_toast: None,
-            mods_mode: ModsMode::Mods,
+            avatar_image: None,
+            mod_icons: HashMap::new(),
+            mod_icons_in_flight: HashSet::new(),
+            toasts: Vec::new(),
+            next_toast_id: 1,
+            saved_flash_until: None,
             mods_filter: ModsFilter::All,
-            mods_category: None,
             mods_search_input,
             mods_search_query: String::new(),
             mods_debounce_task: None,
             mods_scroll_handle: UniformListScrollHandle::new(),
             all_logs: Arc::new(Vec::new()),
             dropped_logs: 0,
-            filtered_log_indices: Vec::new(),
-            log_filter: LogFilter::All,
             autoscroll: true,
             console_scroll_handle: UniformListScrollHandle::new(),
+            ram_slider,
+            settings_advanced_open: false,
             portal_url_input,
             java_args_input,
             java_args_error: None,
-            portal_toast: None,
             active_modal: None,
+            initial_dir_input,
         };
-
-        // Wire 150ms debounced search on mods_search_input.
-        let app_weak = cx.entity().downgrade();
-
-        let search_entity = app.mods_search_input.clone();
-        app.mods_search_input.update(cx, |input, cx| {
-            let parent = cx.entity().downgrade();
-            let _ = parent;
-            let app_entity = app_weak.clone();
-            *input = std::mem::replace(
-                input,
-                MarahaTextInput::new("Search mods by name, ID, or category...", cx),
-            )
-            .on_change(move |text, _window, cx| {
-                let query = text.to_string();
-                if let Some(app_entity) = app_entity.upgrade() {
-                    let _ = app_entity.update(cx, |app, cx| {
-                        app.schedule_mods_search_debounce(query.clone(), cx);
-                    });
-                }
-            });
-            let _ = search_entity;
-        });
 
         app.load_initial_snapshot(cx);
         if app.benchmark.is_none() {
-            app.start_live_polling(cx);
+            app.start_live_pollers(cx);
         }
         app
     }
 
-    fn start_live_polling(&mut self, cx: &mut Context<Self>) {
+    pub fn push_toast(&mut self, message: impl Into<String>, kind: ToastKind, cx: &mut Context<Self>) {
+        let id = self.next_toast_id;
+        self.next_toast_id += 1;
+        self.toasts.push(ToastItem {
+            id,
+            message: message.into(),
+            kind,
+        });
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(3500))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.toasts.retain(|t| t.id != id);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn flash_saved(&mut self, cx: &mut Context<Self>) {
+        self.saved_flash_until = Some(Instant::now() + Duration::from_millis(1800));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1850))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this
+                    .saved_flash_until
+                    .is_some_and(|until| Instant::now() >= until)
+                {
+                    this.saved_flash_until = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn start_live_pollers(&self, cx: &mut Context<Self>) {
         let backend_live = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(120))
+                    .timer(Duration::from_millis(500))
                     .await;
-                let active = this
-                    .read_with(cx, |app, _| {
-                        !matches!(
-                            app.sync_progress.status,
-                            SyncStatus::Idle | SyncStatus::Complete | SyncStatus::Error
-                        ) || app.game_running
-                    })
-                    .unwrap_or(false);
-                if !active {
-                    continue;
-                }
-                let b = Arc::clone(&backend_live);
-                if let Ok(Ok(snap)) = Tokio::spawn(cx, async move { b.poll_live_state().await }).await {
-                    let _ = this.update(cx, |app, cx| {
-                        app.sync_progress = snap.sync_progress;
-                        app.all_logs = Arc::new(snap.logs);
-                        app.dropped_logs = snap.dropped_logs;
-                        app.game_running = snap.game_running;
-                        app.rebuild_log_filter();
-                        cx.notify();
+                let backend = Arc::clone(&backend_live);
+                let res = Tokio::spawn(cx, async move { backend.poll_live_state().await }).await;
+                if let Ok(Ok(snap)) = res {
+                    let ok = this.update(cx, |this, cx| {
+                        let log_len_changed = this.all_logs.len() != snap.logs.len();
+                        let sync_changed = this.sync_progress != snap.sync_progress;
+                        let run_changed = this.game_running != snap.game_running;
+                        if run_changed && !snap.game_running {
+                            this.stopping_game = false;
+                        }
+                        if let Some(ActiveModal::MoveDir {
+                            progress,
+                            ..
+                        }) = &mut this.active_modal
+                        {
+                            if let Some(mp) = snap.move_progress {
+                                *progress = Some(mp);
+                                cx.notify();
+                            }
+                        }
+                        if log_len_changed || sync_changed || run_changed {
+                            this.sync_progress = snap.sync_progress;
+                            this.all_logs = Arc::new(snap.logs);
+                            this.dropped_logs = snap.dropped_logs;
+                            this.game_running = snap.game_running;
+                            if this.autoscroll && log_len_changed && !this.all_logs.is_empty() {
+                                let last = this.all_logs.len().saturating_sub(1);
+                                this.console_scroll_handle
+                                    .scroll_to_item(last, gpui::ScrollStrategy::Bottom);
+                            }
+                            cx.notify();
+                        }
                     });
+                    if ok.is_err() {
+                        break;
+                    }
                 }
             }
         })
@@ -326,12 +406,19 @@ impl LauncherApp {
                 cx.background_executor()
                     .timer(Duration::from_secs(15))
                     .await;
-                let b = Arc::clone(&backend_srv);
-                if let Ok(Ok(srv)) = Tokio::spawn(cx, async move { b.poll_server_status().await }).await {
-                    let _ = this.update(cx, |app, cx| {
-                        app.server_status = srv;
-                        cx.notify();
+                let backend = Arc::clone(&backend_srv);
+                let res =
+                    Tokio::spawn(cx, async move { backend.poll_server_status().await }).await;
+                if let Ok(Ok(st)) = res {
+                    let ok = this.update(cx, |this, cx| {
+                        if this.server_status != st {
+                            this.server_status = st;
+                            cx.notify();
+                        }
                     });
+                    if ok.is_err() {
+                        break;
+                    }
                 }
             }
         })
@@ -357,8 +444,8 @@ impl LauncherApp {
             if let Ok(Ok(snap)) = res {
                 let _ = this.update(cx, |this, cx| {
                     this.settings = snap.settings.clone();
-                    this.directory_status = snap.directory_status;
-                    this.user = snap.user;
+                    this.directory_status = snap.directory_status.clone();
+                    this.user = snap.user.clone();
                     this.auth_status = snap.auth_status;
                     this.server_status = snap.server_status;
                     this.update_info = snap.update_info;
@@ -370,16 +457,32 @@ impl LauncherApp {
                     this.all_logs = Arc::new(snap.logs);
                     this.dropped_logs = snap.dropped_logs;
                     this.game_running = snap.game_running;
-                    if !snap.launch_readiness.ready {
-                        this.launch_error = snap.launch_readiness.message;
-                    }
+
                     let portal_url = snap.settings.portal_url.clone();
                     let java_args = snap.settings.java_args.clone().unwrap_or_default();
+                    let default_dir = snap.directory_status.default_game_dir.clone();
+                    let ram = snap.settings.allocated_ram_gb.round() as i32;
+                    this.ram_slider.update(cx, |s, cx| s.set_value(ram, cx));
                     this.portal_url_input
                         .update(cx, |inp, cx| inp.set_value(portal_url, cx));
                     this.java_args_input
                         .update(cx, |inp, cx| inp.set_value(java_args, cx));
-                    this.rebuild_log_filter();
+                    this.initial_dir_input
+                        .update(cx, |inp, cx| inp.set_value(default_dir.clone(), cx));
+
+                    if this.benchmark.is_none() && !snap.directory_status.is_configured {
+                        this.active_modal = Some(ActiveModal::InitialDir {
+                            target: default_dir,
+                            validation_error: None,
+                        });
+                    }
+
+                    if this.settings.external_images {
+                        if this.user.is_some() {
+                            this.fetch_avatar_async(cx);
+                        }
+                        this.fetch_mod_icons_async(cx);
+                    }
                     cx.notify();
                 });
             }
@@ -387,25 +490,61 @@ impl LauncherApp {
         .detach();
     }
 
-    pub fn rebuild_log_filter(&mut self) {
-        self.filtered_log_indices = self
-            .all_logs
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| match self.log_filter {
-                LogFilter::All => true,
-                LogFilter::Info => entry.level == GameLogLevel::Info,
-                LogFilter::Warn => entry.level == GameLogLevel::Warn,
-                LogFilter::Error => entry.level == GameLogLevel::Error,
-                LogFilter::Chat => entry.level == GameLogLevel::Chat,
-            })
-            .map(|(idx, _)| idx)
-            .collect();
+    pub fn fetch_avatar_async(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.external_images {
+            self.avatar_image = None;
+            return;
+        }
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = Tokio::spawn(cx, async move { backend.get_avatar_image().await }).await;
+            if let Ok(Ok(Some(img))) = res {
+                let _ = this.update(cx, |this, cx| {
+                    this.avatar_image = Some(img);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
 
-        if self.autoscroll && !self.filtered_log_indices.is_empty() {
-            let last = self.filtered_log_indices.len().saturating_sub(1);
-            self.console_scroll_handle
-                .scroll_to_item(last, gpui::ScrollStrategy::Bottom);
+    pub fn fetch_mod_icons_async(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.external_images {
+            return;
+        }
+        let mut to_fetch = Vec::new();
+        for m in &self.mod_catalog {
+            if m.icon_url.is_some()
+                && !self.mod_icons.contains_key(&m.id)
+                && !self.mod_icons_in_flight.contains(&m.id)
+            {
+                self.mod_icons_in_flight.insert(m.id.clone());
+                to_fetch.push(m.id.clone());
+            }
+        }
+        if to_fetch.is_empty() {
+            return;
+        }
+
+        for chunk in to_fetch.chunks(4) {
+            for id in chunk {
+                let backend = Arc::clone(&self.backend);
+                let mod_id = id.clone();
+                cx.spawn(async move |this, cx| {
+                    let id_req = mod_id.clone();
+                    let res =
+                        Tokio::spawn(cx, async move { backend.get_mod_icon_image(id_req).await })
+                            .await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.mod_icons_in_flight.remove(&mod_id);
+                        if let Ok(Ok(Some(img))) = res {
+                            this.mod_icons.insert(mod_id, img);
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
         }
     }
 
@@ -416,23 +555,19 @@ impl LauncherApp {
             .filter(|m| {
                 let matches_filter = match self.mods_filter {
                     ModsFilter::All => true,
+                    ModsFilter::MyMods => m.source == ModSource::Custom,
+                    ModsFilter::Shaders => false,
                     ModsFilter::Optional => m.can_disable && m.source == ModSource::Official,
-                    ModsFilter::Required => !m.can_disable,
                     ModsFilter::Disabled => !m.enabled,
-                    ModsFilter::Custom => m.source == ModSource::Custom,
+                    ModsFilter::Required => !m.can_disable,
+                    ModsFilter::Category(cat) => m
+                        .categories
+                        .as_ref()
+                        .map(|cats| cats.iter().any(|c| c.eq_ignore_ascii_case(cat)))
+                        .unwrap_or(false),
                 };
                 if !matches_filter {
                     return false;
-                }
-                if let Some(cat) = &self.mods_category {
-                    let has_cat = m
-                        .categories
-                        .as_ref()
-                        .map(|cats| cats.iter().any(|c| c == cat))
-                        .unwrap_or(false);
-                    if !has_cat {
-                        return false;
-                    }
                 }
                 if q.is_empty() {
                     return true;
@@ -450,35 +585,31 @@ impl LauncherApp {
                     .unwrap_or("")
                     .to_lowercase()
                     .contains(&q);
+                let in_desc = m
+                    .description
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(&q);
                 let in_cat = m
                     .categories
                     .as_ref()
                     .map(|cats| cats.iter().any(|c| c.to_lowercase().contains(&q)))
                     .unwrap_or(false);
-                in_name || in_id || in_file || in_cat
+                in_name || in_id || in_file || in_desc || in_cat
             })
             .collect()
     }
 
-    pub fn all_mod_categories(&self) -> Vec<String> {
-        let mut cats = Vec::new();
-        for m in &self.mod_catalog {
-            if let Some(list) = &m.categories {
-                for c in list {
-                    if !cats.contains(c) {
-                        cats.push(c.clone());
-                    }
-                }
-            }
-        }
-        cats.sort();
-        cats
-    }
-
     pub fn trigger_launch(&mut self, force_repair: bool, cx: &mut Context<Self>) {
+        if self.user.is_none() {
+            self.trigger_sign_in(cx);
+            return;
+        }
         let backend = Arc::clone(&self.backend);
         self.launch_error = None;
         self.launch_error_can_repair = false;
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let res = Tokio::spawn(cx, async move { backend.launch_game(force_repair).await }).await;
             let _ = this.update(cx, |this, cx| {
@@ -488,15 +619,19 @@ impl LauncherApp {
                         this.launch_error = None;
                     }
                     Ok(Ok(readiness)) => {
-                        this.launch_error = readiness.message;
+                        this.launch_error = readiness
+                            .message
+                            .map(|m| format_friendly_error(&m));
                         this.launch_error_can_repair = true;
                     }
                     Ok(Err(e)) => {
-                        this.launch_error = Some(e.to_string());
+                        let msg = format_friendly_error(&e.to_string());
+                        this.launch_error = Some(msg.clone());
                         this.launch_error_can_repair = true;
+                        this.push_toast(msg, ToastKind::Error, cx);
                     }
                     Err(e) => {
-                        this.launch_error = Some(e.to_string());
+                        this.launch_error = Some(format_friendly_error(&e.to_string()));
                     }
                 }
                 cx.notify();
@@ -507,30 +642,56 @@ impl LauncherApp {
 
     pub fn trigger_stop_game(&mut self, cx: &mut Context<Self>) {
         let backend = Arc::clone(&self.backend);
+        self.stopping_game = true;
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let _ = Tokio::spawn(cx, async move { backend.stop_game().await }).await;
             let _ = this.update(cx, |this, cx| {
                 this.game_running = false;
+                this.stopping_game = false;
                 cx.notify();
             });
         })
         .detach();
     }
 
-    pub fn trigger_repair(&mut self, cx: &mut Context<Self>) {
+    pub fn trigger_sync_check(&mut self, force_repair: bool, cx: &mut Context<Self>) {
         let backend = Arc::clone(&self.backend);
-        self.sync_progress.status = SyncStatus::Repairing;
-        self.sync_progress.message = "Repairing game files...".into();
+        self.sync_progress.status = if force_repair {
+            SyncStatus::Repairing
+        } else {
+            SyncStatus::Checking
+        };
+        self.sync_progress.message = if force_repair {
+            "Repairing game files…".into()
+        } else {
+            "Checking files…".into()
+        };
         cx.notify();
+
         cx.spawn(async move |this, cx| {
-            let res = Tokio::spawn(cx, async move { backend.start_sync(true).await }).await;
+            let res = Tokio::spawn(cx, async move { backend.start_sync(force_repair).await }).await;
             let _ = this.update(cx, |this, cx| {
-                if let Ok(Ok(r)) = res {
-                    this.sync_progress.status = SyncStatus::Complete;
-                    this.sync_progress.percent = 100.0;
-                    this.sync_progress.message = r.message.unwrap_or_else(|| "Repair complete".into());
-                    this.launch_error = None;
-                    this.launch_error_can_repair = false;
+                match res {
+                    Ok(Ok(r)) => {
+                        this.sync_progress.status = SyncStatus::Idle;
+                        this.sync_progress.percent = 100.0;
+                        this.launch_error = None;
+                        this.launch_error_can_repair = false;
+                        this.push_toast(
+                            r.message.unwrap_or_else(|| "All game files verified.".into()),
+                            ToastKind::Success,
+                            cx,
+                        );
+                    }
+                    Ok(Err(e)) => {
+                        this.sync_progress.status = SyncStatus::Error;
+                        this.push_toast(format_friendly_error(&e.to_string()), ToastKind::Error, cx);
+                    }
+                    Err(e) => {
+                        this.sync_progress.status = SyncStatus::Error;
+                        this.push_toast(format_friendly_error(&e.to_string()), ToastKind::Error, cx);
+                    }
                 }
                 cx.notify();
             });
@@ -539,27 +700,28 @@ impl LauncherApp {
     }
 
     pub fn trigger_sign_in(&mut self, cx: &mut Context<Self>) {
-        self.status_toast = Some("Complete sign-in in your browser...".into());
+        if self.signing_in {
+            return;
+        }
+        self.signing_in = true;
         cx.notify();
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
             let res = Tokio::spawn(cx, async move { backend.sign_in().await }).await;
             let _ = this.update(cx, |this, cx| {
+                this.signing_in = false;
                 match res {
-                    Ok(Ok(Some(user))) => {
-                        this.user = Some(user);
-                        this.launch_error = None;
-                        this.status_toast = Some("Signed in.".into());
-                        this.load_initial_snapshot(cx);
+                    Ok(Ok(Some(u))) => {
+                        this.user = Some(u);
+                        this.fetch_avatar_async(cx);
+                        this.push_toast("Signed in.", ToastKind::Success, cx);
                     }
-                    Ok(Ok(None)) => {
-                        this.status_toast = Some("Sign-in cancelled.".into());
-                    }
+                    Ok(Ok(None)) => {}
                     Ok(Err(e)) => {
-                        this.status_toast = Some(format!("Sign-in failed: {e}"));
+                        this.push_toast(format_friendly_error(&e.to_string()), ToastKind::Error, cx);
                     }
                     Err(e) => {
-                        this.status_toast = Some(format!("Sign-in failed: {e}"));
+                        this.push_toast(format_friendly_error(&e.to_string()), ToastKind::Error, cx);
                     }
                 }
                 cx.notify();
@@ -574,6 +736,8 @@ impl LauncherApp {
             let _ = Tokio::spawn(cx, async move { backend.sign_out().await }).await;
             let _ = this.update(cx, |this, cx| {
                 this.user = None;
+                this.avatar_image = None;
+                this.push_toast("Signed out.", ToastKind::Info, cx);
                 cx.notify();
             });
         })
@@ -584,12 +748,33 @@ impl LauncherApp {
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
             let res = Tokio::spawn(cx, async move { backend.update_settings(patch).await }).await;
-            if let Ok(Ok(updated)) = res {
-                let _ = this.update(cx, |this, cx| {
-                    this.settings = updated;
-                    cx.notify();
-                });
-            }
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok(Ok(updated)) => {
+                        let ext = updated.external_images;
+                        let ram = updated.allocated_ram_gb.round() as i32;
+                        this.settings = updated;
+                        this.ram_slider.update(cx, |s, cx| s.set_value(ram, cx));
+                        if !ext {
+                            this.avatar_image = None;
+                            this.mod_icons.clear();
+                        } else {
+                            if this.user.is_some() && this.avatar_image.is_none() {
+                                this.fetch_avatar_async(cx);
+                            }
+                            this.fetch_mod_icons_async(cx);
+                        }
+                        this.flash_saved(cx);
+                    }
+                    Ok(Err(e)) => {
+                        this.push_toast(format_friendly_error(&e.to_string()), ToastKind::Error, cx);
+                    }
+                    Err(e) => {
+                        this.push_toast(format_friendly_error(&e.to_string()), ToastKind::Error, cx);
+                    }
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -612,26 +797,52 @@ impl LauncherApp {
 
     pub fn add_mod_paths(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
         let backend = Arc::clone(&self.backend);
-        let is_shaders = self.mods_mode == ModsMode::Shaders;
+        let is_shaders = self.mods_filter == ModsFilter::Shaders;
         cx.spawn(async move |this, cx| {
             if is_shaders {
                 let res =
                     Tokio::spawn(cx, async move { backend.add_custom_shaders(paths).await }).await;
-                if let Ok(Ok(shaders)) = res {
-                    let _ = this.update(cx, |this, cx| {
-                        this.custom_shaders = shaders;
-                        cx.notify();
-                    });
-                }
+                let _ = this.update(cx, |this, cx| {
+                    match res {
+                        Ok(Ok(shaders)) => {
+                            this.custom_shaders = shaders;
+                            this.push_toast("Shader pack added.", ToastKind::Success, cx);
+                        }
+                        Ok(Err(e)) => this.push_toast(
+                            format_friendly_error(&e.to_string()),
+                            ToastKind::Error,
+                            cx,
+                        ),
+                        Err(e) => this.push_toast(
+                            format_friendly_error(&e.to_string()),
+                            ToastKind::Error,
+                            cx,
+                        ),
+                    }
+                    cx.notify();
+                });
             } else {
                 let res =
                     Tokio::spawn(cx, async move { backend.add_custom_mods(paths).await }).await;
-                if let Ok(Ok(catalog)) = res {
-                    let _ = this.update(cx, |this, cx| {
-                        this.mod_catalog = catalog;
-                        cx.notify();
-                    });
-                }
+                let _ = this.update(cx, |this, cx| {
+                    match res {
+                        Ok(Ok(catalog)) => {
+                            this.mod_catalog = catalog;
+                            this.push_toast("Mod added.", ToastKind::Success, cx);
+                        }
+                        Ok(Err(e)) => this.push_toast(
+                            format_friendly_error(&e.to_string()),
+                            ToastKind::Error,
+                            cx,
+                        ),
+                        Err(e) => this.push_toast(
+                            format_friendly_error(&e.to_string()),
+                            ToastKind::Error,
+                            cx,
+                        ),
+                    }
+                    cx.notify();
+                });
             }
         })
         .detach();
@@ -668,6 +879,7 @@ impl LauncherApp {
             if let Ok(Ok(catalog)) = res {
                 let _ = this.update(cx, |this, cx| {
                     this.mod_catalog = catalog;
+                    this.push_toast("Mod removed.", ToastKind::Info, cx);
                     cx.notify();
                 });
             }
@@ -684,6 +896,7 @@ impl LauncherApp {
             if let Ok(Ok(shaders)) = res {
                 let _ = this.update(cx, |this, cx| {
                     this.custom_shaders = shaders;
+                    this.push_toast("Shader pack removed.", ToastKind::Info, cx);
                     cx.notify();
                 });
             }
@@ -713,12 +926,21 @@ impl LauncherApp {
         cx.spawn(async move |this, cx| {
             let res =
                 Tokio::spawn(cx, async move { backend.add_resource_packs(paths).await }).await;
-            if let Ok(Ok(listing)) = res {
-                let _ = this.update(cx, |this, cx| {
-                    this.resource_packs = listing;
-                    cx.notify();
-                });
-            }
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok(Ok(listing)) => {
+                        this.resource_packs = listing;
+                        this.push_toast("Resource pack added.", ToastKind::Success, cx);
+                    }
+                    Ok(Err(e)) => {
+                        this.push_toast(format_friendly_error(&e.to_string()), ToastKind::Error, cx)
+                    }
+                    Err(e) => {
+                        this.push_toast(format_friendly_error(&e.to_string()), ToastKind::Error, cx)
+                    }
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -754,6 +976,7 @@ impl LauncherApp {
             if let Ok(Ok(listing)) = res {
                 let _ = this.update(cx, |this, cx| {
                     this.resource_packs = listing;
+                    this.push_toast("Resource pack removed.", ToastKind::Info, cx);
                     cx.notify();
                 });
             }
@@ -761,19 +984,16 @@ impl LauncherApp {
         .detach();
     }
 
-    pub fn copy_filtered_logs(&self, cx: &mut Context<Self>) {
+    pub fn copy_all_logs(&self, cx: &mut Context<Self>) {
         let mut out = String::new();
-        for &idx in &self.filtered_log_indices {
-            if let Some(entry) = self.all_logs.get(idx) {
-                out.push_str(&format!("[{}] {}\n", entry.timestamp, entry.message));
-            }
+        for entry in self.all_logs.iter() {
+            out.push_str(&format!("[{}] {}\n", entry.timestamp, entry.message));
         }
         cx.write_to_clipboard(ClipboardItem::new_string(out));
     }
 
     pub fn clear_logs(&mut self, cx: &mut Context<Self>) {
         self.all_logs = Arc::new(Vec::new());
-        self.filtered_log_indices.clear();
         cx.notify();
     }
 
@@ -785,26 +1005,88 @@ impl LauncherApp {
         .detach();
     }
 
-    pub fn prompt_java_executable(&mut self, cx: &mut Context<Self>) {
+    pub fn open_external_url(&self, url: impl Into<String>, cx: &mut Context<Self>) {
+        let backend = Arc::clone(&self.backend);
+        let url = url.into();
+        cx.spawn(async move |_, cx| {
+            let _ = Tokio::spawn(cx, async move { backend.open_external_url(url).await }).await;
+        })
+        .detach();
+    }
+
+    pub fn open_store_listing(&self, cx: &mut Context<Self>) {
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |_, cx| {
+            let _ = Tokio::spawn(cx, async move { backend.open_store_listing().await }).await;
+        })
+        .detach();
+    }
+
+    pub fn prompt_initial_directory(&mut self, cx: &mut Context<Self>) {
         let receiver = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
+            files: false,
+            directories: true,
             multiple: false,
-            prompt: Some("Select javaw.exe / java binary".into()),
+            prompt: Some("Choose where to install Minecraft".into()),
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
                 && let Some(p) = paths.into_iter().next().and_then(|p| p.to_str().map(str::to_string))
             {
                 let _ = this.update(cx, |this, cx| {
-                    this.apply_settings_patch(
-                        UpdateSettingsDto {
-                            java_path: Some(p),
-                            ..Default::default()
-                        },
-                        cx,
-                    );
+                    this.initial_dir_input
+                        .update(cx, |inp, cx| inp.set_value(p.clone(), cx));
+                    this.active_modal = Some(ActiveModal::InitialDir {
+                        target: p,
+                        validation_error: None,
+                    });
+                    cx.notify();
                 });
+            }
+        })
+        .detach();
+    }
+
+    pub fn confirm_initial_directory(&mut self, cx: &mut Context<Self>) {
+        let target = self.initial_dir_input.read(cx).value().trim().to_string();
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let check_target = target.clone();
+            let v = Tokio::spawn(cx, async move {
+                backend.validate_directory(check_target).await
+            })
+            .await;
+            match v {
+                Ok(Ok(res)) if res.valid => {
+                    let backend2 = this
+                        .read_with(cx, |a, _| Arc::clone(&a.backend))
+                        .ok();
+                    if let Some(backend2) = backend2 {
+                        let set_res = Tokio::spawn(cx, async move {
+                            backend2.configure_initial_directory(target).await
+                        })
+                        .await;
+                        let _ = this.update(cx, |this, cx| {
+                            if let Ok(Ok(updated)) = set_res {
+                                this.settings = updated;
+                                this.directory_status.game_dir = this.settings.game_dir.clone();
+                                this.directory_status.is_configured = true;
+                                this.active_modal = None;
+                            }
+                            cx.notify();
+                        });
+                    }
+                }
+                Ok(Ok(res)) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.active_modal = Some(ActiveModal::InitialDir {
+                            target,
+                            validation_error: res.reason,
+                        });
+                        cx.notify();
+                    });
+                }
+                _ => {}
             }
         })
         .detach();
@@ -815,7 +1097,7 @@ impl LauncherApp {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Choose new Lampas game directory".into()),
+            prompt: Some("Choose new Lampas game folder".into()),
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
@@ -839,13 +1121,13 @@ impl LauncherApp {
         self.active_modal = Some(ActiveModal::MoveDir {
             target: target.clone(),
             progress: Some(DirectoryMoveProgress {
-                phase: DirectoryMovePhase::Moving,
-                files_completed: 64,
-                total_files: 120,
-                bytes_completed: 128 * 1024 * 1024,
-                total_bytes: 256 * 1024 * 1024,
-                current_file: Some("mods/lampas-yggdrasil.jar".into()),
-                percent: 53.0,
+                phase: DirectoryMovePhase::Preparing,
+                files_completed: 0,
+                total_files: 0,
+                bytes_completed: 0,
+                total_bytes: 0,
+                current_file: None,
+                percent: 0.0,
             }),
             error: None,
         });
@@ -859,6 +1141,7 @@ impl LauncherApp {
                         this.settings.game_dir = r.game_dir.clone();
                         this.directory_status.game_dir = r.game_dir;
                         this.active_modal = None;
+                        this.push_toast("Game folder moved.", ToastKind::Success, cx);
                     }
                     Ok(Ok(r)) => {
                         this.active_modal = Some(ActiveModal::MoveDir {
@@ -868,11 +1151,11 @@ impl LauncherApp {
                         });
                     }
                     Ok(Err(e)) => {
-                        this.status_toast = Some(e.to_string());
+                        this.push_toast(format_friendly_error(&e.to_string()), ToastKind::Error, cx);
                         this.active_modal = None;
                     }
                     Err(e) => {
-                        this.status_toast = Some(e.to_string());
+                        this.push_toast(format_friendly_error(&e.to_string()), ToastKind::Error, cx);
                         this.active_modal = None;
                     }
                 }
@@ -882,18 +1165,58 @@ impl LauncherApp {
         .detach();
     }
 
-    pub fn confirm_remove_game_files(&mut self, cx: &mut Context<Self>) {
+    pub fn open_remove_files_modal(&mut self, cx: &mut Context<Self>) {
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
-            let res = Tokio::spawn(cx, async move { backend.remove_game_files().await }).await;
+            let res = Tokio::spawn(cx, async move { backend.plan_remove_game_files().await }).await;
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok(Ok(plan)) => {
+                        this.active_modal = Some(ActiveModal::RemoveFilesConfirm {
+                            plan,
+                            reset_settings: false,
+                        });
+                    }
+                    Ok(Err(e)) => {
+                        this.push_toast(format_friendly_error(&e.to_string()), ToastKind::Error, cx);
+                    }
+                    Err(e) => {
+                        this.push_toast(format_friendly_error(&e.to_string()), ToastKind::Error, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn confirm_remove_game_files(&mut self, reset_settings: bool, cx: &mut Context<Self>) {
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = Tokio::spawn(cx, async move {
+                backend.remove_game_files(reset_settings).await
+            })
+            .await;
             let _ = this.update(cx, |this, cx| {
                 this.active_modal = None;
-                if let Ok(Ok(r)) = res {
-                    this.status_toast = Some(format!(
-                        "Removed {} entries ({:.1} MB freed)",
-                        r.removed_entries,
-                        (r.freed_bytes as f64) / (1024.0 * 1024.0)
-                    ));
+                match res {
+                    Ok(Ok(r)) => {
+                        if r.settings_reset {
+                            this.user = None;
+                            this.avatar_image = None;
+                        }
+                        this.push_toast(
+                            format!("Removed {} entries.", r.removed_entries),
+                            ToastKind::Success,
+                            cx,
+                        );
+                    }
+                    Ok(Err(e)) => {
+                        this.push_toast(format_friendly_error(&e.to_string()), ToastKind::Error, cx);
+                    }
+                    Err(e) => {
+                        this.push_toast(format_friendly_error(&e.to_string()), ToastKind::Error, cx);
+                    }
                 }
                 cx.notify();
             });
@@ -926,8 +1249,11 @@ impl LauncherApp {
             for (view, filename) in sequence {
                 let _ = this.update(cx, |this, cx| {
                     this.active_view = view;
-                    if view == ActiveView::Console {
-                        this.rebuild_log_filter();
+                    if view == ActiveView::Console && this.autoscroll && !this.all_logs.is_empty()
+                    {
+                        let last = this.all_logs.len().saturating_sub(1);
+                        this.console_scroll_handle
+                            .scroll_to_item(last, gpui::ScrollStrategy::Bottom);
                     }
                     cx.notify();
                 });
@@ -947,7 +1273,7 @@ impl LauncherApp {
                     time_to_first_frame_ms: this.first_frame_ms.unwrap_or(0.0),
                     views_rendered: vec!["Play", "Mods", "ResourcePacks", "Console", "Settings"],
                     console_total_lines: this.all_logs.len(),
-                    console_filtered_lines: this.filtered_log_indices.len(),
+                    console_filtered_lines: this.all_logs.len(),
                     mod_count: this.mod_catalog.len(),
                     resource_pack_count: this.resource_packs.packs.len(),
                     fonts: this.fonts.clone(),

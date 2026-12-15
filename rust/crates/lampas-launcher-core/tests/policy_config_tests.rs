@@ -279,6 +279,14 @@ fn config_manager_and_operations_enforce_invariants() {
     assert_eq!(updated.tray_on_game_start, Some(true));
     assert_eq!(updated.close_on_game_start, Some(false));
 
+    let updated2 = ConfigManager::set(UpdateSettingsDto {
+        close_on_game_start: Some(true),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(updated2.close_on_game_start, Some(true));
+    assert_eq!(updated2.tray_on_game_start, Some(false));
+
     let raw_saved = fs::read_to_string(ConfigManager::config_path()).unwrap();
     assert!(!raw_saved.contains("minecraftAccessToken"));
 

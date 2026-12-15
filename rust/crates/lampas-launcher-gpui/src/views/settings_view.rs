@@ -1,18 +1,41 @@
 use gpui::{Context, FontWeight, div, prelude::*, px, rgb, rgba};
 use lampas_launcher_core::policy_config::java_args_policy::{classify_java_args, parse_java_args};
-use lampas_launcher_core::types::{KnownLocationId, SelectedChannel, UpdateSettingsDto};
-
-use crate::app_state::{ActiveModal, LauncherApp};
-use crate::theme::{
-    ASH, BONE, DUSK_RAISED, EMBER, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, HAIRLINE, MIASMA,
-    VAULT, VAULT_DEEP, card, pill,
+use lampas_launcher_core::types::{
+    KnownLocationId, LAUNCHER_VERSION, SelectedChannel, UpdateSettingsDto,
 };
 
+use crate::app_state::LauncherApp;
+use crate::theme::{
+    ASH, BONE, DUSK_RAISED, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, HAIRLINE, MIASMA, VAULT,
+    VAULT_DEEP, card, pill,
+};
+use crate::utils::display_game_dir;
+
 pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl IntoElement {
-    let ram = app.settings.allocated_ram_gb as i32;
-    let channel_btn = |id: &'static str, label: &'static str, ch: SelectedChannel| {
-        pill(label, app.settings.selected_channel == ch)
+    let ram = app.settings.allocated_ram_gb.round() as i32;
+    let folder_display = display_game_dir(&app.directory_status, &app.settings.game_dir);
+
+    let channel_tab = |id: &'static str, label: &'static str, ch: SelectedChannel| {
+        let active = app.settings.selected_channel == ch;
+        div()
             .id(id)
+            .pb_1()
+            .border_b_2()
+            .border_color(if active {
+                rgb(GILT)
+            } else {
+                rgba(0x00000000)
+            })
+            .text_color(if active { rgb(BONE) } else { rgb(ASH) })
+            .hover(|s| s.text_color(rgb(BONE)))
+            .font_family(FONT_SANS)
+            .font_weight(if active {
+                FontWeight::BOLD
+            } else {
+                FontWeight::MEDIUM
+            })
+            .text_size(px(13.0))
+            .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.apply_settings_patch(
                     UpdateSettingsDto {
@@ -22,23 +45,29 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                     cx,
                 );
             }))
+            .child(label)
     };
 
     let toggle_row = |id: &'static str,
                       title: &'static str,
-                      subtitle: &'static str,
+                      help: &'static str,
                       value: bool,
                       on_toggle: Box<dyn Fn(&mut LauncherApp, bool, &mut Context<LauncherApp>)>| {
-        card()
-            .px_3()
-            .py_2()
+        div()
+            .pt_3()
+            .border_t_1()
+            .border_color(rgba(HAIRLINE))
             .flex()
             .items_center()
             .justify_between()
+            .gap_4()
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
+                    .gap_0p5()
                     .child(
                         div()
                             .font_family(FONT_SANS)
@@ -49,67 +78,171 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                     )
                     .child(
                         div()
-                            .font_family(FONT_MONO)
-                            .text_size(px(10.0))
+                            .font_family(FONT_SANS)
+                            .text_size(px(12.0))
                             .text_color(rgb(ASH))
-                            .child(subtitle),
+                            .child(help),
                     ),
             )
             .child(
                 div()
                     .id(id)
-                    .px_3()
-                    .py_1()
+                    .w(px(28.0))
+                    .h(px(16.0))
+                    .bg(if value {
+                        rgb(MIASMA)
+                    } else {
+                        rgb(VAULT_DEEP)
+                    })
                     .border_1()
-                    .border_color(if value { rgb(MIASMA) } else { rgba(HAIRLINE) })
-                    .bg(rgb(VAULT_DEEP))
-                    .text_color(if value { rgb(MIASMA) } else { rgb(ASH) })
-                    .font_family(FONT_MONO)
-                    .text_size(px(10.0))
+                    .border_color(rgba(HAIRLINE))
+                    .p(px(2.0))
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .when(!value, |s| s.justify_start())
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         on_toggle(this, !value, cx);
                     }))
-                    .child(if value { "ON" } else { "OFF" }),
+                    .child(div().size(px(10.0)).bg(rgb(BONE))),
             )
     };
+
+    let pack_ver = app
+        .installed_runtime
+        .as_ref()
+        .and_then(|r| r.version.as_deref())
+        .unwrap_or("Not installed")
+        .to_string();
+    let mc_ver = app
+        .installed_runtime
+        .as_ref()
+        .map(|r| r.minecraft.as_str())
+        .unwrap_or("—")
+        .to_string();
+    let loader_ver = app
+        .installed_runtime
+        .as_ref()
+        .map(|r| r.loader.version.as_str())
+        .unwrap_or("—")
+        .to_string();
 
     div()
         .id("settings-scroll")
         .flex_1()
+        .min_w_0()
         .h_full()
         .bg(rgb(VAULT))
-        .p_6()
+        .px(px(36.0))
+        .py(px(28.0))
         .overflow_y_scroll()
         .flex()
         .flex_col()
-        .gap_4()
+        .gap_5()
+        // .page-header
         .child(
             div()
-                .font_family(FONT_DISPLAY)
-                .text_size(px(26.0))
-                .text_color(rgb(BONE))
-                .child("Settings"),
-        )
-        // RAM & Channel
-        .child(
-            card()
-                .p_4()
                 .flex()
-                .items_center()
+                .items_end()
                 .justify_between()
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .gap_1()
                         .child(
                             div()
+                                .font_family(FONT_DISPLAY)
+                                .text_size(px(26.0))
+                                .text_color(rgb(BONE))
+                                .child("Settings"),
+                        )
+                        .child(
+                            div()
+                                .font_family(FONT_SANS)
+                                .text_size(px(13.0))
+                                .text_color(rgb(ASH))
+                                .child("Changes save automatically."),
+                        ),
+                )
+                .when(app.saved_flash_until.is_some(), |el| {
+                    el.child(
+                        div()
+                            .id("settings-saved")
+                            .font_family(FONT_MONO)
+                            .text_size(px(11.0))
+                            .text_color(rgb(MIASMA))
+                            .child("Saved"),
+                    )
+                }),
+        )
+        // Card 1: Game
+        .child(
+            card()
+                .p_5()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .child(
+                    div()
+                        .font_family(FONT_DISPLAY)
+                        .text_size(px(18.0))
+                        .text_color(rgb(BONE))
+                        .child("Game"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .font_family(FONT_SANS)
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_size(px(13.0))
+                                        .text_color(rgb(BONE))
+                                        .child("Memory (RAM)"),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(12.0))
+                                        .text_color(rgb(BONE))
+                                        .child(format!("{ram} GB")),
+                                ),
+                        )
+                        .child(app.ram_slider.clone())
+                        .child(
+                            div()
+                                .font_family(FONT_SANS)
+                                .text_size(px(12.0))
+                                .text_color(rgb(ASH))
+                                .child("6–8 GB suits most computers. Don't use more than half of your computer's memory."),
+                        ),
+                )
+                .child(
+                    div()
+                        .pt_3()
+                        .border_t_1()
+                        .border_color(rgba(HAIRLINE))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
                                 .font_family(FONT_SANS)
                                 .font_weight(FontWeight::BOLD)
-                                .text_size(px(14.0))
+                                .text_size(px(13.0))
                                 .text_color(rgb(BONE))
-                                .child("Allocated RAM"),
+                                .child("Game folder"),
                         )
                         .child(
                             div()
@@ -117,268 +250,34 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                                 .items_center()
                                 .gap_2()
                                 .child(
-                                    pill("-", false)
-                                        .id("ram-dec")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            let next = (ram - 1).max(2) as f64;
-                                            this.apply_settings_patch(
-                                                UpdateSettingsDto {
-                                                    allocated_ram_gb: Some(next),
-                                                    ..Default::default()
-                                                },
-                                                cx,
-                                            );
-                                        })),
-                                )
-                                .child(
                                     div()
+                                        .flex_1()
                                         .px_3()
-                                        .py_1()
+                                        .py_1p5()
                                         .bg(rgb(VAULT_DEEP))
                                         .border_1()
                                         .border_color(rgba(HAIRLINE))
                                         .font_family(FONT_MONO)
                                         .text_size(px(12.0))
                                         .text_color(rgb(BONE))
-                                        .child(format!("{ram} GB")),
+                                        .child(folder_display),
                                 )
-                                .child(
-                                    pill("+", false)
-                                        .id("ram-inc")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            let next = (ram + 1).min(32) as f64;
-                                            this.apply_settings_patch(
-                                                UpdateSettingsDto {
-                                                    allocated_ram_gb: Some(next),
-                                                    ..Default::default()
-                                                },
-                                                cx,
-                                            );
-                                        })),
-                                ),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_end()
-                        .gap_1()
-                        .child(
-                            div()
-                                .font_family(FONT_SANS)
-                                .font_weight(FontWeight::BOLD)
-                                .text_size(px(14.0))
-                                .text_color(rgb(BONE))
-                                .child("Release Channel"),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .gap_1p5()
-                                .child(channel_btn("ch-stable", "stable", SelectedChannel::Stable))
-                                .child(channel_btn("ch-beta", "beta", SelectedChannel::Beta))
-                                .child(channel_btn("ch-dev", "dev", SelectedChannel::Dev)),
-                        ),
-                ),
-        )
-        // Portal URL
-        .child(
-            card()
-                .p_4()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .font_family(FONT_SANS)
-                        .font_weight(FontWeight::BOLD)
-                        .text_size(px(14.0))
-                        .text_color(rgb(BONE))
-                        .child("Portal URL"),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(div().flex_1().child(app.portal_url_input.clone()))
-                        .child(
-                            div()
-                                .id("btn-apply-portal")
-                                .px_4()
-                                .py_1p5()
-                                .bg(rgb(GILT))
-                                .text_color(rgb(VAULT_DEEP))
-                                .font_family(FONT_MONO)
-                                .text_size(px(11.0))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let val = this.portal_url_input.read(cx).value().to_string();
-                                    this.portal_toast =
-                                        Some(format!("Portal URL updated to {val}"));
-                                    this.apply_settings_patch(
-                                        UpdateSettingsDto {
-                                            portal_url: Some(val),
-                                            ..Default::default()
-                                        },
-                                        cx,
-                                    );
-                                }))
-                                .child("Apply"),
-                        ),
-                )
-                .when_some(app.portal_toast.as_ref(), |el, toast| {
-                    el.child(
-                        div()
-                            .font_family(FONT_MONO)
-                            .text_size(px(10.0))
-                            .text_color(rgb(MIASMA))
-                            .child(toast.clone()),
-                    )
-                }),
-        )
-        // Java Path & JVM Arguments
-        .child(
-            card()
-                .p_4()
-                .flex()
-                .flex_col()
-                .gap_2p5()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    div()
-                                        .font_family(FONT_SANS)
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_size(px(14.0))
-                                        .text_color(rgb(BONE))
-                                        .child("Java 25 Executable"),
-                                )
-                                .child(
-                                    div()
-                                        .font_family(FONT_MONO)
-                                        .text_size(px(11.0))
-                                        .text_color(rgb(ASH))
-                                        .child(
-                                            app.settings
-                                                .java_path
-                                                .clone()
-                                                .unwrap_or_else(|| "Auto-detect Java 25".into()),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .child(pill("Browse", false).id("btn-java-browse").on_click(
+                                .child(pill("Open", false).id("btn-settings-open-dir").on_click(
                                     cx.listener(|this, _, _, cx| {
-                                        this.prompt_java_executable(cx);
+                                        this.open_known_location(KnownLocationId::GameDir, cx);
                                     }),
                                 ))
-                                .child(pill("Clear", false).id("btn-java-clear").on_click(
+                                .child(pill("Move…", false).id("btn-settings-move-dir").on_click(
                                     cx.listener(|this, _, _, cx| {
-                                        this.apply_settings_patch(
-                                            UpdateSettingsDto {
-                                                java_path: Some(String::new()),
-                                                ..Default::default()
-                                            },
-                                            cx,
-                                        );
+                                        this.prompt_move_directory(cx);
                                     }),
                                 )),
                         ),
                 )
-                .child(
-                    div()
-                        .font_family(FONT_SANS)
-                        .font_weight(FontWeight::BOLD)
-                        .text_size(px(13.0))
-                        .text_color(rgb(BONE))
-                        .child("JVM Arguments"),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(div().flex_1().child(app.java_args_input.clone()))
-                        .child(
-                            pill("Save Args", true)
-                                .id("btn-save-java-args")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let val = this.java_args_input.read(cx).value().to_string();
-                                    let tokens = parse_java_args(&val);
-                                    let classified = classify_java_args(&tokens);
-                                    if classified.has_launch_target_override || classified.is_privileged {
-                                        let mut reasons = classified.launch_target_violations;
-                                        reasons.extend(classified.privileged_reasons);
-                                        this.java_args_error = Some(format!(
-                                            "Blocked unsafe JVM flags: {}",
-                                            reasons.join(", ")
-                                        ));
-                                        cx.notify();
-                                    } else {
-                                        this.java_args_error = None;
-                                        this.apply_settings_patch(
-                                            UpdateSettingsDto {
-                                                java_args: Some(val),
-                                                ..Default::default()
-                                            },
-                                            cx,
-                                        );
-                                    }
-                                })),
-                        ),
-                )
-                .when_some(app.java_args_error.as_ref(), |el, err| {
-                    el.child(
-                        div()
-                            .px_2()
-                            .py_1()
-                            .bg(rgb(VAULT_DEEP))
-                            .border_1()
-                            .border_color(rgb(EMBER))
-                            .font_family(FONT_MONO)
-                            .text_size(px(10.0))
-                            .text_color(rgb(EMBER))
-                            .child(err.clone()),
-                    )
-                }),
-        )
-        // 6 Toggles
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1p5()
                 .child(toggle_row(
-                    "tgl-no-sync",
-                    "Skip Modpack Sync (noSync)",
-                    "Launch without syncing mods from Portal",
-                    app.settings.no_sync.unwrap_or(false),
-                    Box::new(|this, v, cx| {
-                        this.apply_settings_patch(
-                            UpdateSettingsDto {
-                                no_sync: Some(v),
-                                ..Default::default()
-                            },
-                            cx,
-                        );
-                    }),
-                ))
-                .child(toggle_row(
-                    "tgl-ext-img",
-                    "External Images (externalImages)",
-                    "Allow loading remote mod icons and cosmetic avatars",
+                    "setting-external-images",
+                    "Show player avatars and mod icons",
+                    "Loads skins and mod icons from approved image services. Turn off to show initials instead.",
                     app.settings.external_images,
                     Box::new(|this, v, cx| {
                         this.apply_settings_patch(
@@ -391,9 +290,9 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                     }),
                 ))
                 .child(toggle_row(
-                    "tgl-close-start",
-                    "Close on Game Start",
-                    "Exit launcher after Minecraft 26.2 starts",
+                    "setting-close-on-game-start",
+                    "Close the launcher once Minecraft starts",
+                    "Frees memory for the game while you play. The launcher closes shortly after Minecraft finishes starting; open it again any time. After that, live game output and crash notices won't show here, but the Minecraft log keeps everything.",
                     app.settings.close_on_game_start,
                     Box::new(|this, v, cx| {
                         this.apply_settings_patch(
@@ -406,9 +305,9 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                     }),
                 ))
                 .child(toggle_row(
-                    "tgl-tray-start",
-                    "Tray on Game Start",
-                    "Minimize launcher to system tray when game launches",
+                    "setting-tray-on-game-start",
+                    "Move the launcher to the tray once Minecraft starts",
+                    "Frees most of the launcher's memory while you play, and brings it back when Minecraft closes or you click the tray icon. Crash notices still show; game output from while it was in the tray is only in the Minecraft log. Turning this on turns off closing the launcher.",
                     app.settings.tray_on_game_start,
                     Box::new(|this, v, cx| {
                         this.apply_settings_patch(
@@ -421,9 +320,9 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                     }),
                 ))
                 .child(toggle_row(
-                    "tgl-min-tray",
-                    "Minimize to Tray",
-                    "Hide window to tray when minimized",
+                    "setting-minimize-to-tray",
+                    "Minimize to the tray",
+                    "Minimizing the launcher puts it in the tray and frees most of its memory. Click the tray icon to bring it back. While a sync or repair is running, the launcher is only hidden so you can still see its progress.",
                     app.settings.minimize_to_tray,
                     Box::new(|this, v, cx| {
                         this.apply_settings_patch(
@@ -436,9 +335,9 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                     }),
                 ))
                 .child(toggle_row(
-                    "tgl-skip-join",
-                    "Skip Auto-Join",
-                    "Do not pass --quickPlayMultiplayer play.lampas.town",
+                    "setting-skip-auto-join",
+                    "Don't join the server automatically",
+                    "Minecraft opens at the title screen instead of connecting to Lampas when it starts.",
                     app.settings.skip_auto_join,
                     Box::new(|this, v, cx| {
                         this.apply_settings_patch(
@@ -451,76 +350,366 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                     }),
                 )),
         )
-        // Game Directory Actions
+        // Card 2: Something not working?
         .child(
             card()
-                .p_4()
+                .p_5()
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap_4()
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .flex()
                         .flex_col()
+                        .gap_1()
                         .child(
                             div()
-                                .font_family(FONT_SANS)
-                                .font_weight(FontWeight::BOLD)
-                                .text_size(px(14.0))
+                                .font_family(FONT_DISPLAY)
+                                .text_size(px(18.0))
                                 .text_color(rgb(BONE))
-                                .child("Game Directory"),
+                                .child("Something not working?"),
                         )
                         .child(
                             div()
-                                .font_family(FONT_MONO)
-                                .text_size(px(11.0))
+                                .font_family(FONT_SANS)
+                                .text_size(px(12.0))
                                 .text_color(rgb(ASH))
-                                .child(app.settings.game_dir.clone()),
+                                .child("Re-checks every game file, library and the Java runtime, and re-downloads anything that's missing or damaged."),
+                        ),
+                )
+                .child(
+                    pill("Repair game files", false)
+                        .id("btn-repair-settings")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.trigger_sync_check(true, cx);
+                        })),
+                ),
+        )
+        // Card 3: Remove game files
+        .child(
+            card()
+                .p_5()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_4()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .font_family(FONT_DISPLAY)
+                                .text_size(px(18.0))
+                                .text_color(rgb(BONE))
+                                .child("Remove game files"),
+                        )
+                        .child(
+                            div()
+                                .font_family(FONT_SANS)
+                                .text_size(px(12.0))
+                                .text_color(rgb(ASH))
+                                .child("Deletes Minecraft, mods and other game files to free space or clean up before uninstalling. You'll see what goes before anything is deleted."),
                         ),
                 )
                 .child(
                     div()
+                        .id("btn-remove-game-files")
+                        .px_3()
+                        .py_1()
+                        .border_1()
+                        .border_color(rgb(MIASMA))
+                        .bg(rgb(DUSK_RAISED))
+                        .text_color(rgb(MIASMA))
+                        .font_family(FONT_MONO)
+                        .text_size(px(11.0))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_remove_files_modal(cx);
+                        }))
+                        .child("Remove game files…"),
+                ),
+        )
+        // Card 4: Advanced disclosure
+        .child(
+            card()
+                .p_5()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .child(
+                    div()
+                        .id("btn-toggle-advanced")
                         .flex()
+                        .items_center()
                         .gap_2()
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.settings_advanced_open = !this.settings_advanced_open;
+                            cx.notify();
+                        }))
                         .child(
-                            pill("Move", false)
-                                .id("btn-dir-move")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.prompt_move_directory(cx);
-                                })),
-                        )
-                        .child(
-                            pill("Open", false)
-                                .id("btn-dir-open")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.open_known_location(KnownLocationId::GameDir, cx);
-                                })),
-                        )
-                        .child(
-                            pill("Repair game files", false)
-                                .id("btn-dir-repair")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.trigger_repair(cx);
-                                })),
+                            div()
+                                .font_family(FONT_MONO)
+                                .text_size(px(12.0))
+                                .text_color(rgb(GILT))
+                                .child(if app.settings_advanced_open {
+                                    "▾"
+                                } else {
+                                    "▸"
+                                }),
                         )
                         .child(
                             div()
-                                .id("btn-dir-remove")
-                                .px_3()
-                                .py_1()
-                                .border_1()
-                                .border_color(rgb(EMBER))
-                                .bg(rgb(DUSK_RAISED))
-                                .text_color(rgb(EMBER))
-                                .font_family(FONT_MONO)
-                                .text_size(px(11.0))
+                                .font_family(FONT_DISPLAY)
+                                .text_size(px(18.0))
+                                .text_color(rgb(BONE))
+                                .child("Advanced"),
+                        ),
+                )
+                .when(app.settings_advanced_open, |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .font_family(FONT_SANS)
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_size(px(13.0))
+                                    .text_color(rgb(BONE))
+                                    .child("Pack version"),
+                            )
+                            .child(
+                                div()
+                                    .border_b_1()
+                                    .border_color(rgba(HAIRLINE))
+                                    .flex()
+                                    .gap_4()
+                                    .child(channel_tab("ch-stable", "Stable", SelectedChannel::Stable))
+                                    .child(channel_tab("ch-beta", "Beta", SelectedChannel::Beta))
+                                    .child(channel_tab("ch-dev", "Dev", SelectedChannel::Dev)),
+                            )
+                            .child(
+                                div()
+                                    .font_family(FONT_SANS)
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(ASH))
+                                    .child("Beta and Dev get changes early and can break."),
+                            ),
+                    )
+                    .child(toggle_row(
+                        "setting-nosync",
+                        "Don't update the pack",
+                        "Launch with the files already on disk. You may be unable to join the server if the pack has changed.",
+                        app.settings.no_sync.unwrap_or(false),
+                        Box::new(|this, v, cx| {
+                            this.apply_settings_patch(
+                                UpdateSettingsDto {
+                                    no_sync: Some(v),
+                                    ..Default::default()
+                                },
+                                cx,
+                            );
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .pt_3()
+                            .border_t_1()
+                            .border_color(rgba(HAIRLINE))
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .font_family(FONT_SANS)
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_size(px(13.0))
+                                    .text_color(rgb(BONE))
+                                    .child("Custom Java arguments"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(div().flex_1().child(app.java_args_input.clone()))
+                                    .child(pill("Save", true).id("btn-save-java-args").on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            let val =
+                                                this.java_args_input.read(cx).value().to_string();
+                                            let tokens = parse_java_args(&val);
+                                            let classified = classify_java_args(&tokens);
+                                            if classified.has_launch_target_override
+                                                || classified.is_privileged
+                                            {
+                                                let mut reasons =
+                                                    classified.launch_target_violations;
+                                                reasons.extend(classified.privileged_reasons);
+                                                this.java_args_error = Some(format!(
+                                                    "Blocked unsafe JVM flags: {}",
+                                                    reasons.join(", ")
+                                                ));
+                                                cx.notify();
+                                            } else {
+                                                this.java_args_error = None;
+                                                this.apply_settings_patch(
+                                                    UpdateSettingsDto {
+                                                        java_args: Some(val),
+                                                        ..Default::default()
+                                                    },
+                                                    cx,
+                                                );
+                                            }
+                                        }),
+                                    )),
+                            )
+                            .when_some(app.java_args_error.as_ref(), |row, err| {
+                                row.child(
+                                    div()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(11.0))
+                                        .text_color(rgb(MIASMA))
+                                        .child(err.clone()),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .font_family(FONT_SANS)
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(ASH))
+                                    .child("For advanced users. Added after the launcher's own settings. Put quotes around values with spaces."),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .pt_3()
+                            .border_t_1()
+                            .border_color(rgba(HAIRLINE))
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .font_family(FONT_SANS)
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_size(px(13.0))
+                                    .text_color(rgb(BONE))
+                                    .child("Lampas website address"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(div().flex_1().child(app.portal_url_input.clone()))
+                                    .child(pill("Apply", true).id("btn-apply-portal").on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            let val =
+                                                this.portal_url_input.read(cx).value().to_string();
+                                            this.apply_settings_patch(
+                                                UpdateSettingsDto {
+                                                    portal_url: Some(val),
+                                                    ..Default::default()
+                                                },
+                                                cx,
+                                            );
+                                        }),
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .font_family(FONT_SANS)
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(ASH))
+                                    .child("Used for sign-in and pack updates. Only change this if the Lampas team asks you to."),
+                            ),
+                    )
+                }),
+        )
+        // Card 5: About
+        .child(
+            card()
+                .p_5()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    div()
+                        .font_family(FONT_DISPLAY)
+                        .text_size(px(18.0))
+                        .text_color(rgb(BONE))
+                        .child("About"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(about_row("Launcher", format!("v{LAUNCHER_VERSION}")))
+                        .child(about_row("Pack", pack_ver))
+                        .child(about_row("Minecraft", mc_ver))
+                        .child(about_row("Mod loader (Fabric)", loader_ver)),
+                )
+                .child(
+                    div()
+                        .pt_2()
+                        .border_t_1()
+                        .border_color(rgba(HAIRLINE))
+                        .flex()
+                        .gap_4()
+                        .font_family(FONT_MONO)
+                        .text_size(px(11.0))
+                        .text_color(rgb(ASH))
+                        .child(
+                            div()
+                                .id("about-privacy")
                                 .cursor_pointer()
+                                .hover(|s| s.text_color(rgb(BONE)))
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.active_modal = Some(ActiveModal::RemoveFilesConfirm);
-                                    cx.notify();
+                                    this.open_external_url("https://dev.lampas.town/privacy", cx);
                                 }))
-                                .child("Remove game files"),
+                                .child("Privacy policy"),
+                        )
+                        .child(
+                            div()
+                                .id("about-terms")
+                                .cursor_pointer()
+                                .hover(|s| s.text_color(rgb(BONE)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_external_url("https://dev.lampas.town/terms", cx);
+                                }))
+                                .child("Terms of service"),
                         ),
                 ),
+        )
+}
+
+fn about_row(label: &'static str, value: String) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .child(
+            div()
+                .font_family(FONT_SANS)
+                .text_size(px(13.0))
+                .text_color(rgb(ASH))
+                .child(label),
+        )
+        .child(
+            div()
+                .font_family(FONT_MONO)
+                .text_size(px(12.0))
+                .text_color(rgb(BONE))
+                .child(value),
         )
 }

@@ -39,9 +39,9 @@ if (-not (Test-Path $reportDir)) {
     New-Item -ItemType Directory -Path $reportDir -Force | Out-Null
 }
 
-& $exePath --smoke-benchmark $ReportPath --screenshot-dir $ScreenshotDir
-if ($LASTEXITCODE -ne 0) {
-    throw "lampas-launcher-gpui.exe --smoke-benchmark failed with exit code $LASTEXITCODE"
+$proc = Start-Process -FilePath $exePath -ArgumentList "--smoke-benchmark", $ReportPath, "--screenshot-dir", $ScreenshotDir -Wait -PassThru
+if ($proc.ExitCode -ne 0) {
+    throw "lampas-launcher-gpui.exe --smoke-benchmark failed with exit code $($proc.ExitCode)"
 }
 
 $report = Get-Content $ReportPath -Raw | ConvertFrom-Json
