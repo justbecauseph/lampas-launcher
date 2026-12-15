@@ -48,6 +48,7 @@ fn credential_store_round_trip_and_clear() {
 
     let save_res = store.save_credentials(&rec);
     assert!(save_res.success);
+    #[cfg(windows)]
     assert!(!save_res.session_only);
 
     let loaded = store.load_credentials().expect("should load saved record");

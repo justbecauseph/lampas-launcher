@@ -159,18 +159,26 @@ pub fn validate_avatar_identity(user: Option<&UserProfile>) -> Option<String> {
             return Some(stripped);
         }
     }
-    let username = u
+    const HANDLE_ALPHABET: &[u8] =
+        b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_";
+    let candidate_handle = u
         .minecraft_username
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| u.name.trim());
-    if (1..=16).contains(&username.len())
-        && username
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_')
-    {
-        Some(username.to_string())
+    if (1..=16).contains(&candidate_handle.len()) {
+        let sanitized: Option<String> = candidate_handle
+            .bytes()
+            .map(|ch| {
+                HANDLE_ALPHABET
+                    .iter()
+                    .copied()
+                    .find(|&b| b == ch)
+                    .map(char::from)
+            })
+            .collect();
+        sanitized
     } else {
         None
     }

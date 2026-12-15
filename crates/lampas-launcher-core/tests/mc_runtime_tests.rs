@@ -1,5 +1,8 @@
 use std::fs;
 use std::io::Write;
+#[cfg(unix)]
+use std::path::Path;
+#[cfg(windows)]
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};

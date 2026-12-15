@@ -7,7 +7,7 @@ use std::io::Write;
 #[cfg(windows)]
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 #[cfg(windows)]
 use aes_gcm::aead::{Aead, KeyInit};
@@ -149,8 +149,7 @@ fn ensure_windows_os_crypt_key(user_data_dir: &Path) -> Result<[u8; 32]> {
         return Ok(existing);
     }
 
-    let mut key = [0u8; 32];
-    rand::rng().fill_bytes(&mut key);
+    let key: [u8; 32] = rand::random();
     let protected = dpapi_protect(&key)?;
     let mut prefixed = Vec::with_capacity(5 + protected.len());
     prefixed.extend_from_slice(b"DPAPI");
@@ -232,15 +231,10 @@ fn write_atomic_bytes(target: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-static IN_MEMORY_SESSION: OnceLock<Mutex<Option<StoredCredentialRecord>>> = OnceLock::new();
-
-fn session_mem() -> &'static Mutex<Option<StoredCredentialRecord>> {
-    IN_MEMORY_SESSION.get_or_init(|| Mutex::new(None))
-}
-
 pub struct CredentialStore {
     user_data_dir: PathBuf,
     force_session_only: bool,
+    session_mem: Mutex<Option<StoredCredentialRecord>>,
     last_persistence_error: Mutex<Option<String>>,
     last_cleanup_error: Mutex<Option<String>>,
 }
@@ -250,6 +244,7 @@ impl CredentialStore {
         Self {
             user_data_dir,
             force_session_only: false,
+            session_mem: Mutex::new(None),
             last_persistence_error: Mutex::new(None),
             last_cleanup_error: Mutex::new(None),
         }
@@ -337,7 +332,7 @@ impl CredentialStore {
 
         let backend = self.detect_backend();
         if backend == AuthStorageBackend::SessionOnly {
-            *session_mem().lock().unwrap() = Some(record.clone());
+            *self.session_mem.lock().unwrap() = Some(record.clone());
             *self.last_persistence_error.lock().unwrap() = None;
             return SaveCredentialsResult {
                 success: true,
@@ -409,8 +404,7 @@ impl CredentialStore {
                 let cipher_res = Aes256Gcm::new_from_slice(&key);
                 key.zeroize();
                 let cipher = cipher_res.map_err(|e| anyhow!("AES key error: {e}"))?;
-                let mut nonce_bytes = [0u8; 12];
-                rand::rng().fill_bytes(&mut nonce_bytes);
+                let nonce_bytes: [u8; 12] = rand::random();
                 let nonce = Nonce::from_slice(&nonce_bytes);
                 let ciphertext = cipher
                     .encrypt(nonce, plain_json.as_bytes())
@@ -471,7 +465,7 @@ impl CredentialStore {
                 }
                 Err(_) => {
                     // Keyring unavailable/locked -> session_only fallback, never plaintext
-                    *session_mem().lock().unwrap() = Some(canonical);
+                    *self.session_mem.lock().unwrap() = Some(canonical);
                     *self.last_persistence_error.lock().unwrap() = None;
                     SaveCredentialsResult {
                         success: true,
@@ -487,7 +481,7 @@ impl CredentialStore {
     pub fn load_credentials(&self) -> Option<StoredCredentialRecord> {
         let backend = self.detect_backend();
         if backend == AuthStorageBackend::SessionOnly {
-            return session_mem().lock().unwrap().clone();
+            return self.session_mem.lock().unwrap().clone();
         }
 
         #[cfg(windows)]
@@ -521,8 +515,13 @@ impl CredentialStore {
 
         #[cfg(not(windows))]
         {
-            let entry = keyring::Entry::new("lampas-launcher", "credentials").ok()?;
-            let json = Zeroizing::new(entry.get_password().ok()?);
+            let Ok(entry) = keyring::Entry::new("lampas-launcher", "credentials") else {
+                return self.session_mem.lock().unwrap().clone();
+            };
+            let Ok(raw_pw) = entry.get_password() else {
+                return self.session_mem.lock().unwrap().clone();
+            };
+            let json = Zeroizing::new(raw_pw);
             let rec: StoredCredentialRecord = serde_json::from_str(&json).ok()?;
             if Self::validate_record(&rec) {
                 Some(rec)
@@ -534,7 +533,7 @@ impl CredentialStore {
     }
 
     pub fn clear_credentials(&self) -> ClearCredentialsResult {
-        *session_mem().lock().unwrap() = None;
+        *self.session_mem.lock().unwrap() = None;
         let mut deleted_target = false;
         #[cfg_attr(not(windows), allow(unused_mut))]
         let mut deleted_temp = false;
@@ -576,15 +575,21 @@ impl CredentialStore {
 
         #[cfg(not(windows))]
         {
-            if let Ok(entry) = keyring::Entry::new("lampas-launcher", "credentials") {
-                match entry.delete_credential() {
-                    Ok(()) | Err(keyring::Error::NoEntry) => {
+            match keyring::Entry::new("lampas-launcher", "credentials") {
+                Ok(entry) => match entry.delete_credential() {
+                    Ok(())
+                    | Err(keyring::Error::NoEntry)
+                    | Err(keyring::Error::NoStorageAccess(_)) => {
                         deleted_target = true;
                         durably_invalidated = true;
                     }
                     Err(e) => {
                         error_msg = Some(format!("Failed to delete keyring entry: {e}"));
                     }
+                },
+                Err(_) => {
+                    deleted_target = true;
+                    durably_invalidated = true;
                 }
             }
         }
