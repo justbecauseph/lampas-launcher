@@ -279,6 +279,45 @@ pub fn display_game_dir(status: &DirectoryStatus, current_dir: &str) -> String {
     }
 }
 
+pub fn parse_reduced_motion_override(raw: Option<&str>) -> Option<bool> {
+    let val = raw?.trim();
+    if val == "1" || val.eq_ignore_ascii_case("true") {
+        Some(true)
+    } else if val == "0" || val.eq_ignore_ascii_case("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+pub fn prefers_reduced_motion() -> bool {
+    if let Some(override_val) =
+        parse_reduced_motion_override(std::env::var("LAMPAS_REDUCED_MOTION").ok().as_deref())
+    {
+        return override_val;
+    }
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+        };
+        let mut enabled: i32 = 1;
+        let ok = unsafe {
+            SystemParametersInfoW(
+                SPI_GETCLIENTAREAANIMATION,
+                0,
+                Some((&mut enabled as *mut i32).cast::<c_void>()),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+        };
+        if ok.is_ok() && enabled == 0 {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn clean_mod_display_name(filename: Option<&str>, fallback: &str) -> String {
     let Some(name) = filename else {
         return fallback.to_string();
@@ -387,5 +426,15 @@ mod tests {
 
         let long = "x".repeat(400);
         assert!(sanitize_ui_error(&long).chars().count() <= 240);
+    }
+
+    #[test]
+    fn reduced_motion_override_parses_truthy_and_falsy_values() {
+        assert_eq!(parse_reduced_motion_override(Some("1")), Some(true));
+        assert_eq!(parse_reduced_motion_override(Some(" TRUE ")), Some(true));
+        assert_eq!(parse_reduced_motion_override(Some("0")), Some(false));
+        assert_eq!(parse_reduced_motion_override(Some("false")), Some(false));
+        assert_eq!(parse_reduced_motion_override(Some("auto")), None);
+        assert_eq!(parse_reduced_motion_override(None), None);
     }
 }

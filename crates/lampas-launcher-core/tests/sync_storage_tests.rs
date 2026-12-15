@@ -1054,3 +1054,70 @@ async fn sync_pack_clears_stale_fabric_default_pack_tracker_only_when_options_la
     server.abort();
     let _ = fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn cross_drive_move_streams_ordered_progress_phases() {
+    use lampas_launcher_core::sync_storage::GameDirectoryManager;
+    use lampas_launcher_core::types::{DirectoryMovePhase, DirectoryMoveProgress};
+
+    let root = temp_dir("move-progress");
+    let user_data = root.join("userData");
+    let source = root.join("src-game");
+    let target = root.join("dst-game");
+    fs::create_dir_all(&user_data).unwrap();
+    fs::create_dir_all(source.join("mods")).unwrap();
+    fs::write(source.join("mods/a.jar"), b"mod-a-bytes").unwrap();
+    fs::write(source.join("mods/b.jar"), b"mod-b-bytes").unwrap();
+
+    let events: Arc<std::sync::Mutex<Vec<DirectoryMoveProgress>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let events_cb = Arc::clone(&events);
+    let cb = move |p: DirectoryMoveProgress| {
+        events_cb.lock().unwrap().push(p);
+    };
+
+    let res =
+        GameDirectoryManager::move_game_directory(&user_data, &source, &target, true, Some(&cb))
+            .await
+            .unwrap();
+    assert!(res.success);
+
+    let recorded = events.lock().unwrap();
+    assert!(
+        recorded.len() >= 6,
+        "expected Preparing, Moving, Verifying, Cleaning, Complete updates, got {}",
+        recorded.len()
+    );
+    assert_eq!(
+        recorded.first().unwrap().phase,
+        DirectoryMovePhase::Preparing
+    );
+    assert_eq!(recorded.last().unwrap().phase, DirectoryMovePhase::Complete);
+    assert_eq!(recorded.last().unwrap().percent, 100.0);
+
+    let phases: Vec<DirectoryMovePhase> = recorded.iter().map(|e| e.phase).collect();
+    assert!(phases.contains(&DirectoryMovePhase::Preparing));
+    assert!(phases.contains(&DirectoryMovePhase::Moving));
+    assert!(phases.contains(&DirectoryMovePhase::Verifying));
+    assert!(phases.contains(&DirectoryMovePhase::Cleaning));
+    assert!(phases.contains(&DirectoryMovePhase::Complete));
+    assert!(
+        recorded
+            .iter()
+            .any(|e| e.phase == DirectoryMovePhase::Moving && e.current_file.is_some()),
+        "expected current_file during Moving phase"
+    );
+
+    let mut prev_pct = -1.0f64;
+    for ev in recorded.iter() {
+        assert!(
+            ev.percent >= prev_pct,
+            "percent must be monotonic: {} < {}",
+            ev.percent,
+            prev_pct
+        );
+        prev_pct = ev.percent;
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}

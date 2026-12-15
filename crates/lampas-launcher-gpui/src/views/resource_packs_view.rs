@@ -75,14 +75,15 @@ pub fn render_resource_packs_view(
                         .child(
                             div()
                                 .font_family(FONT_DISPLAY)
-                                .text_size(px(26.0))
+                                .text_size(px(32.0))
+                                .line_height(px(35.2))
                                 .text_color(rgb(BONE))
                                 .child("Resource packs"),
                         )
                         .child(
                             div()
                                 .font_family(FONT_SANS)
-                                .text_size(px(13.0))
+                                .text_size(px(14.0))
                                 .text_color(rgb(ASH))
                                 .child("Turn on extra resource packs, or drop your own .zip packs here. Server packs stay on."),
                         ),
@@ -173,14 +174,14 @@ pub fn render_resource_packs_view(
                                         .child(
                                             div()
                                                 .font_family(FONT_SANS)
-                                                .text_size(px(13.0))
+                                                .text_size(px(14.0))
                                                 .text_color(rgb(BONE))
                                                 .child("Drop resource packs (.zip) here"),
                                         )
                                         .child(
                                             div()
                                                 .font_family(FONT_SANS)
-                                                .text_size(px(11.0))
+                                                .text_size(px(12.0))
                                                 .text_color(rgb(ASH))
                                                 .child("Turned on when added. Change their order in Minecraft under Options → Resource Packs."),
                                         ),
@@ -383,8 +384,9 @@ fn render_pack_card(
                                             .py_0p5()
                                             .border_1()
                                             .border_color(rgba(HAIRLINE))
-                                            .font_family(FONT_MONO)
-                                            .text_size(px(9.0))
+                                            .font_family(FONT_SANS)
+                                            .text_size(px(11.0))
+                                            .line_height(px(15.0))
                                             .text_color(rgb(ASH))
                                             .child("REQUIRED"),
                                     ),
@@ -495,8 +497,8 @@ fn render_pack_card(
                                         .flex_1()
                                         .min_w_0()
                                         .font_family(FONT_SANS)
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_size(px(14.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_size(px(15.0))
                                         .line_height(px(20.0))
                                         .text_color(rgb(BONE))
                                         .truncate()
@@ -514,8 +516,9 @@ fn render_pack_card(
                                                 .py_0p5()
                                                 .border_1()
                                                 .border_color(rgba(HAIRLINE))
-                                                .font_family(FONT_MONO)
-                                                .text_size(px(9.0))
+                                                .font_family(FONT_SANS)
+                                                .text_size(px(11.0))
+                                                .line_height(px(15.0))
                                                 .text_color(rgb(GILT))
                                                 .child("ADDED BY YOU"),
                                         )

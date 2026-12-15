@@ -92,6 +92,7 @@ pub trait LauncherBackend: Send + Sync + 'static {
 
 pub struct MockBackend {
     state: Arc<Mutex<InitialSnapshot>>,
+    move_progress: Arc<Mutex<Option<DirectoryMoveProgress>>>,
 }
 
 impl MockBackend {
@@ -431,6 +432,7 @@ impl MockBackend {
 
         Self {
             state: Arc::new(Mutex::new(snapshot)),
+            move_progress: Arc::new(Mutex::new(None)),
         }
     }
 }
@@ -664,11 +666,111 @@ impl LauncherBackend for MockBackend {
     }
 
     fn move_directory(&self, target: String) -> BoxFuture<'_, DirectoryMoveResult> {
-        let mut s = self.state.lock().unwrap();
-        let prev = s.settings.game_dir.clone();
-        s.settings.game_dir = target.clone();
-        s.directory_status.game_dir = target.clone();
+        let state = Arc::clone(&self.state);
+        let move_progress = Arc::clone(&self.move_progress);
         Box::pin(async move {
+            let total_files = 420u64;
+            let total_bytes = 612 * 1024 * 1024u64;
+            let steps = [
+                (
+                    DirectoryMovePhase::Preparing,
+                    0u64,
+                    0u64,
+                    0u64,
+                    0u64,
+                    None,
+                    0.0,
+                    700u64,
+                ),
+                (
+                    DirectoryMovePhase::Preparing,
+                    0,
+                    total_files,
+                    0,
+                    total_bytes,
+                    None,
+                    0.0,
+                    1050,
+                ),
+                (
+                    DirectoryMovePhase::Moving,
+                    76,
+                    total_files,
+                    110 * 1024 * 1024,
+                    total_bytes,
+                    Some("mods/sodium-fabric-0.6.13+mc26.2.jar"),
+                    18.0,
+                    550,
+                ),
+                (
+                    DirectoryMovePhase::Moving,
+                    198,
+                    total_files,
+                    285 * 1024 * 1024,
+                    total_bytes,
+                    Some("assets/objects/7b/7b42e10c9d3a8a04"),
+                    46.5,
+                    550,
+                ),
+                (
+                    DirectoryMovePhase::Moving,
+                    322,
+                    total_files,
+                    458 * 1024 * 1024,
+                    total_bytes,
+                    Some("resourcepacks/lampas2-resource-pack-2.6.92.zip"),
+                    74.8,
+                    550,
+                ),
+                (
+                    DirectoryMovePhase::Verifying,
+                    380,
+                    total_files,
+                    total_bytes,
+                    total_bytes,
+                    Some("mods/iris-fabric-1.8.8+mc26.2.jar"),
+                    90.0,
+                    550,
+                ),
+                (
+                    DirectoryMovePhase::Cleaning,
+                    total_files,
+                    total_files,
+                    total_bytes,
+                    total_bytes,
+                    None,
+                    99.0,
+                    950,
+                ),
+                (
+                    DirectoryMovePhase::Complete,
+                    total_files,
+                    total_files,
+                    total_bytes,
+                    total_bytes,
+                    None,
+                    100.0,
+                    200,
+                ),
+            ];
+            for (phase, files_done, tot_files, bytes_done, tot_bytes, file, pct, wait_ms) in steps {
+                *move_progress.lock().unwrap() = Some(DirectoryMoveProgress {
+                    phase,
+                    files_completed: files_done,
+                    total_files: tot_files,
+                    bytes_completed: bytes_done,
+                    total_bytes: tot_bytes,
+                    current_file: file.map(str::to_string),
+                    percent: pct,
+                });
+                tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
+            }
+            *move_progress.lock().unwrap() = None;
+
+            let mut s = state.lock().unwrap();
+            let prev = s.settings.game_dir.clone();
+            s.settings.game_dir = target.clone();
+            s.directory_status.game_dir = target.clone();
             Ok(DirectoryMoveResult {
                 success: true,
                 game_dir: target,
@@ -746,10 +848,11 @@ impl LauncherBackend for MockBackend {
 
     fn poll_live_state(&self) -> BoxFuture<'_, LiveTickSnapshot> {
         let s = self.state.lock().unwrap().clone();
+        let move_progress = self.move_progress.lock().unwrap().clone();
         Box::pin(async move {
             Ok(LiveTickSnapshot {
                 sync_progress: s.sync_progress,
-                move_progress: None,
+                move_progress,
                 logs: s.logs,
                 dropped_logs: s.dropped_logs,
                 game_running: s.game_running,

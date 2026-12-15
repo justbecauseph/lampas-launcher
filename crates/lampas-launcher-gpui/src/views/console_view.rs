@@ -50,8 +50,8 @@ pub fn render_console_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> 
                     .border_color(rgba(0xe2b45c80))
             })
             .font_family(FONT_SANS)
-            .font_weight(FontWeight::MEDIUM)
-            .text_size(px(13.0))
+            .font_weight(FontWeight::NORMAL)
+            .text_size(px(14.0))
             .whitespace_nowrap()
             .flex_shrink_0()
             .cursor_pointer()
@@ -84,7 +84,8 @@ pub fn render_console_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> 
                         .child(
                             div()
                                 .font_family(FONT_DISPLAY)
-                                .text_size(px(26.0))
+                                .text_size(px(32.0))
+                                .line_height(px(35.2))
                                 .text_color(rgb(BONE))
                                 .child("Logs"),
                         )
@@ -101,8 +102,8 @@ pub fn render_console_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> 
                                 .child(div().size(px(8.0)).rounded_full().bg(rgb(dot_color)))
                                 .child(
                                     div()
-                                        .font_family(FONT_MONO)
-                                        .text_size(px(10.0))
+                                        .font_family(FONT_SANS)
+                                        .text_size(px(11.0))
                                         .text_color(rgb(BONE))
                                         .child(status_text),
                                 ),
@@ -110,7 +111,7 @@ pub fn render_console_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> 
                         .child(
                             div()
                                 .font_family(FONT_MONO)
-                                .text_size(px(11.0))
+                                .text_size(px(12.0))
                                 .text_color(rgb(ASH))
                                 .child(count_label),
                         ),

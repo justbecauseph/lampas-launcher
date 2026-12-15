@@ -1,4 +1,9 @@
-use gpui::{Div, ElementId, FontWeight, Stateful, div, prelude::*, px, rgb, rgba};
+use std::time::Duration;
+
+use gpui::{
+    Animation, AnimationExt, Div, ElementId, FontWeight, Stateful, div, ease_in_out, prelude::*,
+    px, rgb, rgba,
+};
 
 use crate::assets::icon_svg;
 
@@ -43,7 +48,7 @@ pub fn btn_primary(id: impl Into<ElementId>, label: impl Into<String>) -> Statef
         .active(|s| s.opacity(0.9))
         .font_family(FONT_SANS)
         .font_weight(FontWeight::MEDIUM)
-        .text_size(px(14.0))
+        .text_size(px(15.0))
         .text_color(rgb(VAULT))
         .child(label.into())
 }
@@ -122,7 +127,7 @@ pub fn btn_primary_icon(
         .active(|s| s.opacity(0.9))
         .font_family(FONT_SANS)
         .font_weight(FontWeight::MEDIUM)
-        .text_size(px(14.0))
+        .text_size(px(15.0))
         .text_color(rgb(VAULT))
         .child(icon_svg(icon_bytes, 14.0, VAULT))
         .child(label.into())
@@ -158,4 +163,69 @@ pub fn btn_secondary_icon(
         .text_color(rgb(BONE))
         .child(icon_svg(icon_bytes, 14.0, BONE))
         .child(label.into())
+}
+
+pub fn maraha_progress_bar(
+    id: impl Into<ElementId>,
+    height_px: f32,
+    percent: f32,
+    indeterminate: bool,
+    reduced_motion: bool,
+    bordered: bool,
+) -> Div {
+    let fill_id = id.into();
+    let track = div()
+        .relative()
+        .w_full()
+        .h(px(height_px))
+        .bg(rgb(VAULT_DEEP))
+        .overflow_hidden()
+        .when(bordered, |d| d.border_1().border_color(rgba(HAIRLINE)));
+
+    if indeterminate {
+        if reduced_motion {
+            track.child(
+                div()
+                    .id(fill_id)
+                    .w_full()
+                    .h_full()
+                    .bg(rgb(GILT))
+                    .with_animation(
+                        "maraha-indeterminate-reduced",
+                        Animation::new(Duration::from_millis(1800)).repeat(),
+                        |bar, delta| {
+                            let wave = 0.5 - 0.5 * (delta * std::f32::consts::TAU).cos();
+                            bar.opacity(0.24 + 0.32 * wave)
+                        },
+                    ),
+            )
+        } else {
+            track.child(
+                div()
+                    .id(fill_id)
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .h_full()
+                    .w(gpui::relative(0.30))
+                    .bg(rgb(GILT))
+                    .with_animation(
+                        "maraha-indeterminate-sweep",
+                        Animation::new(Duration::from_millis(1350))
+                            .repeat()
+                            .with_easing(ease_in_out),
+                        |bar, delta| bar.left(gpui::relative(-0.30 + 1.30 * delta)),
+                    ),
+            )
+        }
+    } else {
+        let clamped = (percent.clamp(0.0, 100.0)) / 100.0;
+        track.child(
+            div()
+                .id(fill_id)
+                .w(gpui::relative(clamped))
+                .h_full()
+                .bg(rgb(GILT)),
+        )
+    }
 }

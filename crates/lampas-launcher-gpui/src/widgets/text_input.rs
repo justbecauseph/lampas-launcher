@@ -8,7 +8,7 @@ use gpui::{
     point, prelude::*, px, relative, rgb, rgba, size,
 };
 
-use crate::theme::{ASH, BONE, FONT_MONO, GILT, HAIRLINE, VAULT_DEEP};
+use crate::theme::{ASH, BONE, FONT_MONO, FONT_SANS, GILT, HAIRLINE, VAULT_DEEP};
 
 actions!(
     maraha_text_input,
@@ -59,6 +59,7 @@ pub struct MarahaTextInput {
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
+    plain_sans: bool,
     on_change: Option<TextCallback>,
     on_submit: Option<TextCallback>,
 }
@@ -75,6 +76,7 @@ impl MarahaTextInput {
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
+            plain_sans: false,
             on_change: None,
             on_submit: None,
         }
@@ -85,6 +87,11 @@ impl MarahaTextInput {
         let len = s.len();
         self.content = s;
         self.selected_range = len..len;
+        self
+    }
+
+    pub fn with_plain_sans(mut self) -> Self {
+        self.plain_sans = true;
         self
     }
 
@@ -712,8 +719,12 @@ impl Render for MarahaTextInput {
             .bg(rgb(VAULT_DEEP))
             .border_1()
             .border_color(if focused { rgb(GILT) } else { rgba(HAIRLINE) })
-            .font_family(FONT_MONO)
-            .text_size(px(12.0))
+            .font_family(if self.plain_sans {
+                FONT_SANS
+            } else {
+                FONT_MONO
+            })
+            .text_size(px(if self.plain_sans { 14.0 } else { 13.0 }))
             .text_color(rgb(BONE))
             .line_height(px(20.0))
             .child(TextElement { input: cx.entity() })

@@ -19,12 +19,11 @@ mod imp {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-        GWLP_USERDATA, GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, HICON, IMAGE_ICON,
-        LR_SHARED, LoadIconW, LoadImageW, MF_SEPARATOR, MF_STRING, PostMessageW, RegisterClassW,
-        RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SetForegroundWindow, SetWindowLongPtrW,
-        TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CONTEXTMENU,
-        WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCDESTROY, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
-        WS_EX_TOOLWINDOW, WS_POPUP,
+        GWLP_USERDATA, GetCursorPos, GetWindowLongPtrW, HICON, MF_SEPARATOR, MF_STRING,
+        PostMessageW, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow,
+        SetWindowLongPtrW, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP,
+        WM_CONTEXTMENU, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCDESTROY, WM_NULL, WM_RBUTTONUP,
+        WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
     };
     use windows::core::{PCWSTR, w};
 
@@ -87,22 +86,7 @@ mod imp {
                 )?
             };
 
-            let icon = unsafe {
-                let cx = GetSystemMetrics(SM_CXSMICON);
-                let cy = GetSystemMetrics(SM_CYSMICON);
-                match LoadImageW(
-                    Some(hinst.into()),
-                    PCWSTR(std::ptr::dangling::<u16>()),
-                    IMAGE_ICON,
-                    cx,
-                    cy,
-                    LR_SHARED,
-                ) {
-                    Ok(h) if !h.is_invalid() => HICON(h.0),
-                    _ => LoadIconW(Some(hinst.into()), PCWSTR(std::ptr::dangling::<u16>()))
-                        .unwrap_or_default(),
-                }
-            };
+            let icon = crate::assets::load_windows_app_icon(true).unwrap_or_default();
 
             let mut state = Box::new(TrayWindowState {
                 sender,
@@ -128,6 +112,10 @@ mod imp {
 
         pub fn is_visible(&self) -> bool {
             self.state.visible.get()
+        }
+
+        pub fn has_valid_icon(&self) -> bool {
+            !self.state.icon.is_invalid()
         }
 
         pub fn show(&self, game_running: bool) {
@@ -314,6 +302,9 @@ mod imp {
         }
         pub fn is_visible(&self) -> bool {
             false
+        }
+        pub fn has_valid_icon(&self) -> bool {
+            true
         }
         pub fn show(&self, _game_running: bool) {}
         pub fn update_tooltip(&self, _game_running: bool) {}

@@ -4,9 +4,9 @@ use lampas_launcher_core::types::DirectoryMovePhase;
 use crate::app_state::{ActiveModal, LauncherApp};
 use crate::theme::{
     ASH, BONE, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, HAIRLINE, MIASMA, VAULT_DEEP,
-    btn_danger_sm, btn_primary, btn_secondary, card,
+    btn_danger_sm, btn_primary, btn_secondary, card, maraha_progress_bar,
 };
-use crate::utils::format_bytes_for_dialog;
+use crate::utils::{format_bytes_for_dialog, prefers_reduced_motion};
 
 pub fn render_modal_overlay(
     app: &LauncherApp,
@@ -33,22 +33,22 @@ pub fn render_modal_overlay(
                     .gap_1()
                     .child(
                         div()
-                            .font_family(FONT_MONO)
-                            .text_size(px(10.0))
+                            .font_family(FONT_SANS)
+                            .text_size(px(11.0))
                             .text_color(rgb(ASH))
                             .child("FIRST-TIME SETUP"),
                     )
                     .child(
                         div()
                             .font_family(FONT_DISPLAY)
-                            .text_size(px(22.0))
+                            .text_size(px(26.0))
                             .text_color(rgb(BONE))
                             .child("Choose where to install Minecraft"),
                     )
                     .child(
                         div()
                             .font_family(FONT_SANS)
-                            .text_size(px(13.0))
+                            .text_size(px(14.0))
                             .text_color(rgb(ASH))
                             .child(
                                 "Lampas will keep Minecraft, mods, worlds, resource packs and Java here.",
@@ -62,8 +62,8 @@ pub fn render_modal_overlay(
                     .gap_1p5()
                     .child(
                         div()
-                            .font_family(FONT_MONO)
-                            .text_size(px(11.0))
+                            .font_family(FONT_SANS)
+                            .text_size(px(14.0))
                             .text_color(rgb(BONE))
                             .child("Folder"),
                     )
@@ -103,8 +103,8 @@ pub fn render_modal_overlay(
                     .when_some(validation_error.as_ref(), |el, err| {
                         el.child(
                             div()
-                                .font_family(FONT_MONO)
-                                .text_size(px(11.0))
+                                .font_family(FONT_SANS)
+                                .text_size(px(13.0))
                                 .text_color(rgb(MIASMA))
                                 .child(err.clone()),
                         )
@@ -140,9 +140,46 @@ pub fn render_modal_overlay(
                     DirectoryMovePhase::Cleaning => "Cleaning up old folder…",
                     DirectoryMovePhase::Complete => "Finishing up…",
                 };
-                let mb_done = (p.bytes_completed as f64) / (1024.0 * 1024.0);
-                let mb_total = (p.total_bytes as f64) / (1024.0 * 1024.0);
                 let pct = p.percent.clamp(0.0, 100.0) as f32;
+                let reduced_motion = prefers_reduced_motion();
+                let is_indeterminate = matches!(
+                    p.phase,
+                    DirectoryMovePhase::Preparing | DirectoryMovePhase::Cleaning
+                ) || (p.total_files == 0
+                    && p.total_bytes == 0
+                    && p.phase != DirectoryMovePhase::Complete);
+
+                let done_size = format_bytes_for_dialog(p.bytes_completed);
+                let total_size = format_bytes_for_dialog(p.total_bytes);
+                let (detail_left, detail_right) = match p.phase {
+                    DirectoryMovePhase::Preparing if p.total_files == 0 => {
+                        ("Scanning source folder…".to_string(), String::new())
+                    }
+                    DirectoryMovePhase::Preparing => (
+                        format!(
+                            "{} files ({total_size}) · Preparing destination folder…",
+                            p.total_files
+                        ),
+                        String::new(),
+                    ),
+                    DirectoryMovePhase::Cleaning => (
+                        format!(
+                            "{} / {} files ({total_size}) · Removing old folder…",
+                            p.total_files, p.total_files
+                        ),
+                        String::new(),
+                    ),
+                    _ if is_indeterminate => {
+                        ("Preparing files…".to_string(), String::new())
+                    }
+                    _ => (
+                        format!(
+                            "{} / {} files ({done_size} / {total_size})",
+                            p.files_completed, p.total_files
+                        ),
+                        format!("{pct:.0}%"),
+                    ),
+                };
 
                 card()
                     .id("modal-move-dir")
@@ -162,14 +199,14 @@ pub fn render_modal_overlay(
                             .child(
                                 div()
                                     .font_family(FONT_DISPLAY)
-                                    .text_size(px(22.0))
+                                    .text_size(px(26.0))
                                     .text_color(rgb(BONE))
                                     .child("Moving the Minecraft folder…"),
                             )
                             .child(
                                 div()
                                     .font_family(FONT_SANS)
-                                    .text_size(px(13.0))
+                                    .text_size(px(14.0))
                                     .text_color(rgb(ASH))
                                     .child(phase_label),
                             ),
@@ -183,43 +220,41 @@ pub fn render_modal_overlay(
                                 div()
                                     .flex()
                                     .justify_between()
+                                    .gap_2()
                                     .font_family(FONT_MONO)
-                                    .text_size(px(11.0))
-                                    .text_color(rgb(ASH))
-                                    .child(format!(
-                                        "{} / {} files ({mb_done:.0} MB / {mb_total:.0} MB)",
-                                        p.files_completed, p.total_files
-                                    ))
-                                    .child(format!("{pct:.0}%")),
+                                    .text_size(px(12.0))
+                                    .child(div().text_color(rgb(ASH)).child(detail_left))
+                                    .when(!detail_right.is_empty(), |row| {
+                                        row.child(div().text_color(rgb(BONE)).child(detail_right))
+                                    }),
                             )
+                            .child(maraha_progress_bar(
+                                "move-dir-progress-fill",
+                                6.0,
+                                pct,
+                                is_indeterminate,
+                                reduced_motion,
+                                true,
+                            ))
                             .child(
                                 div()
+                                    .h(px(16.0))
+                                    .flex_shrink_0()
                                     .w_full()
-                                    .h(px(6.0))
-                                    .bg(rgb(VAULT_DEEP))
-                                    .border_1()
-                                    .border_color(rgba(HAIRLINE))
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis_middle()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(10.0))
+                                    .line_height(px(16.0))
+                                    .text_color(rgb(ASH))
                                     .child(
-                                        div()
-                                            .w(gpui::relative(pct / 100.0))
-                                            .h_full()
-                                            .bg(rgb(MIASMA)),
+                                        p.current_file
+                                            .clone()
+                                            .unwrap_or_else(|| " ".to_string()),
                                     ),
-                            )
-                            .when_some(p.current_file.as_ref(), |el, f| {
-                                el.child(
-                                    div()
-                                        .w_full()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis_middle()
-                                        .font_family(FONT_MONO)
-                                        .text_size(px(10.0))
-                                        .text_color(rgb(ASH))
-                                        .child(f.clone()),
-                                )
-                            }),
+                            ),
                     )
                     .child(
                         div()
@@ -251,14 +286,14 @@ pub fn render_modal_overlay(
                             .child(
                                 div()
                                     .font_family(FONT_DISPLAY)
-                                    .text_size(px(22.0))
+                                    .text_size(px(26.0))
                                     .text_color(rgb(BONE))
                                     .child("Move the Minecraft folder?"),
                             )
                             .child(
                                 div()
                                     .font_family(FONT_SANS)
-                                    .text_size(px(13.0))
+                                    .text_size(px(14.0))
                                     .text_color(rgb(ASH))
                                     .child(
                                         "This moves Minecraft, mods, worlds, screenshots, resource packs and Java.",
@@ -280,8 +315,8 @@ pub fn render_modal_overlay(
                                     .flex_col()
                                     .child(
                                         div()
-                                            .font_family(FONT_MONO)
-                                            .text_size(px(10.0))
+                                            .font_family(FONT_SANS)
+                                            .text_size(px(11.0))
                                             .text_color(rgb(ASH))
                                             .child("FROM"),
                                     )
@@ -293,7 +328,7 @@ pub fn render_modal_overlay(
                                             .whitespace_nowrap()
                                             .text_ellipsis_middle()
                                             .font_family(FONT_MONO)
-                                            .text_size(px(11.0))
+                                            .text_size(px(12.0))
                                             .text_color(rgb(BONE))
                                             .child(app.settings.game_dir.clone()),
                                     ),
@@ -304,8 +339,8 @@ pub fn render_modal_overlay(
                                     .flex_col()
                                     .child(
                                         div()
-                                            .font_family(FONT_MONO)
-                                            .text_size(px(10.0))
+                                            .font_family(FONT_SANS)
+                                            .text_size(px(11.0))
                                             .text_color(rgb(ASH))
                                             .child("TO"),
                                     )
@@ -317,7 +352,7 @@ pub fn render_modal_overlay(
                                             .whitespace_nowrap()
                                             .text_ellipsis_middle()
                                             .font_family(FONT_MONO)
-                                            .text_size(px(11.0))
+                                            .text_size(px(12.0))
                                             .text_color(rgb(BONE))
                                             .child(target.clone()),
                                     ),
@@ -326,8 +361,8 @@ pub fn render_modal_overlay(
                     .when_some(error.as_ref(), |el, err| {
                         el.child(
                             div()
-                                .font_family(FONT_MONO)
-                                .text_size(px(11.0))
+                                .font_family(FONT_SANS)
+                                .text_size(px(13.0))
                                 .text_color(rgb(MIASMA))
                                 .child(err.clone()),
                         )
@@ -378,7 +413,7 @@ pub fn render_modal_overlay(
                 .child(
                     div()
                         .font_family(FONT_DISPLAY)
-                        .text_size(px(22.0))
+                        .text_size(px(26.0))
                         .text_color(rgb(BONE))
                         .child(format!("Remove {size_str} of game files?")),
                 )
@@ -387,7 +422,7 @@ pub fn render_modal_overlay(
                         .w_full()
                         .min_w_0()
                         .font_family(FONT_SANS)
-                        .text_size(px(13.0))
+                        .text_size(px(14.0))
                         .text_color(rgb(ASH))
                         .child(format!(
                             "Deletes {} entries in {} (worlds and personal saves outside managed folders are preserved).",

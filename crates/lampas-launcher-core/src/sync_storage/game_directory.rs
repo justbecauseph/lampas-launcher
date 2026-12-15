@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use rand::Rng;
@@ -407,6 +408,18 @@ impl GameDirectoryManager {
         };
         write_atomic_file(&journal_path, &serde_json::to_vec_pretty(&journal)?)?;
 
+        if let Some(cb) = progress_cb {
+            cb(DirectoryMoveProgress {
+                phase: DirectoryMovePhase::Preparing,
+                files_completed: 0,
+                total_files: 0,
+                bytes_completed: 0,
+                total_bytes: 0,
+                current_file: None,
+                percent: 0.0,
+            });
+        }
+
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -443,34 +456,66 @@ impl GameDirectoryManager {
         }
 
         // Cross-drive staged copy
-        let baseline = scan_directory(source)?;
+        let source_scan = source.to_path_buf();
+        let baseline = tokio::task::spawn_blocking(move || scan_directory(&source_scan))
+            .await
+            .context("source scan join")??;
+        let total_files = baseline.files.len() as u64;
+        let total_bytes = baseline.total_bytes;
+
+        if let Some(cb) = progress_cb {
+            cb(DirectoryMoveProgress {
+                phase: DirectoryMovePhase::Preparing,
+                files_completed: 0,
+                total_files,
+                bytes_completed: 0,
+                total_bytes,
+                current_file: None,
+                percent: 0.0,
+            });
+        }
+
         let target_parent = target
             .parent()
             .ok_or_else(|| anyhow::anyhow!("target has no parent"))?;
         let staging = target_parent.join(format!(".lampas-moving-{op_id}"));
-        fs::create_dir_all(&staging)?;
-
+        let staging_init = staging.clone();
         let marker = StagingMarker {
             version: 2,
             operation_id: op_id.clone(),
             source: journal.source.clone(),
             target: journal.target.clone(),
         };
-        write_atomic_file(
-            &staging.join(STAGING_MARKER_FILENAME),
-            &serde_json::to_vec_pretty(&marker)?,
-        )?;
+        let empty_dirs = baseline.empty_dirs.clone();
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            fs::create_dir_all(&staging_init)?;
+            write_atomic_file(
+                &staging_init.join(STAGING_MARKER_FILENAME),
+                &serde_json::to_vec_pretty(&marker)?,
+            )?;
+            for ed in &empty_dirs {
+                fs::create_dir_all(staging_init.join(ed))?;
+            }
+            Ok(())
+        })
+        .await
+        .context("staging init join")??;
 
         journal.staging = Some(staging.to_string_lossy().to_string());
         journal.phase = JournalPhase::Copying;
         write_atomic_file(&journal_path, &serde_json::to_vec_pretty(&journal)?)?;
 
-        for ed in &baseline.empty_dirs {
-            fs::create_dir_all(staging.join(ed))?;
+        if let Some(cb) = progress_cb {
+            cb(DirectoryMoveProgress {
+                phase: DirectoryMovePhase::Moving,
+                files_completed: 0,
+                total_files,
+                bytes_completed: 0,
+                total_bytes,
+                current_file: baseline.files.first().map(|f| f.rel_path.clone()),
+                percent: 0.0,
+            });
         }
-
-        let total_files = baseline.files.len() as u64;
-        let total_bytes = baseline.total_bytes;
 
         let copy_items: Vec<(PathBuf, PathBuf, String)> = baseline
             .files
@@ -484,23 +529,61 @@ impl GameDirectoryManager {
             })
             .collect();
 
-        let copied = run_bounded_pool(
-            copy_items,
-            COPY_CONCURRENCY,
-            |(src_p, dst_p, rel)| async move {
-                let (sz, sha) =
-                    tokio::task::spawn_blocking(move || stream_copy_and_hash(&src_p, &dst_p))
-                        .await
-                        .context("copy task join")??;
-                Ok::<_, anyhow::Error>((rel, sz, sha))
-            },
-        )
-        .await?;
+        let copy_state = Arc::new(Mutex::new((0u64, 0u64, Instant::now())));
+        let (copy_tx, mut copy_rx) =
+            tokio::sync::mpsc::unbounded_channel::<DirectoryMoveProgress>();
+        let (copied_res, _) = tokio::join!(
+            run_bounded_pool(copy_items, COPY_CONCURRENCY, move |(src_p, dst_p, rel)| {
+                let copy_state = Arc::clone(&copy_state);
+                let copy_tx = copy_tx.clone();
+                async move {
+                    let (sz, sha) =
+                        tokio::task::spawn_blocking(move || stream_copy_and_hash(&src_p, &dst_p))
+                            .await
+                            .context("copy task join")??;
+                    if let Ok(mut st) = copy_state.lock() {
+                        st.0 += 1;
+                        st.1 += sz;
+                        let files_done = st.0;
+                        let bytes_done = st.1;
+                        if files_done == total_files || st.2.elapsed() >= Duration::from_millis(40)
+                        {
+                            st.2 = Instant::now();
+                            let ratio = if total_bytes > 0 {
+                                (bytes_done as f64) / (total_bytes as f64)
+                            } else if total_files > 0 {
+                                (files_done as f64) / (total_files as f64)
+                            } else {
+                                1.0
+                            };
+                            let _ = copy_tx.send(DirectoryMoveProgress {
+                                phase: DirectoryMovePhase::Moving,
+                                files_completed: files_done,
+                                total_files,
+                                bytes_completed: bytes_done,
+                                total_bytes,
+                                current_file: Some(rel.clone()),
+                                percent: (ratio * 80.0).clamp(0.0, 80.0),
+                            });
+                        }
+                    }
+                    Ok::<_, anyhow::Error>((rel, sz, sha))
+                }
+            }),
+            async {
+                while let Some(p) = copy_rx.recv().await {
+                    if let Some(cb) = progress_cb {
+                        cb(p);
+                    }
+                }
+            }
+        );
+        let copied = copied_res?;
 
         if let Some(cb) = progress_cb {
             cb(DirectoryMoveProgress {
                 phase: DirectoryMovePhase::Verifying,
-                files_completed: total_files,
+                files_completed: 0,
                 total_files,
                 bytes_completed: total_bytes,
                 total_bytes,
@@ -515,7 +598,10 @@ impl GameDirectoryManager {
 
         let expected_hashes: HashMap<String, String> =
             copied.into_iter().map(|(rel, _, sha)| (rel, sha)).collect();
-        let staging_scan = scan_directory(&staging)?;
+        let staging_for_scan = staging.clone();
+        let staging_scan = tokio::task::spawn_blocking(move || scan_directory(&staging_for_scan))
+            .await
+            .context("staging scan join")??;
         if staging_scan.files.len() != baseline.files.len()
             || staging_scan.empty_dirs.len() != baseline.empty_dirs.len()
         {
@@ -534,20 +620,55 @@ impl GameDirectoryManager {
             })
             .collect();
 
-        run_bounded_pool(
-            verify_items,
-            VERIFY_CONCURRENCY,
-            |(p, rel, exp)| async move {
-                let actual = tokio::task::spawn_blocking(move || compute_file_sha256(&p))
-                    .await
-                    .context("verify task join")??;
-                if actual != exp {
-                    bail!("Staging readback hash mismatch for '{rel}'");
+        let verify_state = Arc::new(Mutex::new((0u64, Instant::now())));
+        let (verify_tx, mut verify_rx) =
+            tokio::sync::mpsc::unbounded_channel::<DirectoryMoveProgress>();
+        let (verify_res, _) = tokio::join!(
+            run_bounded_pool(verify_items, VERIFY_CONCURRENCY, move |(p, rel, exp)| {
+                let verify_state = Arc::clone(&verify_state);
+                let verify_tx = verify_tx.clone();
+                async move {
+                    let rel_for_cb = rel.clone();
+                    let actual = tokio::task::spawn_blocking(move || compute_file_sha256(&p))
+                        .await
+                        .context("verify task join")??;
+                    if actual != exp {
+                        bail!("Staging readback hash mismatch for '{rel}'");
+                    }
+                    if let Ok(mut st) = verify_state.lock() {
+                        st.0 += 1;
+                        let files_done = st.0;
+                        if files_done == total_files || st.1.elapsed() >= Duration::from_millis(40)
+                        {
+                            st.1 = Instant::now();
+                            let ratio = if total_files > 0 {
+                                (files_done as f64) / (total_files as f64)
+                            } else {
+                                1.0
+                            };
+                            let _ = verify_tx.send(DirectoryMoveProgress {
+                                phase: DirectoryMovePhase::Verifying,
+                                files_completed: files_done,
+                                total_files,
+                                bytes_completed: total_bytes,
+                                total_bytes,
+                                current_file: Some(rel_for_cb),
+                                percent: (80.0 + ratio * 18.0).clamp(80.0, 98.0),
+                            });
+                        }
+                    }
+                    Ok::<_, anyhow::Error>(())
                 }
-                Ok::<_, anyhow::Error>(())
-            },
-        )
-        .await?;
+            }),
+            async {
+                while let Some(p) = verify_rx.recv().await {
+                    if let Some(cb) = progress_cb {
+                        cb(p);
+                    }
+                }
+            }
+        );
+        verify_res?;
 
         // Pre-promotion source drift check
         check_source_drift(source, &baseline)?;
@@ -586,9 +707,22 @@ impl GameDirectoryManager {
         journal.phase = JournalPhase::Cleaning;
         write_atomic_file(&journal_path, &serde_json::to_vec_pretty(&journal)?)?;
 
+        if let Some(cb) = progress_cb {
+            cb(DirectoryMoveProgress {
+                phase: DirectoryMovePhase::Cleaning,
+                files_completed: total_files,
+                total_files,
+                bytes_completed: total_bytes,
+                total_bytes,
+                current_file: None,
+                percent: 99.0,
+            });
+        }
+
         let _ = fs::remove_file(target.join(STAGING_MARKER_FILENAME));
         let _ = fs::remove_file(target.join(MOVE_RECEIPT_FILENAME));
-        let _ = fs::remove_dir_all(source);
+        let source_to_remove = source.to_path_buf();
+        let _ = tokio::task::spawn_blocking(move || fs::remove_dir_all(&source_to_remove)).await;
         let _ = fs::remove_file(&journal_path);
 
         if let Some(cb) = progress_cb {

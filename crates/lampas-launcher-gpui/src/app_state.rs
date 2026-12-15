@@ -173,14 +173,16 @@ impl LauncherApp {
 
         let mods_search_input = cx.new(|cx| {
             let app_entity = app_weak.clone();
-            MarahaTextInput::new("Search mods, categories…", cx).on_change(move |text, _, cx| {
-                let q = text.to_string();
-                if let Some(app_entity) = app_entity.upgrade() {
-                    app_entity.update(cx, |app, cx| {
-                        app.schedule_mods_search_debounce(q.clone(), cx);
-                    });
-                }
-            })
+            MarahaTextInput::new("Search mods, categories…", cx)
+                .with_plain_sans()
+                .on_change(move |text, _, cx| {
+                    let q = text.to_string();
+                    if let Some(app_entity) = app_entity.upgrade() {
+                        app_entity.update(cx, |app, cx| {
+                            app.schedule_mods_search_debounce(q.clone(), cx);
+                        });
+                    }
+                })
         });
 
         let portal_url_input = cx.new(|cx| {

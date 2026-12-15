@@ -53,12 +53,8 @@ pub fn render_mods_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
             .text_color(if active { rgb(BONE) } else { rgb(ASH) })
             .hover(|s| s.text_color(rgb(BONE)))
             .font_family(FONT_SANS)
-            .font_weight(if active {
-                FontWeight::BOLD
-            } else {
-                FontWeight::MEDIUM
-            })
-            .text_size(px(13.0))
+            .font_weight(FontWeight::NORMAL)
+            .text_size(px(14.0))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.mods_filter = f;
@@ -122,14 +118,15 @@ pub fn render_mods_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                         .child(
                             div()
                                 .font_family(FONT_DISPLAY)
-                                .text_size(px(26.0))
+                                .text_size(px(32.0))
+                                .line_height(px(35.2))
                                 .text_color(rgb(BONE))
                                 .child("Mods"),
                         )
                         .child(
                             div()
                                 .font_family(FONT_SANS)
-                                .text_size(px(13.0))
+                                .text_size(px(14.0))
                                 .text_color(rgb(ASH))
                                 .child("Turn optional mods on or off, and add your own. Mods you add stay when the pack updates."),
                         ),
@@ -202,7 +199,7 @@ pub fn render_mods_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                 .gap_2()
                                 .child(
                                     div()
-                                        .font_family(FONT_MONO)
+                                        .font_family(FONT_SANS)
                                         .text_size(px(11.0))
                                         .text_color(rgb(ASH))
                                         .child("INSTALLED MODS"),
@@ -305,14 +302,14 @@ pub fn render_mods_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                         .child(
                                             div()
                                                 .font_family(FONT_SANS)
-                                                .text_size(px(13.0))
+                                                .text_size(px(14.0))
                                                 .text_color(rgb(BONE))
                                                 .child(drop_title),
                                         )
                                         .child(
                                             div()
                                                 .font_family(FONT_SANS)
-                                                .text_size(px(11.0))
+                                                .text_size(px(12.0))
                                                 .text_color(rgb(ASH))
                                                 .child(drop_hint),
                                         ),
@@ -570,8 +567,9 @@ fn render_mod_slot(
                                                 .py_0p5()
                                                 .border_1()
                                                 .border_color(rgba(HAIRLINE))
-                                                .font_family(FONT_MONO)
-                                                .text_size(px(9.0))
+                                                .font_family(FONT_SANS)
+                                                .text_size(px(11.0))
+                                                .line_height(px(15.0))
                                                 .text_color(if is_custom {
                                                     rgb(GILT)
                                                 } else {

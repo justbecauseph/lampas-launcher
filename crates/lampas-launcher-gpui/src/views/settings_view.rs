@@ -23,12 +23,8 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
             .text_color(if active { rgb(BONE) } else { rgb(ASH) })
             .hover(|s| s.text_color(rgb(BONE)))
             .font_family(FONT_SANS)
-            .font_weight(if active {
-                FontWeight::BOLD
-            } else {
-                FontWeight::MEDIUM
-            })
-            .text_size(px(13.0))
+            .font_weight(FontWeight::NORMAL)
+            .text_size(px(14.0))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.apply_settings_patch(
@@ -66,8 +62,8 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                     .child(
                         div()
                             .font_family(FONT_SANS)
-                            .font_weight(FontWeight::BOLD)
-                            .text_size(px(13.0))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_size(px(14.0))
                             .text_color(rgb(BONE))
                             .child(title),
                     )
@@ -169,14 +165,15 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                         .child(
                             div()
                                 .font_family(FONT_DISPLAY)
-                                .text_size(px(26.0))
+                                .text_size(px(32.0))
+                                .line_height(px(35.2))
                                 .text_color(rgb(BONE))
                                 .child("Settings"),
                         )
                         .child(
                             div()
                                 .font_family(FONT_SANS)
-                                .text_size(px(13.0))
+                                .text_size(px(14.0))
                                 .text_color(rgb(ASH))
                                 .child("Changes save automatically."),
                         ),
@@ -186,9 +183,9 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                         div()
                             .id("settings-saved")
                             .flex_shrink_0()
-                            .font_family(FONT_MONO)
-                            .text_size(px(11.0))
-                            .text_color(rgb(MIASMA))
+                            .font_family(FONT_SANS)
+                            .text_size(px(14.0))
+                            .text_color(rgb(GILT))
                             .child("Saved"),
                     )
                 }),
@@ -248,15 +245,15 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                                 .child(
                                     div()
                                         .font_family(FONT_SANS)
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::NORMAL)
+                                        .text_size(px(14.0))
                                         .text_color(rgb(BONE))
                                         .child("Memory (RAM)"),
                                 )
                                 .child(
                                     div()
                                         .font_family(FONT_MONO)
-                                        .text_size(px(12.0))
+                                        .text_size(px(13.0))
                                         .text_color(rgb(BONE))
                                         .child(format!("{ram} GB")),
                                 ),
@@ -265,7 +262,7 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                         .child(
                             div()
                                 .font_family(FONT_SANS)
-                                .text_size(px(12.0))
+                                .text_size(px(13.0))
                                 .text_color(rgb(ASH))
                                 .child("6–8 GB suits most computers. Don't use more than half of your computer's memory."),
                         ),
@@ -281,8 +278,8 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                         .child(
                             div()
                                 .font_family(FONT_SANS)
-                                .font_weight(FontWeight::BOLD)
-                                .text_size(px(13.0))
+                                .font_weight(FontWeight::NORMAL)
+                                .text_size(px(14.0))
                                 .text_color(rgb(BONE))
                                 .child("Game folder"),
                         )
@@ -305,7 +302,7 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                                         .border_1()
                                         .border_color(rgba(HAIRLINE))
                                         .font_family(FONT_MONO)
-                                        .text_size(px(12.0))
+                                        .text_size(px(13.0))
                                         .text_color(rgb(ASH))
                                         .overflow_hidden()
                                         .whitespace_nowrap()
@@ -540,8 +537,8 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                             .child(
                                 div()
                                     .font_family(FONT_SANS)
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_size(px(14.0))
                                     .text_color(rgb(BONE))
                                     .child("Pack version"),
                             )
@@ -558,7 +555,7 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                             .child(
                                 div()
                                     .font_family(FONT_SANS)
-                                    .text_size(px(12.0))
+                                    .text_size(px(13.0))
                                     .text_color(rgb(ASH))
                                     .child("Beta and Dev get changes early and can break."),
                             ),
@@ -589,8 +586,8 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                             .child(
                                 div()
                                     .font_family(FONT_SANS)
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_size(px(14.0))
                                     .text_color(rgb(BONE))
                                     .child("Custom Java arguments"),
                             )
@@ -651,7 +648,7 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                             .child(
                                 div()
                                     .font_family(FONT_SANS)
-                                    .text_size(px(12.0))
+                                    .text_size(px(13.0))
                                     .text_color(rgb(ASH))
                                     .child("For advanced users. Added after the launcher's own settings. Put quotes around values with spaces."),
                             ),
@@ -667,8 +664,8 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                             .child(
                                 div()
                                     .font_family(FONT_SANS)
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_size(px(14.0))
                                     .text_color(rgb(BONE))
                                     .child("Lampas website address"),
                             )
@@ -704,7 +701,7 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                             .child(
                                 div()
                                     .font_family(FONT_SANS)
-                                    .text_size(px(12.0))
+                                    .text_size(px(13.0))
                                     .text_color(rgb(ASH))
                                     .child("Used for sign-in and pack updates. Only change this if the Lampas team asks you to."),
                             ),
@@ -746,8 +743,8 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                         .border_color(rgba(HAIRLINE))
                         .flex()
                         .gap_4()
-                        .font_family(FONT_MONO)
-                        .text_size(px(11.0))
+                        .font_family(FONT_SANS)
+                        .text_size(px(13.0))
                         .text_color(rgb(ASH))
                         .child(
                             div()
@@ -803,14 +800,14 @@ fn about_row(label: &'static str, value: String) -> impl IntoElement {
         .child(
             div()
                 .font_family(FONT_SANS)
-                .text_size(px(13.0))
+                .text_size(px(14.0))
                 .text_color(rgb(ASH))
                 .child(label),
         )
         .child(
             div()
                 .font_family(FONT_MONO)
-                .text_size(px(12.0))
+                .text_size(px(13.0))
                 .text_color(rgb(BONE))
                 .child(value),
         )

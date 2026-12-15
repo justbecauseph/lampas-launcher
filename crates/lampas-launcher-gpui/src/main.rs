@@ -21,9 +21,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    App, AppContext, Bounds, Context, Global, QuitMode, TitlebarOptions, Window, WindowBounds,
-    WindowControlArea, WindowHandle, WindowOptions, WindowVisibility, div, prelude::*, px, rgb,
-    rgba, size,
+    App, AppContext, Bounds, Context, FontWeight, Global, QuitMode, TitlebarOptions, Window,
+    WindowBounds, WindowControlArea, WindowHandle, WindowOptions, WindowVisibility, div,
+    prelude::*, px, rgb, rgba, size,
 };
 use gpui_platform::application;
 use lampas_launcher_core::types::{LAUNCHER_VERSION, SelectedChannel, SyncStatus};
@@ -36,7 +36,8 @@ use crate::backend_bridge::{LauncherBackend, LiveBackend, MockBackend};
 use crate::fonts::FontCheckResult;
 use crate::gpui_tokio::Tokio;
 use crate::theme::{
-    ASH, BONE, DUSK_RAISED, FONT_DISPLAY, FONT_MONO, GILT, HAIRLINE, MIASMA, VAULT, VAULT_DEEP,
+    ASH, BONE, DUSK_RAISED, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, HAIRLINE, MIASMA,
+    MIASMA_DEEP, VAULT, VAULT_DEEP,
 };
 use crate::tray::{TrayEvent, TrayHost};
 use crate::views::{
@@ -268,6 +269,7 @@ fn render_titlebar(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl Int
         .items_center()
         .justify_center()
         .text_color(rgb(ASH))
+        .text_size(px(11.0))
         .hover(|s| s.bg(rgb(DUSK_RAISED)).text_color(rgb(BONE)))
         .cursor_pointer()
         .on_click(move |_, window, cx| {
@@ -312,24 +314,28 @@ fn render_titlebar(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl Int
                 )
                 .child(
                     div()
-                        .px_2()
-                        .py_0p5()
+                        .px(px(7.0))
+                        .py(px(1.0))
                         .border_1()
                         .border_color(rgba(HAIRLINE))
                         .font_family(FONT_MONO)
-                        .text_size(px(10.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(11.0))
+                        .line_height(px(16.0))
                         .text_color(rgb(ASH))
                         .child(format!("v{LAUNCHER_VERSION}")),
                 )
                 .when_some(channel_badge, |row, ch| {
                     row.child(
                         div()
-                            .px_2()
-                            .py_0p5()
+                            .px(px(7.0))
+                            .py(px(1.0))
                             .border_1()
-                            .border_color(rgb(GILT))
+                            .border_color(rgba(0xe2b45c80))
                             .font_family(FONT_MONO)
-                            .text_size(px(10.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(px(11.0))
+                            .line_height(px(16.0))
                             .text_color(rgb(GILT))
                             .child(ch),
                     )
@@ -337,12 +343,14 @@ fn render_titlebar(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl Int
                 .when(updates_off, |row| {
                     row.child(
                         div()
-                            .px_2()
-                            .py_0p5()
+                            .px(px(7.0))
+                            .py(px(1.0))
                             .border_1()
-                            .border_color(rgb(MIASMA))
+                            .border_color(rgb(MIASMA_DEEP))
                             .font_family(FONT_MONO)
-                            .text_size(px(10.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(px(11.0))
+                            .line_height(px(16.0))
                             .text_color(rgb(MIASMA))
                             .child("Updates off"),
                     )
@@ -350,12 +358,14 @@ fn render_titlebar(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl Int
                 .when_some(game_badge, |row, st| {
                     row.child(
                         div()
-                            .px_2()
-                            .py_0p5()
+                            .px(px(7.0))
+                            .py(px(1.0))
                             .border_1()
-                            .border_color(rgb(MIASMA))
+                            .border_color(rgba(HAIRLINE))
                             .font_family(FONT_MONO)
-                            .text_size(px(10.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(px(11.0))
+                            .line_height(px(16.0))
                             .text_color(rgb(MIASMA))
                             .child(st),
                     )
@@ -375,6 +385,7 @@ fn render_titlebar(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl Int
                         .items_center()
                         .justify_center()
                         .text_color(rgb(ASH))
+                        .text_size(px(11.0))
                         .hover(|s| s.bg(rgb(DUSK_RAISED)).text_color(rgb(BONE)))
                         .cursor_pointer()
                         .window_control_area(WindowControlArea::Max)
@@ -392,6 +403,7 @@ fn render_titlebar(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl Int
                         .items_center()
                         .justify_center()
                         .text_color(rgb(ASH))
+                        .text_size(px(11.0))
                         .hover(|s| s.bg(rgb(MIASMA)).text_color(rgb(VAULT_DEEP)))
                         .cursor_pointer()
                         .window_control_area(WindowControlArea::Close)
@@ -421,6 +433,7 @@ impl Render for LauncherApp {
             .relative()
             .size_full()
             .bg(rgb(VAULT))
+            .font_family(FONT_SANS)
             .text_color(rgb(BONE))
             .flex()
             .flex_col()
@@ -455,6 +468,7 @@ impl Render for LauncherApp {
 
 struct CliArgs {
     benchmark: Option<BenchmarkConfig>,
+    capture_move_motion: Option<PathBuf>,
     initial_view: ActiveView,
     use_mock: bool,
     smoke_tray_test: bool,
@@ -467,6 +481,7 @@ fn parse_cli_args() -> CliArgs {
     let mut args = std::env::args().skip(1).peekable();
     let has_cli_flags = args.peek().is_some();
     let mut report_path: Option<PathBuf> = None;
+    let mut capture_move_motion: Option<PathBuf> = None;
     let mut screenshot_dir = default_screenshot_dir();
     let mut initial_view = ActiveView::Play;
     let mut use_mock = false;
@@ -486,6 +501,13 @@ fn parse_cli_args() -> CliArgs {
                 use_mock = true;
                 if let Some(p) = args.next() {
                     report_path = Some(PathBuf::from(p));
+                }
+            }
+            "--capture-move-motion" => {
+                use_mock = true;
+                initial_view = ActiveView::Settings;
+                if let Some(p) = args.next() {
+                    capture_move_motion = Some(PathBuf::from(p));
                 }
             }
             "--smoke-tray-test" => {
@@ -521,6 +543,7 @@ fn parse_cli_args() -> CliArgs {
     });
     CliArgs {
         benchmark,
+        capture_move_motion,
         initial_view,
         use_mock,
         smoke_tray_test,
@@ -615,19 +638,22 @@ fn main() {
     }
 
     let benchmark = cli.benchmark;
+    let capture_move_motion = cli.capture_move_motion;
     let initial_view = cli.initial_view;
     let use_mock = cli.use_mock;
     let smoke_tray_test = cli.smoke_tray_test;
-    let show_fatal_dialogs = !smoke_tray_test && benchmark.is_none();
+    let show_fatal_dialogs =
+        !smoke_tray_test && benchmark.is_none() && capture_move_motion.is_none();
 
-    let _single_instance_guard = if !use_mock && benchmark.is_none() && !smoke_tray_test {
-        match single_instance::acquire_or_activate() {
-            single_instance::SingleInstanceOutcome::Primary(guard) => Some(guard),
-            single_instance::SingleInstanceOutcome::ActivatedExisting => return,
-        }
-    } else {
-        None
-    };
+    let _single_instance_guard =
+        if !use_mock && benchmark.is_none() && !smoke_tray_test && capture_move_motion.is_none() {
+            match single_instance::acquire_or_activate() {
+                single_instance::SingleInstanceOutcome::Primary(guard) => Some(guard),
+                single_instance::SingleInstanceOutcome::ActivatedExisting => return,
+            }
+        } else {
+            None
+        };
 
     let live_backend: Option<Arc<dyn LauncherBackend>> = if use_mock {
         None
@@ -740,7 +766,7 @@ fn main() {
             .detach();
 
             // App-level lifecycle watcher (15s game-start tray/close, auto-restore on exit, tooltip)
-            if benchmark.is_none() && !smoke_tray_test {
+            if benchmark.is_none() && !smoke_tray_test && capture_move_motion.is_none() {
                 cx.spawn({
                     let ctrl = Rc::clone(&ctrl);
                     let backend = Arc::clone(&backend);
@@ -821,6 +847,170 @@ fn main() {
                 .detach();
             }
 
+            // Automated --capture-move-motion
+            if let Some(out_dir) = capture_move_motion {
+                cx.spawn({
+                    let ctrl = Rc::clone(&ctrl);
+                    async move |cx| {
+                        let _ = std::fs::create_dir_all(&out_dir);
+                        let reduced_motion = crate::utils::prefers_reduced_motion();
+                        let t0 = Instant::now();
+                        let mut frames = Vec::new();
+
+                        cx.background_executor()
+                            .timer(Duration::from_millis(350))
+                            .await;
+
+                        let before_path = out_dir.join("frame-00-before.png");
+                        let before_dims = win_metrics::capture_process_window_png(&before_path).ok();
+                        frames.push(serde_json::json!({
+                            "name": "frame-00-before.png",
+                            "label": "before",
+                            "elapsed_ms": t0.elapsed().as_millis() as u64,
+                            "dimensions": before_dims,
+                        }));
+
+                        cx.update(|cx| {
+                            if let Some(w) = ctrl.borrow().active_window {
+                                let _ = w.update(cx, |app, _, cx| {
+                                    app.confirm_move_directory(
+                                        r"D:\Games\Lampas2".to_string(),
+                                        cx,
+                                    );
+                                });
+                            }
+                        });
+
+                        let capture_frame =
+                            |file_name: &str, label: &str, frames: &mut Vec<serde_json::Value>| {
+                                let path = out_dir.join(file_name);
+                                let dims = win_metrics::capture_process_window_png(&path).ok();
+                                frames.push(serde_json::json!({
+                                    "name": file_name,
+                                    "label": label,
+                                    "elapsed_ms": t0.elapsed().as_millis() as u64,
+                                    "dimensions": dims,
+                                }));
+                            };
+
+                        cx.background_executor()
+                            .timer(Duration::from_millis(90))
+                            .await;
+                        capture_frame("frame-01-preparing-start.png", "preparing-start", &mut frames);
+
+                        cx.background_executor()
+                            .timer(Duration::from_millis(240))
+                            .await;
+                        capture_frame("frame-02-preparing-mid.png", "preparing-mid", &mut frames);
+
+                        cx.background_executor()
+                            .timer(Duration::from_millis(240))
+                            .await;
+                        capture_frame("frame-03-preparing-late.png", "preparing-late", &mut frames);
+
+                        // Wait for Moving phase
+                        for _ in 0..80 {
+                            let is_moving = cx.update(|cx| {
+                                ctrl.borrow()
+                                    .active_window
+                                    .and_then(|w| {
+                                        w.read_with(cx, |app, _| {
+                                            matches!(
+                                                app.active_modal,
+                                                Some(app_state::ActiveModal::MoveDir {
+                                                    progress: Some(ref p),
+                                                    ..
+                                                }) if p.phase == lampas_launcher_core::types::DirectoryMovePhase::Moving
+                                            )
+                                        })
+                                        .ok()
+                                    })
+                                    .unwrap_or(false)
+                            });
+                            if is_moving {
+                                break;
+                            }
+                            cx.background_executor()
+                                .timer(Duration::from_millis(40))
+                                .await;
+                        }
+                        capture_frame("frame-04-moving-early.png", "moving-early", &mut frames);
+
+                        cx.background_executor()
+                            .timer(Duration::from_millis(450))
+                            .await;
+                        capture_frame("frame-05-moving-late.png", "moving-late", &mut frames);
+
+                        // Wait for Cleaning phase
+                        for _ in 0..80 {
+                            let is_cleaning = cx.update(|cx| {
+                                ctrl.borrow()
+                                    .active_window
+                                    .and_then(|w| {
+                                        w.read_with(cx, |app, _| {
+                                            matches!(
+                                                app.active_modal,
+                                                Some(app_state::ActiveModal::MoveDir {
+                                                    progress: Some(ref p),
+                                                    ..
+                                                }) if p.phase == lampas_launcher_core::types::DirectoryMovePhase::Cleaning
+                                            )
+                                        })
+                                        .ok()
+                                    })
+                                    .unwrap_or(false)
+                            });
+                            if is_cleaning {
+                                break;
+                            }
+                            cx.background_executor()
+                                .timer(Duration::from_millis(40))
+                                .await;
+                        }
+                        capture_frame("frame-06-cleaning.png", "cleaning", &mut frames);
+
+                        // Wait for modal to settle
+                        for _ in 0..80 {
+                            let settled = cx.update(|cx| {
+                                ctrl.borrow()
+                                    .active_window
+                                    .and_then(|w| w.read_with(cx, |app, _| app.active_modal.is_none()).ok())
+                                    .unwrap_or(false)
+                            });
+                            if settled {
+                                break;
+                            }
+                            cx.background_executor()
+                                .timer(Duration::from_millis(40))
+                                .await;
+                        }
+                        cx.background_executor()
+                            .timer(Duration::from_millis(80))
+                            .await;
+                        capture_frame("frame-07-settled.png", "settled", &mut frames);
+
+                        let report = serde_json::json!({
+                            "mode": if reduced_motion { "reduced" } else { "normal" },
+                            "reduced_motion": reduced_motion,
+                            "frames": frames,
+                        });
+                        let _ = std::fs::write(
+                            out_dir.join("report.json"),
+                            serde_json::to_string_pretty(&report).unwrap_or_default(),
+                        );
+
+                        cx.update(|cx| {
+                            if let Some(w) = ctrl.borrow().active_window {
+                                let _ = w.update(cx, |_, window, _| {
+                                    window.remove_window();
+                                });
+                            }
+                        });
+                    }
+                })
+                .detach();
+            }
+
             // Automated --smoke-tray-test
             if smoke_tray_test {
                 cx.spawn({
@@ -846,6 +1036,7 @@ fn main() {
                             let c = ctrl.borrow();
                             assert!(c.in_tray, "Expected in_tray == true");
                             assert!(c.tray.is_visible(), "Expected tray.is_visible() == true");
+                            assert!(c.tray.has_valid_icon(), "Expected valid non-null tray HICON");
                             assert!(cx.windows().is_empty(), "Expected cx.windows().is_empty()");
                             c.tray.tray_hwnd()
                         });
