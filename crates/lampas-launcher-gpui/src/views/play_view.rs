@@ -6,13 +6,17 @@ use gpui::{
 };
 use lampas_launcher_core::types::{MinecraftServerState, SyncProgress, SyncStatus};
 
+use crate::action_guard::{
+    PlayButtonDisplay, is_active_sync_status, open_location_key, open_url_key, resolve_play_button,
+};
 use crate::app_state::{ActiveView, LauncherApp};
 use crate::assets::{
     ICON_EXTERNAL_OPEN, ICON_HERO_STARS, hero_mist_fast_image, hero_mist_slow_image, icon_svg,
 };
 use crate::theme::{
-    ASH, BONE, DUSK, EMBER, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, GILT_BRIGHT, HAIRLINE,
-    MIASMA, MIASMA_DEEP, VAULT, VAULT_DEEP, btn_secondary, maraha_progress_bar,
+    ASH, BONE, ButtonVisual, DUSK, EMBER, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, GILT_BRIGHT,
+    HAIRLINE, MIASMA, MIASMA_DEEP, VAULT, VAULT_DEEP, btn_secondary_state, busy_dot,
+    maraha_progress_bar,
 };
 use crate::utils::{display_game_dir, prefers_reduced_motion};
 
@@ -71,14 +75,8 @@ pub(crate) fn describe_sync_progress(prog: &SyncProgress) -> String {
 
 pub fn render_play_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl IntoElement {
     let pct = app.sync_progress.percent.clamp(0.0, 100.0);
-    let is_syncing = matches!(
-        app.sync_progress.status,
-        SyncStatus::Checking
-            | SyncStatus::Downloading
-            | SyncStatus::Verifying
-            | SyncStatus::Staging
-            | SyncStatus::Repairing
-    );
+    let is_syncing =
+        app.actions.is_sync_or_launch_active() || is_active_sync_status(app.sync_progress.status);
 
     let (dot_color, dot_ring, state_color, presence_label) = if app.user.is_none() {
         (MIASMA, false, MIASMA, "Status unknown")
@@ -419,24 +417,38 @@ pub fn render_play_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                         .flex()
                                         .items_stretch()
                                         .gap(px(10.0))
-                                        .child(render_play_button(app, is_syncing, cx))
+                                        .child(render_play_button(app, reduced_motion, cx))
                                         .when(app.game_running, |row| {
-                                            row.child(
-                                                div()
-                                                    .id("btn-stop-game")
-                                                    .h(px(52.0))
-                                                    .px(px(24.0))
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .border_1()
-                                                    .border_color(rgb(MIASMA_DEEP))
-                                                    .bg(rgba(0x00000000))
-                                                    .text_color(rgb(MIASMA))
-                                                    .font_family(FONT_SANS)
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_size(px(14.0))
-                                                    .whitespace_nowrap()
+                                            let stopping = app.actions.stopping_game;
+                                            let stop_btn = div()
+                                                .id("btn-stop-game")
+                                                .h(px(52.0))
+                                                .px(px(24.0))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .gap(px(8.0))
+                                                .border_1()
+                                                .border_color(rgb(MIASMA_DEEP))
+                                                .bg(rgba(0x00000000))
+                                                .text_color(rgb(MIASMA))
+                                                .font_family(FONT_SANS)
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_size(px(14.0))
+                                                .whitespace_nowrap();
+                                            let stop_btn = if stopping {
+                                                stop_btn
+                                                    .opacity(0.65)
+                                                    .cursor_default()
+                                                    .child(busy_dot(
+                                                        "btn-stop-game-busy-dot",
+                                                        8.0,
+                                                        MIASMA,
+                                                        reduced_motion,
+                                                    ))
+                                                    .child("Stopping…")
+                                            } else {
+                                                stop_btn
                                                     .cursor_pointer()
                                                     .hover(|s| {
                                                         s.border_color(rgb(MIASMA))
@@ -447,12 +459,9 @@ pub fn render_play_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.trigger_stop_game(cx);
                                                     }))
-                                                    .child(if app.stopping_game {
-                                                        "Stopping…"
-                                                    } else {
-                                                        "Stop"
-                                                    }),
-                                            )
+                                                    .child("Stop")
+                                            };
+                                            row.child(stop_btn)
                                         }),
                                 )
                                 .when(is_syncing, |el| {
@@ -552,9 +561,10 @@ pub fn render_play_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                                         .items_center()
                                                         .gap_2()
                                                         .child(
-                                                            btn_secondary(
+                                                            btn_secondary_state(
                                                                 "btn-err-logs",
                                                                 "View logs",
+                                                                ButtonVisual::Enabled,
                                                             )
                                                             .on_click(cx.listener(
                                                                 |this, _, _, cx| {
@@ -565,19 +575,34 @@ pub fn render_play_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                                             )),
                                                         )
                                                         .when(app.launch_error_can_repair, |row| {
-                                                            row.child(
-                                                                btn_secondary(
-                                                                    "btn-err-repair",
-                                                                    "Repair and try again",
-                                                                )
-                                                                .on_click(cx.listener(
+                                                            let repair_busy = app
+                                                                .actions
+                                                                .is_global_mutation_busy(
+                                                                    app.game_running,
+                                                                    app.is_operation_busy,
+                                                                );
+                                                            let state = if repair_busy {
+                                                                ButtonVisual::Disabled
+                                                            } else {
+                                                                ButtonVisual::Enabled
+                                                            };
+                                                            let btn = btn_secondary_state(
+                                                                "btn-err-repair",
+                                                                "Repair and try again",
+                                                                state,
+                                                            );
+                                                            let btn = if !repair_busy {
+                                                                btn.on_click(cx.listener(
                                                                     |this, _, _, cx| {
                                                                         this.trigger_launch(
                                                                             true, cx,
                                                                         );
                                                                     },
-                                                                )),
-                                                            )
+                                                                ))
+                                                            } else {
+                                                                btn
+                                                            };
+                                                            row.child(btn)
                                                         }),
                                                 ),
                                         )
@@ -592,13 +617,22 @@ pub fn render_play_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                         .font_family(FONT_SANS)
                                         .text_size(px(14.0))
                                         .child(div().text_color(rgb(ASH)).child("New here?"))
-                                        .child(
-                                            div()
+                                        .child({
+                                            let wiki_url = "https://wiki.lampas.town/";
+                                            let wiki_pending = app
+                                                .actions
+                                                .is_open_pending(&open_url_key(wiki_url));
+                                            let lnk = div()
                                                 .id("lnk-play-wiki")
                                                 .text_color(rgb(BONE))
                                                 .border_b_1()
-                                                .border_color(rgba(HAIRLINE))
-                                                .hover(|s| {
+                                                .border_color(rgba(HAIRLINE));
+                                            if wiki_pending {
+                                                lnk.opacity(0.55)
+                                                    .cursor_default()
+                                                    .child("Opening wiki…")
+                                            } else {
+                                                lnk.hover(|s| {
                                                     s.text_color(rgb(GILT)).border_color(rgb(GILT))
                                                 })
                                                 .cursor_pointer()
@@ -608,8 +642,9 @@ pub fn render_play_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                                         cx,
                                                     );
                                                 }))
-                                                .child("Read the player wiki"),
-                                        ),
+                                                .child("Read the player wiki")
+                                            }
+                                        }),
                                 ),
                         ),
                 ),
@@ -672,20 +707,28 @@ pub fn render_play_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                 .text_color(rgb(BONE))
                                 .child(folder_display),
                         )
-                        .child(
-                            div()
-                                .id("btn-play-open-dir")
-                                .flex_shrink_0()
-                                .p_1()
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.open_known_location(
-                                        lampas_launcher_core::types::KnownLocationId::GameDir,
-                                        cx,
-                                    );
-                                }))
-                                .child(icon_svg(ICON_EXTERNAL_OPEN, 14.0, ASH)),
-                        ),
+                        .child({
+                            let dir_pending = app.actions.is_open_pending(open_location_key(
+                                lampas_launcher_core::types::KnownLocationId::GameDir,
+                            ));
+                            let btn = div().id("btn-play-open-dir").flex_shrink_0().p_1();
+                            if dir_pending {
+                                btn.opacity(0.45).cursor_default().child(icon_svg(
+                                    ICON_EXTERNAL_OPEN,
+                                    14.0,
+                                    ASH,
+                                ))
+                            } else {
+                                btn.cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_known_location(
+                                            lampas_launcher_core::types::KnownLocationId::GameDir,
+                                            cx,
+                                        );
+                                    }))
+                                    .child(icon_svg(ICON_EXTERNAL_OPEN, 14.0, ASH))
+                            }
+                        }),
                 )
                 .child(
                     div()
@@ -709,11 +752,19 @@ pub fn render_play_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
 
 fn render_play_button(
     app: &LauncherApp,
-    is_syncing: bool,
+    reduced_motion: bool,
     cx: &mut Context<LauncherApp>,
 ) -> impl IntoElement {
-    if app.game_running {
-        return div()
+    let display = resolve_play_button(
+        app.user.is_some(),
+        app.game_running,
+        app.is_operation_busy,
+        &app.sync_progress,
+        &app.actions,
+    );
+
+    match display {
+        PlayButtonDisplay::Playing => div()
             .id("btn-play")
             .flex_1()
             .h(px(52.0))
@@ -730,19 +781,8 @@ fn render_play_button(
             .font_weight(FontWeight::BOLD)
             .text_size(px(20.0))
             .cursor_default()
-            .child("Playing");
-    }
-
-    if is_syncing {
-        let label = match app.sync_progress.status {
-            SyncStatus::Checking => "Checking for updates…",
-            SyncStatus::Downloading => "Downloading…",
-            SyncStatus::Verifying => "Checking files…",
-            SyncStatus::Staging => "Installing…",
-            SyncStatus::Repairing => "Repairing…",
-            _ => "Updating…",
-        };
-        return div()
+            .child("Playing"),
+        PlayButtonDisplay::Busy(label) => div()
             .id("btn-play")
             .flex_1()
             .h(px(52.0))
@@ -755,49 +795,56 @@ fn render_play_button(
             .border_1()
             .border_color(rgb(GILT))
             .bg(rgb(GILT))
-            .opacity(0.7)
+            .opacity(0.72)
             .text_color(rgb(VAULT))
             .font_family(FONT_SANS)
             .font_weight(FontWeight::BOLD)
             .text_size(px(20.0))
-            .child(
-                div()
-                    .size(px(9.0))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(rgb(VAULT)),
-            )
-            .child(label);
+            .cursor_default()
+            .child(busy_dot("btn-play-busy-dot", 9.0, VAULT, reduced_motion))
+            .child(label),
+        PlayButtonDisplay::Disabled(label) => div()
+            .id("btn-play")
+            .flex_1()
+            .h(px(52.0))
+            .min_w(px(170.0))
+            .px(px(40.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .border_1()
+            .border_color(rgb(GILT))
+            .bg(rgb(GILT))
+            .opacity(0.45)
+            .text_color(rgb(VAULT))
+            .font_family(FONT_SANS)
+            .font_weight(FontWeight::BOLD)
+            .text_size(px(20.0))
+            .cursor_default()
+            .child(label),
+        PlayButtonDisplay::Ready(label) => div()
+            .id("btn-play")
+            .flex_1()
+            .h(px(52.0))
+            .min_w(px(170.0))
+            .px(px(40.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .border_1()
+            .border_color(rgb(GILT))
+            .bg(rgb(GILT))
+            .hover(|s| s.bg(rgb(GILT_BRIGHT)).border_color(rgb(GILT_BRIGHT)))
+            .active(|s| s.opacity(0.92))
+            .text_color(rgb(VAULT))
+            .font_family(FONT_SANS)
+            .font_weight(FontWeight::BOLD)
+            .text_size(px(20.0))
+            .cursor_pointer()
+            .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                let force_repair = event.modifiers().shift || event.modifiers().control;
+                this.trigger_launch(force_repair, cx);
+            }))
+            .child(label),
     }
-
-    let label = if app.user.is_none() {
-        "Sign in to play"
-    } else {
-        "Play"
-    };
-
-    div()
-        .id("btn-play")
-        .flex_1()
-        .h(px(52.0))
-        .min_w(px(170.0))
-        .px(px(40.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .border_1()
-        .border_color(rgb(GILT))
-        .bg(rgb(GILT))
-        .hover(|s| s.bg(rgb(GILT_BRIGHT)).border_color(rgb(GILT_BRIGHT)))
-        .active(|s| s.opacity(0.92))
-        .text_color(rgb(VAULT))
-        .font_family(FONT_SANS)
-        .font_weight(FontWeight::BOLD)
-        .text_size(px(20.0))
-        .cursor_pointer()
-        .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
-            let force_repair = event.modifiers().shift || event.modifiers().control;
-            this.trigger_launch(force_repair, cx);
-        }))
-        .child(label)
 }

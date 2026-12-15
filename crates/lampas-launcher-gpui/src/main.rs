@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod action_guard;
 mod app_state;
 mod assets;
 mod backend_bridge;
@@ -28,6 +29,7 @@ use gpui::{
 use gpui_platform::application;
 use lampas_launcher_core::types::{LAUNCHER_VERSION, SelectedChannel, SyncStatus};
 
+use crate::action_guard::is_active_sync_status;
 use crate::app_state::{ActiveView, BenchmarkConfig, LauncherApp};
 use crate::assets::{
     apply_windows_window_icon, hwnd_from_window, is_window_iconic, show_or_hide_hwnd,
@@ -242,16 +244,12 @@ fn render_titlebar(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl Int
         SelectedChannel::Dev => Some("Dev"),
     };
     let updates_off = app.settings.no_sync == Some(true);
-    let is_syncing = matches!(
-        app.sync_progress.status,
-        SyncStatus::Checking
-            | SyncStatus::Downloading
-            | SyncStatus::Verifying
-            | SyncStatus::Staging
-            | SyncStatus::Repairing
-    );
+    let is_syncing =
+        app.actions.is_sync_or_launch_active() || is_active_sync_status(app.sync_progress.status);
     let game_badge = if app.game_running {
         Some("Playing")
+    } else if app.actions.launching && app.sync_progress.status == SyncStatus::Staging {
+        Some("Starting")
     } else if is_syncing {
         Some("Updating")
     } else {

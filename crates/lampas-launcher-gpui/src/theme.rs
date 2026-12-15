@@ -1,11 +1,12 @@
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, Div, ElementId, FontWeight, Stateful, div, ease_in_out, prelude::*,
-    px, rgb, rgba,
+    Animation, AnimationExt, AnyElement, Div, ElementId, FontWeight, SharedString, Stateful, div,
+    ease_in_out, prelude::*, px, rgb, rgba,
 };
 
 use crate::assets::icon_svg;
+use crate::utils::prefers_reduced_motion;
 
 pub const VAULT: u32 = 0x141026;
 pub const VAULT_DEEP: u32 = 0x0d0a18;
@@ -32,87 +33,173 @@ pub fn card() -> Div {
         .border_color(rgba(HAIRLINE))
 }
 
-pub fn btn_primary(id: impl Into<ElementId>, label: impl Into<String>) -> Stateful<Div> {
-    div()
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ButtonVisual {
+    Enabled,
+    Busy,
+    Disabled,
+}
+
+pub fn busy_dot(
+    id: impl Into<ElementId>,
+    size_px: f32,
+    color: u32,
+    reduced_motion: bool,
+) -> AnyElement {
+    let dot = div()
         .id(id.into())
+        .size(px(size_px))
+        .flex_shrink_0()
+        .rounded_full()
+        .border_1()
+        .border_color(rgb(color));
+    if reduced_motion {
+        dot.into_any_element()
+    } else {
+        dot.with_animation(
+            "maraha-busy-dot",
+            Animation::new(Duration::from_millis(900)).repeat(),
+            |el, delta| {
+                let wave = 0.5 - 0.5 * (delta * std::f32::consts::TAU).cos();
+                el.opacity(0.35 + 0.65 * wave)
+            },
+        )
+        .into_any_element()
+    }
+}
+
+pub fn btn_primary_state(
+    id: impl Into<ElementId>,
+    label: impl Into<String>,
+    state: ButtonVisual,
+) -> Stateful<Div> {
+    let id = id.into();
+    let dot_id = SharedString::from(format!("{id:?}-busy-dot"));
+    let base = div()
+        .id(id)
         .h(px(36.0))
         .px(px(18.0))
         .flex()
         .items_center()
         .justify_center()
+        .gap(px(8.0))
         .whitespace_nowrap()
         .flex_shrink_0()
-        .cursor_pointer()
         .bg(rgb(GILT))
-        .hover(|s| s.bg(rgb(GILT_BRIGHT)))
-        .active(|s| s.opacity(0.9))
         .font_family(FONT_SANS)
         .font_weight(FontWeight::MEDIUM)
         .text_size(px(15.0))
-        .text_color(rgb(VAULT))
-        .child(label.into())
+        .text_color(rgb(VAULT));
+    match state {
+        ButtonVisual::Enabled => base
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(GILT_BRIGHT)))
+            .active(|s| s.opacity(0.9))
+            .child(label.into()),
+        ButtonVisual::Busy => base
+            .cursor_default()
+            .opacity(0.72)
+            .child(busy_dot(dot_id, 8.0, VAULT, prefers_reduced_motion()))
+            .child(label.into()),
+        ButtonVisual::Disabled => base.cursor_default().opacity(0.45).child(label.into()),
+    }
 }
 
-pub fn btn_secondary(id: impl Into<ElementId>, label: impl Into<String>) -> Stateful<Div> {
-    div()
-        .id(id.into())
+pub fn btn_secondary_state(
+    id: impl Into<ElementId>,
+    label: impl Into<String>,
+    state: ButtonVisual,
+) -> Stateful<Div> {
+    let id = id.into();
+    let dot_id = SharedString::from(format!("{id:?}-busy-dot"));
+    let base = div()
+        .id(id)
         .h(px(36.0))
         .px(px(16.0))
         .flex()
         .items_center()
         .justify_center()
+        .gap(px(8.0))
         .whitespace_nowrap()
         .flex_shrink_0()
-        .cursor_pointer()
         .border_1()
         .border_color(rgba(HAIRLINE))
         .bg(rgba(0x00000000))
-        .hover(|s| {
-            s.border_color(rgba(0xe2b45c99))
-                .text_color(rgb(GILT_BRIGHT))
-        })
-        .active(|s| s.bg(rgb(VAULT)))
         .font_family(FONT_SANS)
         .font_weight(FontWeight::MEDIUM)
         .text_size(px(14.0))
-        .text_color(rgb(BONE))
-        .child(label.into())
+        .text_color(rgb(BONE));
+    match state {
+        ButtonVisual::Enabled => base
+            .cursor_pointer()
+            .hover(|s| {
+                s.border_color(rgba(0xe2b45c99))
+                    .text_color(rgb(GILT_BRIGHT))
+            })
+            .active(|s| s.bg(rgb(VAULT)))
+            .child(label.into()),
+        ButtonVisual::Busy => base
+            .cursor_default()
+            .opacity(0.72)
+            .child(busy_dot(dot_id, 8.0, BONE, prefers_reduced_motion()))
+            .child(label.into()),
+        ButtonVisual::Disabled => base.cursor_default().opacity(0.45).child(label.into()),
+    }
 }
 
-pub fn btn_danger_sm(id: impl Into<ElementId>, label: impl Into<String>) -> Stateful<Div> {
-    div()
-        .id(id.into())
+pub fn btn_danger_sm_state(
+    id: impl Into<ElementId>,
+    label: impl Into<String>,
+    state: ButtonVisual,
+) -> Stateful<Div> {
+    let id = id.into();
+    let dot_id = SharedString::from(format!("{id:?}-busy-dot"));
+    let base = div()
+        .id(id)
         .h(px(36.0))
         .px(px(16.0))
         .flex()
         .items_center()
         .justify_center()
+        .gap(px(8.0))
         .whitespace_nowrap()
         .flex_shrink_0()
-        .cursor_pointer()
         .border_1()
         .border_color(rgb(MIASMA_DEEP))
         .bg(rgba(0x14102659))
         .text_color(rgb(MIASMA))
-        .hover(|s| {
-            s.border_color(rgb(MIASMA))
-                .bg(rgb(MIASMA))
-                .text_color(rgb(VAULT_DEEP))
-        })
-        .active(|s| s.opacity(0.9))
         .font_family(FONT_SANS)
         .font_weight(FontWeight::MEDIUM)
-        .text_size(px(14.0))
-        .child(label.into())
+        .text_size(px(14.0));
+    match state {
+        ButtonVisual::Enabled => base
+            .cursor_pointer()
+            .hover(|s| {
+                s.border_color(rgb(MIASMA))
+                    .bg(rgb(MIASMA))
+                    .text_color(rgb(VAULT_DEEP))
+            })
+            .active(|s| s.opacity(0.9))
+            .child(label.into()),
+        ButtonVisual::Busy => base
+            .cursor_default()
+            .opacity(0.72)
+            .child(busy_dot(dot_id, 8.0, MIASMA, prefers_reduced_motion()))
+            .child(label.into()),
+        ButtonVisual::Disabled => base.cursor_default().opacity(0.45).child(label.into()),
+    }
 }
 
-pub fn btn_primary_icon(
+pub fn btn_primary_icon_state(
     id: impl Into<ElementId>,
     icon_bytes: &'static [u8],
     label: impl Into<String>,
+    state: ButtonVisual,
 ) -> Stateful<Div> {
-    div()
-        .id(id.into())
+    let id = id.into();
+    let dot_id = SharedString::from(format!("{id:?}-busy-dot"));
+    let base = div()
+        .id(id)
         .h(px(36.0))
         .px(px(18.0))
         .flex()
@@ -121,25 +208,41 @@ pub fn btn_primary_icon(
         .gap(px(8.0))
         .whitespace_nowrap()
         .flex_shrink_0()
-        .cursor_pointer()
         .bg(rgb(GILT))
-        .hover(|s| s.bg(rgb(GILT_BRIGHT)))
-        .active(|s| s.opacity(0.9))
         .font_family(FONT_SANS)
         .font_weight(FontWeight::MEDIUM)
         .text_size(px(15.0))
-        .text_color(rgb(VAULT))
-        .child(icon_svg(icon_bytes, 14.0, VAULT))
-        .child(label.into())
+        .text_color(rgb(VAULT));
+    match state {
+        ButtonVisual::Enabled => base
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(GILT_BRIGHT)))
+            .active(|s| s.opacity(0.9))
+            .child(icon_svg(icon_bytes, 14.0, VAULT))
+            .child(label.into()),
+        ButtonVisual::Busy => base
+            .cursor_default()
+            .opacity(0.72)
+            .child(busy_dot(dot_id, 8.0, VAULT, prefers_reduced_motion()))
+            .child(label.into()),
+        ButtonVisual::Disabled => base
+            .cursor_default()
+            .opacity(0.45)
+            .child(icon_svg(icon_bytes, 14.0, VAULT))
+            .child(label.into()),
+    }
 }
 
-pub fn btn_secondary_icon(
+pub fn btn_secondary_icon_state(
     id: impl Into<ElementId>,
     icon_bytes: &'static [u8],
     label: impl Into<String>,
+    state: ButtonVisual,
 ) -> Stateful<Div> {
-    div()
-        .id(id.into())
+    let id = id.into();
+    let dot_id = SharedString::from(format!("{id:?}-busy-dot"));
+    let base = div()
+        .id(id)
         .h(px(36.0))
         .px(px(16.0))
         .flex()
@@ -148,21 +251,34 @@ pub fn btn_secondary_icon(
         .gap(px(8.0))
         .whitespace_nowrap()
         .flex_shrink_0()
-        .cursor_pointer()
         .border_1()
         .border_color(rgba(HAIRLINE))
         .bg(rgba(0x00000000))
-        .hover(|s| {
-            s.border_color(rgba(0xe2b45c99))
-                .text_color(rgb(GILT_BRIGHT))
-        })
-        .active(|s| s.bg(rgb(VAULT)))
         .font_family(FONT_SANS)
         .font_weight(FontWeight::MEDIUM)
         .text_size(px(14.0))
-        .text_color(rgb(BONE))
-        .child(icon_svg(icon_bytes, 14.0, BONE))
-        .child(label.into())
+        .text_color(rgb(BONE));
+    match state {
+        ButtonVisual::Enabled => base
+            .cursor_pointer()
+            .hover(|s| {
+                s.border_color(rgba(0xe2b45c99))
+                    .text_color(rgb(GILT_BRIGHT))
+            })
+            .active(|s| s.bg(rgb(VAULT)))
+            .child(icon_svg(icon_bytes, 14.0, BONE))
+            .child(label.into()),
+        ButtonVisual::Busy => base
+            .cursor_default()
+            .opacity(0.72)
+            .child(busy_dot(dot_id, 8.0, BONE, prefers_reduced_motion()))
+            .child(label.into()),
+        ButtonVisual::Disabled => base
+            .cursor_default()
+            .opacity(0.45)
+            .child(icon_svg(icon_bytes, 14.0, BONE))
+            .child(label.into()),
+    }
 }
 
 pub fn maraha_progress_bar(

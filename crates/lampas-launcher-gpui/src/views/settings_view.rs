@@ -4,46 +4,106 @@ use lampas_launcher_core::types::{
     KnownLocationId, LAUNCHER_VERSION, SelectedChannel, UpdateSettingsDto,
 };
 
+use crate::action_guard::{open_location_key, open_url_key};
 use crate::app_state::LauncherApp;
 use crate::theme::{
-    ASH, BONE, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, HAIRLINE, MIASMA, VAULT, btn_danger_sm,
-    btn_secondary, card,
+    ASH, BONE, ButtonVisual, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, HAIRLINE, MIASMA, VAULT,
+    btn_danger_sm_state, btn_secondary_state, card,
 };
 
 pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl IntoElement {
     let ram = app.ram_slider.read(cx).value_gb();
+    let global_busy = app
+        .actions
+        .is_global_mutation_busy(app.game_running, app.is_operation_busy);
+    let sync_or_launch_active = app.actions.is_sync_or_launch_active();
 
     let channel_tab = |id: &'static str, label: &'static str, ch: SelectedChannel| {
         let active = app.settings.selected_channel == ch;
-        div()
+        let pending = app.actions.is_setting_pending("selected_channel");
+        let locked = global_busy || pending;
+        let tab = div()
             .id(id)
             .pb_1()
             .border_b_2()
             .border_color(if active { rgb(GILT) } else { rgba(0x00000000) })
             .text_color(if active { rgb(BONE) } else { rgb(ASH) })
-            .hover(|s| s.text_color(rgb(BONE)))
             .font_family(FONT_SANS)
             .font_weight(FontWeight::NORMAL)
             .text_size(px(14.0))
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.apply_settings_patch(
-                    UpdateSettingsDto {
-                        selected_channel: Some(ch),
-                        ..Default::default()
-                    },
-                    cx,
-                );
-            }))
-            .child(label)
+            .child(label);
+        if locked || active {
+            tab.when(pending && !active, |s| s.opacity(0.5))
+                .when(locked && !pending, |s| s.opacity(0.45))
+                .cursor_default()
+        } else {
+            tab.hover(|s| s.text_color(rgb(BONE)))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.apply_settings_patch_keyed(
+                        "selected_channel",
+                        UpdateSettingsDto {
+                            selected_channel: Some(ch),
+                            ..Default::default()
+                        },
+                        cx,
+                    );
+                }))
+        }
     };
 
     type ToggleCallback = Box<dyn Fn(&mut LauncherApp, bool, &mut Context<LauncherApp>)>;
     let toggle_row = |id: &'static str,
+                      setting_key: &'static str,
+                      allow_while_game_running: bool,
                       title: &'static str,
                       help: &'static str,
                       value: bool,
                       on_toggle: ToggleCallback| {
+        let pending = app.actions.is_setting_pending(setting_key);
+        let blocked = if allow_while_game_running {
+            app.is_operation_busy
+                || app.actions.launching
+                || app.actions.syncing
+                || app.actions.moving_dir
+                || app.actions.removing_files
+        } else {
+            global_busy
+        };
+        let locked = pending || blocked;
+        let sw = div()
+            .id(id)
+            .flex_shrink_0()
+            .w(px(34.0))
+            .h(px(18.0))
+            .bg(rgb(VAULT))
+            .border_1()
+            .border_color(if value {
+                rgba(0xe2b45c99)
+            } else {
+                rgba(0xece6da3d)
+            })
+            .p(px(2.0))
+            .flex()
+            .items_center()
+            .justify_end()
+            .when(!value, |s| s.justify_start())
+            .child(
+                div()
+                    .size(px(12.0))
+                    .bg(if value { rgb(GILT) } else { rgb(ASH) }),
+            );
+        let sw = if locked {
+            sw.opacity(if pending { 0.6 } else { 0.45 })
+                .cursor_default()
+        } else {
+            sw.hover(|s| s.border_color(rgba(0xe2b45c99)))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    on_toggle(this, !value, cx);
+                }))
+        };
+
         div()
             .pt_3()
             .border_t_1()
@@ -76,35 +136,7 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                             .child(help),
                     ),
             )
-            .child(
-                div()
-                    .id(id)
-                    .flex_shrink_0()
-                    .w(px(34.0))
-                    .h(px(18.0))
-                    .bg(rgb(VAULT))
-                    .border_1()
-                    .border_color(if value {
-                        rgba(0xe2b45c99)
-                    } else {
-                        rgba(0xece6da3d)
-                    })
-                    .hover(|s| s.border_color(rgba(0xe2b45c99)))
-                    .p(px(2.0))
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .when(!value, |s| s.justify_start())
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        on_toggle(this, !value, cx);
-                    }))
-                    .child(
-                        div()
-                            .size(px(12.0))
-                            .bg(if value { rgb(GILT) } else { rgb(ASH) }),
-                    ),
-            )
+            .child(sw)
     };
 
     let pack_ver = app
@@ -309,29 +341,64 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                                         .text_ellipsis_middle()
                                         .child(app.settings.game_dir.clone()),
                                 )
-                                .child(
-                                    btn_secondary("btn-settings-open-dir", "Open").on_click(
-                                        cx.listener(|this, _, _, cx| {
+                                .child({
+                                    let open_pending = app
+                                        .actions
+                                        .is_open_pending(open_location_key(KnownLocationId::GameDir));
+                                    let btn = btn_secondary_state(
+                                        "btn-settings-open-dir",
+                                        if open_pending { "Opening…" } else { "Open" },
+                                        if open_pending {
+                                            ButtonVisual::Busy
+                                        } else {
+                                            ButtonVisual::Enabled
+                                        },
+                                    );
+                                    if !open_pending {
+                                        btn.on_click(cx.listener(|this, _, _, cx| {
                                             this.open_known_location(KnownLocationId::GameDir, cx);
-                                        }),
-                                    ),
-                                )
-                                .child(
-                                    btn_secondary("btn-settings-move-dir", "Move…").on_click(
-                                        cx.listener(|this, _, _, cx| {
+                                        }))
+                                    } else {
+                                        btn
+                                    }
+                                })
+                                .child({
+                                    let move_state = if app.actions.picking_move_dir {
+                                        ButtonVisual::Busy
+                                    } else if global_busy || app.active_modal.is_some() {
+                                        ButtonVisual::Disabled
+                                    } else {
+                                        ButtonVisual::Enabled
+                                    };
+                                    let btn = btn_secondary_state(
+                                        "btn-settings-move-dir",
+                                        if app.actions.picking_move_dir {
+                                            "Opening…"
+                                        } else {
+                                            "Move…"
+                                        },
+                                        move_state,
+                                    );
+                                    if move_state == ButtonVisual::Enabled {
+                                        btn.on_click(cx.listener(|this, _, _, cx| {
                                             this.prompt_move_directory(cx);
-                                        }),
-                                    ),
-                                ),
+                                        }))
+                                    } else {
+                                        btn
+                                    }
+                                }),
                         ),
                 )
                 .child(toggle_row(
                     "setting-external-images",
+                    "external_images",
+                    false,
                     "Show player avatars and mod icons",
                     "Loads skins and mod icons from approved image services. Turn off to show initials instead.",
                     app.settings.external_images,
                     Box::new(|this, v, cx| {
-                        this.apply_settings_patch(
+                        this.apply_settings_patch_keyed(
+                            "external_images",
                             UpdateSettingsDto {
                                 external_images: Some(v),
                                 ..Default::default()
@@ -342,11 +409,14 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                 ))
                 .child(toggle_row(
                     "setting-discord-presence",
+                    "discord_presence",
+                    true,
                     "Share activity on Discord",
                     "Shows your Lampas status and in-game location on your Discord profile while the launcher is open or in the system tray. Off by default. Closing the launcher on game start clears Discord activity.",
                     app.settings.discord_presence,
                     Box::new(|this, v, cx| {
-                        this.apply_settings_patch(
+                        this.apply_settings_patch_keyed(
+                            "discord_presence",
                             UpdateSettingsDto {
                                 discord_presence: Some(v),
                                 ..Default::default()
@@ -357,11 +427,14 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                 ))
                 .child(toggle_row(
                     "setting-close-on-game-start",
+                    "close_on_game_start",
+                    true,
                     "Close the launcher once Minecraft starts",
                     "Frees memory for the game while you play. The launcher closes shortly after Minecraft finishes starting; open it again any time. After that, live game output and crash notices won't show here, but the Minecraft log keeps everything.",
                     app.settings.close_on_game_start,
                     Box::new(|this, v, cx| {
-                        this.apply_settings_patch(
+                        this.apply_settings_patch_keyed(
+                            "close_on_game_start",
                             UpdateSettingsDto {
                                 close_on_game_start: Some(v),
                                 ..Default::default()
@@ -372,11 +445,14 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                 ))
                 .child(toggle_row(
                     "setting-tray-on-game-start",
+                    "tray_on_game_start",
+                    true,
                     "Move the launcher to the tray once Minecraft starts",
                     "Frees most of the launcher's memory while you play, and brings it back when Minecraft closes or you click the tray icon. Crash notices still show; game output from while it was in the tray is only in the Minecraft log. Turning this on turns off closing the launcher.",
                     app.settings.tray_on_game_start,
                     Box::new(|this, v, cx| {
-                        this.apply_settings_patch(
+                        this.apply_settings_patch_keyed(
+                            "tray_on_game_start",
                             UpdateSettingsDto {
                                 tray_on_game_start: Some(v),
                                 ..Default::default()
@@ -387,11 +463,14 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                 ))
                 .child(toggle_row(
                     "setting-minimize-to-tray",
+                    "minimize_to_tray",
+                    true,
                     "Minimize to the tray",
                     "Minimizing the launcher puts it in the tray and frees most of its memory. Click the tray icon to bring it back. While a sync or repair is running, the launcher is only hidden so you can still see its progress.",
                     app.settings.minimize_to_tray,
                     Box::new(|this, v, cx| {
-                        this.apply_settings_patch(
+                        this.apply_settings_patch_keyed(
+                            "minimize_to_tray",
                             UpdateSettingsDto {
                                 minimize_to_tray: Some(v),
                                 ..Default::default()
@@ -402,11 +481,14 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                 ))
                 .child(toggle_row(
                     "setting-skip-auto-join",
+                    "skip_auto_join",
+                    false,
                     "Don't join the server automatically",
                     "Minecraft opens at the title screen instead of connecting to Lampas when it starts.",
                     app.settings.skip_auto_join,
                     Box::new(|this, v, cx| {
-                        this.apply_settings_patch(
+                        this.apply_settings_patch_keyed(
+                            "skip_auto_join",
                             UpdateSettingsDto {
                                 skip_auto_join: Some(v),
                                 ..Default::default()
@@ -451,13 +533,32 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                                 .child("Re-checks every game file, library and the Java runtime, and re-downloads anything that's missing or damaged."),
                         ),
                 )
-                .child(
-                    btn_secondary("btn-repair-settings", "Repair game files")
-                        .w(px(180.0))
-                        .on_click(cx.listener(|this, _, _, cx| {
+                .child({
+                    let repair_state = if app.actions.syncing && app.actions.syncing_repair {
+                        ButtonVisual::Busy
+                    } else if global_busy || sync_or_launch_active {
+                        ButtonVisual::Disabled
+                    } else {
+                        ButtonVisual::Enabled
+                    };
+                    let btn = btn_secondary_state(
+                        "btn-repair-settings",
+                        if repair_state == ButtonVisual::Busy {
+                            "Repairing…"
+                        } else {
+                            "Repair game files"
+                        },
+                        repair_state,
+                    )
+                    .w(px(180.0));
+                    if repair_state == ButtonVisual::Enabled {
+                        btn.on_click(cx.listener(|this, _, _, cx| {
                             this.trigger_sync_check(true, cx);
-                        })),
-                ),
+                        }))
+                    } else {
+                        btn
+                    }
+                }),
         )
         // Card 3: Remove game files
         .child(
@@ -494,13 +595,32 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                                 .child("Deletes Minecraft, mods and other game files to free space or clean up before uninstalling. You'll see what goes before anything is deleted."),
                         ),
                 )
-                .child(
-                    btn_danger_sm("btn-remove-game-files", "Remove game files…")
-                        .w(px(180.0))
-                        .on_click(cx.listener(|this, _, _, cx| {
+                .child({
+                    let remove_state = if app.actions.planning_remove_files {
+                        ButtonVisual::Busy
+                    } else if global_busy || app.active_modal.is_some() {
+                        ButtonVisual::Disabled
+                    } else {
+                        ButtonVisual::Enabled
+                    };
+                    let btn = btn_danger_sm_state(
+                        "btn-remove-game-files",
+                        if app.actions.planning_remove_files {
+                            "Scanning…"
+                        } else {
+                            "Remove game files…"
+                        },
+                        remove_state,
+                    )
+                    .w(px(180.0));
+                    if remove_state == ButtonVisual::Enabled {
+                        btn.on_click(cx.listener(|this, _, _, cx| {
                             this.open_remove_files_modal(cx);
-                        })),
-                ),
+                        }))
+                    } else {
+                        btn
+                    }
+                }),
         )
         // Card 4: Advanced disclosure
         .child(
@@ -577,11 +697,14 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                     )
                     .child(toggle_row(
                         "setting-nosync",
+                        "no_sync",
+                        false,
                         "Don't update the pack",
                         "Launch with the files already on disk. You may be unable to join the server if the pack has changed.",
                         app.settings.no_sync.unwrap_or(false),
                         Box::new(|this, v, cx| {
-                            this.apply_settings_patch(
+                            this.apply_settings_patch_keyed(
+                                "no_sync",
                                 UpdateSettingsDto {
                                     no_sync: Some(v),
                                     ..Default::default()
@@ -620,36 +743,56 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                                             .overflow_hidden()
                                             .child(app.java_args_input.clone()),
                                     )
-                                    .child(
-                                        btn_secondary("btn-save-java-args", "Save").on_click(
-                                        cx.listener(|this, _, _, cx| {
-                                            let val =
-                                                this.java_args_input.read(cx).value().to_string();
-                                            let tokens = parse_java_args(&val);
-                                            let classified = classify_java_args(&tokens);
-                                            if classified.has_launch_target_override
-                                                || classified.is_privileged
-                                            {
-                                                let mut reasons =
-                                                    classified.launch_target_violations;
-                                                reasons.extend(classified.privileged_reasons);
-                                                this.java_args_error = Some(format!(
-                                                    "Blocked unsafe JVM flags: {}",
-                                                    reasons.join(", ")
-                                                ));
-                                                cx.notify();
-                                            } else {
-                                                this.java_args_error = None;
-                                                this.apply_settings_patch(
-                                                    UpdateSettingsDto {
-                                                        java_args: Some(val),
-                                                        ..Default::default()
-                                                    },
-                                                    cx,
-                                                );
-                                            }
-                                        }),
-                                    )),
+                                    .child({
+                                        let saving = app.actions.is_setting_pending("java_args");
+                                        let state = if saving {
+                                            ButtonVisual::Busy
+                                        } else if global_busy {
+                                            ButtonVisual::Disabled
+                                        } else {
+                                            ButtonVisual::Enabled
+                                        };
+                                        let btn = btn_secondary_state(
+                                            "btn-save-java-args",
+                                            if saving { "Saving…" } else { "Save" },
+                                            state,
+                                        );
+                                        if state == ButtonVisual::Enabled {
+                                            btn.on_click(cx.listener(|this, _, _, cx| {
+                                                let val = this
+                                                    .java_args_input
+                                                    .read(cx)
+                                                    .value()
+                                                    .to_string();
+                                                let tokens = parse_java_args(&val);
+                                                let classified = classify_java_args(&tokens);
+                                                if classified.has_launch_target_override
+                                                    || classified.is_privileged
+                                                {
+                                                    let mut reasons =
+                                                        classified.launch_target_violations;
+                                                    reasons.extend(classified.privileged_reasons);
+                                                    this.java_args_error = Some(format!(
+                                                        "Blocked unsafe JVM flags: {}",
+                                                        reasons.join(", ")
+                                                    ));
+                                                    cx.notify();
+                                                } else {
+                                                    this.java_args_error = None;
+                                                    this.apply_settings_patch_keyed(
+                                                        "java_args",
+                                                        UpdateSettingsDto {
+                                                            java_args: Some(val),
+                                                            ..Default::default()
+                                                        },
+                                                        cx,
+                                                    );
+                                                }
+                                            }))
+                                        } else {
+                                            btn
+                                        }
+                                    }),
                             )
                             .when_some(app.java_args_error.as_ref(), |row, err| {
                                 row.child(
@@ -698,20 +841,40 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                                             .overflow_hidden()
                                             .child(app.portal_url_input.clone()),
                                     )
-                                    .child(
-                                        btn_secondary("btn-apply-portal", "Apply").on_click(
-                                        cx.listener(|this, _, _, cx| {
-                                            let val =
-                                                this.portal_url_input.read(cx).value().to_string();
-                                            this.apply_settings_patch(
-                                                UpdateSettingsDto {
-                                                    portal_url: Some(val),
-                                                    ..Default::default()
-                                                },
-                                                cx,
-                                            );
-                                        }),
-                                    )),
+                                    .child({
+                                        let applying = app.actions.is_setting_pending("portal_url");
+                                        let state = if applying {
+                                            ButtonVisual::Busy
+                                        } else if global_busy {
+                                            ButtonVisual::Disabled
+                                        } else {
+                                            ButtonVisual::Enabled
+                                        };
+                                        let btn = btn_secondary_state(
+                                            "btn-apply-portal",
+                                            if applying { "Applying…" } else { "Apply" },
+                                            state,
+                                        );
+                                        if state == ButtonVisual::Enabled {
+                                            btn.on_click(cx.listener(|this, _, _, cx| {
+                                                let val = this
+                                                    .portal_url_input
+                                                    .read(cx)
+                                                    .value()
+                                                    .to_string();
+                                                this.apply_settings_patch_keyed(
+                                                    "portal_url",
+                                                    UpdateSettingsDto {
+                                                        portal_url: Some(val),
+                                                        ..Default::default()
+                                                    },
+                                                    cx,
+                                                );
+                                            }))
+                                        } else {
+                                            btn
+                                        }
+                                    }),
                             )
                             .child(
                                 div()
@@ -761,26 +924,41 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                         .font_family(FONT_SANS)
                         .text_size(px(13.0))
                         .text_color(rgb(ASH))
-                        .child(
-                            div()
-                                .id("about-privacy")
-                                .cursor_pointer()
-                                .hover(|s| s.text_color(rgb(BONE)))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.open_external_url("https://dev.lampas.town/privacy", cx);
-                                }))
-                                .child("Privacy policy"),
-                        )
-                        .child(
-                            div()
-                                .id("about-terms")
-                                .cursor_pointer()
-                                .hover(|s| s.text_color(rgb(BONE)))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.open_external_url("https://dev.lampas.town/terms", cx);
-                                }))
-                                .child("Terms of service"),
-                        ),
+                        .child({
+                            let privacy_pending = app
+                                .actions
+                                .is_open_pending(&open_url_key("https://dev.lampas.town/privacy"));
+                            let lnk = div().id("about-privacy");
+                            if privacy_pending {
+                                lnk.opacity(0.45).cursor_default().child("Privacy policy")
+                            } else {
+                                lnk.cursor_pointer()
+                                    .hover(|s| s.text_color(rgb(BONE)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_external_url(
+                                            "https://dev.lampas.town/privacy",
+                                            cx,
+                                        );
+                                    }))
+                                    .child("Privacy policy")
+                            }
+                        })
+                        .child({
+                            let terms_pending = app
+                                .actions
+                                .is_open_pending(&open_url_key("https://dev.lampas.town/terms"));
+                            let lnk = div().id("about-terms");
+                            if terms_pending {
+                                lnk.opacity(0.45).cursor_default().child("Terms of service")
+                            } else {
+                                lnk.cursor_pointer()
+                                    .hover(|s| s.text_color(rgb(BONE)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_external_url("https://dev.lampas.town/terms", cx);
+                                    }))
+                                    .child("Terms of service")
+                            }
+                        }),
                 ),
         ),
                         ),

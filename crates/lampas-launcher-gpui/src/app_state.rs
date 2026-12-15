@@ -9,6 +9,7 @@ use gpui::{
 };
 use lampas_launcher_core::types::*;
 
+use crate::action_guard::{ActionGuard, open_location_key, open_url_key};
 use crate::backend_bridge::LauncherBackend;
 use crate::fonts::FontCheckResult;
 use crate::gpui_tokio::Tokio;
@@ -113,8 +114,7 @@ pub struct LauncherApp {
     pub sync_progress: SyncProgress,
     pub game_running: bool,
     pub is_operation_busy: bool,
-    pub signing_in: bool,
-    pub stopping_game: bool,
+    pub actions: ActionGuard,
     pub launch_error: Option<String>,
     pub launch_error_can_repair: bool,
     pub _visibility_sub: Option<Subscription>,
@@ -203,6 +203,9 @@ impl LauncherApp {
             RamSlider::new(initial_ram_gb, move |gb, _, cx| {
                 if let Some(app_entity) = app_entity.upgrade() {
                     app_entity.update(cx, |app, cx| {
+                        if (app.settings.allocated_ram_gb.round() as i32) == gb {
+                            return;
+                        }
                         app.apply_settings_patch(
                             UpdateSettingsDto {
                                 allocated_ram_gb: Some(gb as f64),
@@ -278,8 +281,7 @@ impl LauncherApp {
             },
             game_running: false,
             is_operation_busy: false,
-            signing_in: false,
-            stopping_game: false,
+            actions: ActionGuard::default(),
             launch_error: None,
             launch_error_can_repair: false,
             _visibility_sub: None,
@@ -377,10 +379,13 @@ impl LauncherApp {
                 if let Ok(Ok(snap)) = res {
                     let ok = this.update(cx, |this, cx| {
                         let log_len_changed = this.all_logs.len() != snap.logs.len();
-                        let sync_changed = this.sync_progress != snap.sync_progress;
+                        let accept_sync = this
+                            .actions
+                            .should_accept_polled_sync(snap.sync_progress.status);
+                        let sync_changed = accept_sync && this.sync_progress != snap.sync_progress;
                         let run_changed = this.game_running != snap.game_running;
                         if run_changed && !snap.game_running {
-                            this.stopping_game = false;
+                            this.actions.stopping_game = false;
                         }
                         if let Some(ActiveModal::MoveDir { progress, .. }) = &mut this.active_modal
                             && let Some(mp) = snap.move_progress
@@ -393,7 +398,9 @@ impl LauncherApp {
                             || run_changed
                             || this.is_operation_busy != snap.is_operation_busy
                         {
-                            this.sync_progress = snap.sync_progress;
+                            if accept_sync {
+                                this.sync_progress = snap.sync_progress;
+                            }
                             this.all_logs = Arc::new(snap.logs);
                             this.dropped_logs = snap.dropped_logs;
                             this.game_running = snap.game_running;
@@ -466,7 +473,9 @@ impl LauncherApp {
                     this.mod_catalog = snap.mod_catalog;
                     this.custom_shaders = snap.custom_shaders;
                     this.resource_packs = snap.resource_packs;
-                    this.sync_progress = snap.sync_progress;
+                    if !this.actions.is_sync_or_launch_active() {
+                        this.sync_progress = snap.sync_progress;
+                    }
                     this.all_logs = Arc::new(snap.logs);
                     this.dropped_logs = snap.dropped_logs;
                     this.game_running = snap.game_running;
@@ -614,32 +623,55 @@ impl LauncherApp {
             self.trigger_sign_in(cx);
             return;
         }
+        if !self
+            .actions
+            .try_begin_launch(self.game_running, self.is_operation_busy)
+        {
+            return;
+        }
         let backend = Arc::clone(&self.backend);
         self.launch_error = None;
         self.launch_error_can_repair = false;
-        self.sync_progress = SyncProgress {
-            status: if force_repair {
-                SyncStatus::Repairing
-            } else {
-                SyncStatus::Checking
-            },
-            message: if force_repair {
-                "Checking every game file…".into()
-            } else {
-                "Checking for pack updates…".into()
-            },
-            current_file: None,
-            files_completed: 0,
-            total_files: 0,
-            percent: 0.0,
-            bytes_downloaded: 0,
-            total_bytes: 0,
+        self.sync_progress = if force_repair {
+            SyncProgress {
+                status: SyncStatus::Repairing,
+                message: "Checking every game file…".into(),
+                current_file: None,
+                files_completed: 0,
+                total_files: 0,
+                percent: 0.0,
+                bytes_downloaded: 0,
+                total_bytes: 0,
+            }
+        } else if self.settings.no_sync == Some(true) {
+            SyncProgress {
+                status: SyncStatus::Staging,
+                message: "Starting Minecraft…".into(),
+                current_file: None,
+                files_completed: 0,
+                total_files: 0,
+                percent: 2.0,
+                bytes_downloaded: 0,
+                total_bytes: 0,
+            }
+        } else {
+            SyncProgress {
+                status: SyncStatus::Checking,
+                message: "Checking for pack updates…".into(),
+                current_file: None,
+                files_completed: 0,
+                total_files: 0,
+                percent: 0.0,
+                bytes_downloaded: 0,
+                total_bytes: 0,
+            }
         };
         cx.notify();
         cx.spawn(async move |this, cx| {
             let res =
                 Tokio::spawn(cx, async move { backend.launch_game(force_repair).await }).await;
             let _ = this.update(cx, |this, cx| {
+                this.actions.finish_launch();
                 match res {
                     Ok(Ok(readiness)) if readiness.ready => {
                         this.game_running = true;
@@ -671,14 +703,16 @@ impl LauncherApp {
     }
 
     pub fn trigger_stop_game(&mut self, cx: &mut Context<Self>) {
+        if !self.actions.try_begin_stop_game(self.game_running) {
+            return;
+        }
         let backend = Arc::clone(&self.backend);
-        self.stopping_game = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let _ = Tokio::spawn(cx, async move { backend.stop_game().await }).await;
             let _ = this.update(cx, |this, cx| {
                 this.game_running = false;
-                this.stopping_game = false;
+                this.actions.stopping_game = false;
                 cx.notify();
             });
         })
@@ -686,24 +720,39 @@ impl LauncherApp {
     }
 
     pub fn trigger_sync_check(&mut self, force_repair: bool, cx: &mut Context<Self>) {
+        if !self
+            .actions
+            .try_begin_sync(force_repair, self.game_running, self.is_operation_busy)
+        {
+            return;
+        }
         let backend = Arc::clone(&self.backend);
         self.launch_error = None;
         self.launch_error_can_repair = false;
-        self.sync_progress.status = if force_repair {
-            SyncStatus::Repairing
-        } else {
-            SyncStatus::Checking
-        };
-        self.sync_progress.message = if force_repair {
-            "Repairing game files…".into()
-        } else {
-            "Checking files…".into()
+        self.sync_progress = SyncProgress {
+            status: if force_repair {
+                SyncStatus::Repairing
+            } else {
+                SyncStatus::Checking
+            },
+            message: if force_repair {
+                "Repairing game files…".into()
+            } else {
+                "Checking files…".into()
+            },
+            current_file: None,
+            files_completed: 0,
+            total_files: 0,
+            percent: 0.0,
+            bytes_downloaded: 0,
+            total_bytes: 0,
         };
         cx.notify();
 
         cx.spawn(async move |this, cx| {
             let res = Tokio::spawn(cx, async move { backend.start_sync(force_repair).await }).await;
             let _ = this.update(cx, |this, cx| {
+                this.actions.finish_sync();
                 match res {
                     Ok(Ok(r)) => {
                         this.sync_progress.status = SyncStatus::Idle;
@@ -761,16 +810,15 @@ impl LauncherApp {
     }
 
     pub fn trigger_sign_in(&mut self, cx: &mut Context<Self>) {
-        if self.signing_in {
+        if !self.actions.try_begin_sign_in() {
             return;
         }
-        self.signing_in = true;
         cx.notify();
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
             let res = Tokio::spawn(cx, async move { backend.sign_in().await }).await;
             let _ = this.update(cx, |this, cx| {
-                this.signing_in = false;
+                this.actions.signing_in = false;
                 match res {
                     Ok(Ok(Some(u))) => {
                         this.user = Some(u);
@@ -800,13 +848,36 @@ impl LauncherApp {
     }
 
     pub fn trigger_sign_out(&mut self, cx: &mut Context<Self>) {
+        if !self.actions.try_begin_sign_out() {
+            return;
+        }
+        cx.notify();
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
-            let _ = Tokio::spawn(cx, async move { backend.sign_out().await }).await;
+            let res = Tokio::spawn(cx, async move { backend.sign_out().await }).await;
             let _ = this.update(cx, |this, cx| {
-                this.user = None;
-                this.avatar_image = None;
-                this.push_toast("Signed out.", ToastKind::Info, cx);
+                this.actions.signing_out = false;
+                match res {
+                    Ok(Ok(())) => {
+                        this.user = None;
+                        this.avatar_image = None;
+                        this.push_toast("Signed out.", ToastKind::Info, cx);
+                    }
+                    Ok(Err(e)) => {
+                        this.push_toast(
+                            format_friendly_error(&e.to_string()),
+                            ToastKind::Error,
+                            cx,
+                        );
+                    }
+                    Err(e) => {
+                        this.push_toast(
+                            format_friendly_error(&e.to_string()),
+                            ToastKind::Error,
+                            cx,
+                        );
+                    }
+                }
                 cx.notify();
             });
         })
@@ -814,10 +885,35 @@ impl LauncherApp {
     }
 
     pub fn apply_settings_patch(&mut self, patch: UpdateSettingsDto, cx: &mut Context<Self>) {
+        self.apply_settings_patch_inner(None, patch, cx);
+    }
+
+    pub fn apply_settings_patch_keyed(
+        &mut self,
+        key: &'static str,
+        patch: UpdateSettingsDto,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.actions.try_begin_setting(key) {
+            return;
+        }
+        cx.notify();
+        self.apply_settings_patch_inner(Some(key), patch, cx);
+    }
+
+    fn apply_settings_patch_inner(
+        &mut self,
+        key: Option<&'static str>,
+        patch: UpdateSettingsDto,
+        cx: &mut Context<Self>,
+    ) {
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
             let res = Tokio::spawn(cx, async move { backend.update_settings(patch).await }).await;
             let _ = this.update(cx, |this, cx| {
+                if let Some(k) = key {
+                    this.actions.finish_setting(k);
+                }
                 match res {
                     Ok(Ok(updated)) => {
                         let ext = updated.external_images;
@@ -857,23 +953,78 @@ impl LauncherApp {
     }
 
     pub fn toggle_mod(&mut self, id_or_filename: String, enabled: bool, cx: &mut Context<Self>) {
+        if self
+            .actions
+            .is_global_mutation_busy(self.game_running, self.is_operation_busy)
+            || !self.actions.try_begin_mod_toggle(id_or_filename.clone())
+        {
+            return;
+        }
+        for m in &mut self.mod_catalog {
+            if m.id == id_or_filename || m.filename.as_deref() == Some(&id_or_filename) {
+                m.enabled = enabled;
+            }
+        }
+        cx.notify();
+
         let backend = Arc::clone(&self.backend);
+        let key_done = id_or_filename.clone();
         cx.spawn(async move |this, cx| {
             let res = Tokio::spawn(cx, async move {
                 backend.toggle_mod(id_or_filename, enabled).await
             })
             .await;
-            if let Ok(Ok(catalog)) = res {
-                let _ = this.update(cx, |this, cx| {
-                    this.mod_catalog = catalog;
-                    cx.notify();
-                });
-            }
+            let _ = this.update(cx, |this, cx| {
+                this.actions.finish_mod_toggle(&key_done);
+                match res {
+                    Ok(Ok(catalog)) => {
+                        this.mod_catalog = catalog;
+                    }
+                    Ok(Err(e)) => {
+                        for m in &mut this.mod_catalog {
+                            if m.id == key_done || m.filename.as_deref() == Some(&key_done) {
+                                m.enabled = !enabled;
+                            }
+                        }
+                        this.push_toast(
+                            format_friendly_error(&e.to_string()),
+                            ToastKind::Error,
+                            cx,
+                        );
+                    }
+                    Err(e) => {
+                        for m in &mut this.mod_catalog {
+                            if m.id == key_done || m.filename.as_deref() == Some(&key_done) {
+                                m.enabled = !enabled;
+                            }
+                        }
+                        this.push_toast(
+                            format_friendly_error(&e.to_string()),
+                            ToastKind::Error,
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
 
     pub fn add_mod_paths(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
+        if self
+            .actions
+            .is_global_mutation_busy(self.game_running, self.is_operation_busy)
+            || self.actions.adding_mods
+        {
+            return;
+        }
+        self.actions.adding_mods = true;
+        cx.notify();
+        self.add_mod_paths_inner(paths, cx);
+    }
+
+    fn add_mod_paths_inner(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
         let backend = Arc::clone(&self.backend);
         let is_shaders = self.mods_filter == ModsFilter::Shaders;
         cx.spawn(async move |this, cx| {
@@ -881,6 +1032,7 @@ impl LauncherApp {
                 let res =
                     Tokio::spawn(cx, async move { backend.add_custom_shaders(paths).await }).await;
                 let _ = this.update(cx, |this, cx| {
+                    this.actions.adding_mods = false;
                     match res {
                         Ok(Ok(shaders)) => {
                             this.custom_shaders = shaders;
@@ -903,6 +1055,7 @@ impl LauncherApp {
                 let res =
                     Tokio::spawn(cx, async move { backend.add_custom_mods(paths).await }).await;
                 let _ = this.update(cx, |this, cx| {
+                    this.actions.adding_mods = false;
                     match res {
                         Ok(Ok(catalog)) => {
                             this.mod_catalog = catalog;
@@ -927,6 +1080,15 @@ impl LauncherApp {
     }
 
     pub fn prompt_add_mod_files(&mut self, cx: &mut Context<Self>) {
+        if self
+            .actions
+            .is_global_mutation_busy(self.game_running, self.is_operation_busy)
+            || self.actions.adding_mods
+        {
+            return;
+        }
+        self.actions.adding_mods = true;
+        cx.notify();
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -934,52 +1096,109 @@ impl LauncherApp {
             prompt: Some("Select mod .jar or shader .zip files".into()),
         });
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = receiver.await {
-                let strs: Vec<String> = paths
+            let paths = receiver.await;
+            let strs: Vec<String> = match paths {
+                Ok(Ok(Some(paths))) => paths
                     .into_iter()
                     .filter_map(|p| p.to_str().map(str::to_string))
-                    .collect();
-                if !strs.is_empty() {
-                    let _ = this.update(cx, |this, cx| {
-                        this.add_mod_paths(strs, cx);
-                    });
+                    .collect(),
+                _ => Vec::new(),
+            };
+            let _ = this.update(cx, |this, cx| {
+                if strs.is_empty() {
+                    this.actions.adding_mods = false;
+                    cx.notify();
+                } else {
+                    this.add_mod_paths_inner(strs, cx);
                 }
-            }
+            });
         })
         .detach();
     }
 
     pub fn remove_custom_mod(&mut self, filename: String, cx: &mut Context<Self>) {
+        if self
+            .actions
+            .is_global_mutation_busy(self.game_running, self.is_operation_busy)
+            || !self.actions.try_begin_mod_remove(filename.clone())
+        {
+            return;
+        }
+        cx.notify();
         let backend = Arc::clone(&self.backend);
+        let key_done = filename.clone();
         cx.spawn(async move |this, cx| {
             let res =
                 Tokio::spawn(cx, async move { backend.remove_custom_mod(filename).await }).await;
-            if let Ok(Ok(catalog)) = res {
-                let _ = this.update(cx, |this, cx| {
-                    this.mod_catalog = catalog;
-                    this.push_toast("Mod removed.", ToastKind::Info, cx);
-                    cx.notify();
-                });
-            }
+            let _ = this.update(cx, |this, cx| {
+                this.actions.finish_mod_remove(&key_done);
+                match res {
+                    Ok(Ok(catalog)) => {
+                        this.mod_catalog = catalog;
+                        this.push_toast("Mod removed.", ToastKind::Info, cx);
+                    }
+                    Ok(Err(e)) => {
+                        this.push_toast(
+                            format_friendly_error(&e.to_string()),
+                            ToastKind::Error,
+                            cx,
+                        );
+                    }
+                    Err(e) => {
+                        this.push_toast(
+                            format_friendly_error(&e.to_string()),
+                            ToastKind::Error,
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
 
     pub fn remove_custom_shader(&mut self, filename: String, cx: &mut Context<Self>) {
+        if self
+            .actions
+            .is_global_mutation_busy(self.game_running, self.is_operation_busy)
+            || !self.actions.try_begin_shader_remove(filename.clone())
+        {
+            return;
+        }
+        cx.notify();
         let backend = Arc::clone(&self.backend);
+        let key_done = filename.clone();
         cx.spawn(async move |this, cx| {
             let res = Tokio::spawn(
                 cx,
                 async move { backend.remove_custom_shader(filename).await },
             )
             .await;
-            if let Ok(Ok(shaders)) = res {
-                let _ = this.update(cx, |this, cx| {
-                    this.custom_shaders = shaders;
-                    this.push_toast("Shader pack removed.", ToastKind::Info, cx);
-                    cx.notify();
-                });
-            }
+            let _ = this.update(cx, |this, cx| {
+                this.actions.finish_shader_remove(&key_done);
+                match res {
+                    Ok(Ok(shaders)) => {
+                        this.custom_shaders = shaders;
+                        this.push_toast("Shader pack removed.", ToastKind::Info, cx);
+                    }
+                    Ok(Err(e)) => {
+                        this.push_toast(
+                            format_friendly_error(&e.to_string()),
+                            ToastKind::Error,
+                            cx,
+                        );
+                    }
+                    Err(e) => {
+                        this.push_toast(
+                            format_friendly_error(&e.to_string()),
+                            ToastKind::Error,
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -990,28 +1209,84 @@ impl LauncherApp {
         enabled: bool,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .actions
+            .is_global_mutation_busy(self.game_running, self.is_operation_busy)
+            || !self.actions.try_begin_rp_toggle(filename.clone())
+        {
+            return;
+        }
+        for p in &mut self.resource_packs.packs {
+            if p.filename == filename {
+                p.enabled = enabled;
+            }
+        }
+        cx.notify();
+
         let backend = Arc::clone(&self.backend);
+        let key_done = filename.clone();
         cx.spawn(async move |this, cx| {
             let res = Tokio::spawn(cx, async move {
                 backend.toggle_resource_pack(filename, enabled).await
             })
             .await;
-            if let Ok(Ok(listing)) = res {
-                let _ = this.update(cx, |this, cx| {
-                    this.resource_packs = listing;
-                    cx.notify();
-                });
-            }
+            let _ = this.update(cx, |this, cx| {
+                this.actions.finish_rp_toggle(&key_done);
+                match res {
+                    Ok(Ok(listing)) => {
+                        this.resource_packs = listing;
+                    }
+                    Ok(Err(e)) => {
+                        for p in &mut this.resource_packs.packs {
+                            if p.filename == key_done {
+                                p.enabled = !enabled;
+                            }
+                        }
+                        this.push_toast(
+                            format_friendly_error(&e.to_string()),
+                            ToastKind::Error,
+                            cx,
+                        );
+                    }
+                    Err(e) => {
+                        for p in &mut this.resource_packs.packs {
+                            if p.filename == key_done {
+                                p.enabled = !enabled;
+                            }
+                        }
+                        this.push_toast(
+                            format_friendly_error(&e.to_string()),
+                            ToastKind::Error,
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
 
     pub fn add_resource_pack_paths(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
+        if self
+            .actions
+            .is_global_mutation_busy(self.game_running, self.is_operation_busy)
+            || self.actions.adding_resource_packs
+        {
+            return;
+        }
+        self.actions.adding_resource_packs = true;
+        cx.notify();
+        self.add_resource_pack_paths_inner(paths, cx);
+    }
+
+    fn add_resource_pack_paths_inner(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
             let res =
                 Tokio::spawn(cx, async move { backend.add_resource_packs(paths).await }).await;
             let _ = this.update(cx, |this, cx| {
+                this.actions.adding_resource_packs = false;
                 match res {
                     Ok(Ok(listing)) => {
                         this.resource_packs = listing;
@@ -1031,6 +1306,15 @@ impl LauncherApp {
     }
 
     pub fn prompt_add_resource_packs(&mut self, cx: &mut Context<Self>) {
+        if self
+            .actions
+            .is_global_mutation_busy(self.game_running, self.is_operation_busy)
+            || self.actions.adding_resource_packs
+        {
+            return;
+        }
+        self.actions.adding_resource_packs = true;
+        cx.notify();
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -1038,57 +1322,136 @@ impl LauncherApp {
             prompt: Some("Select resource pack .zip files".into()),
         });
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = receiver.await {
-                let strs: Vec<String> = paths
+            let paths = receiver.await;
+            let strs: Vec<String> = match paths {
+                Ok(Ok(Some(paths))) => paths
                     .into_iter()
                     .filter_map(|p| p.to_str().map(str::to_string))
-                    .collect();
-                if !strs.is_empty() {
-                    let _ = this.update(cx, |this, cx| {
-                        this.add_resource_pack_paths(strs, cx);
-                    });
+                    .collect(),
+                _ => Vec::new(),
+            };
+            let _ = this.update(cx, |this, cx| {
+                if strs.is_empty() {
+                    this.actions.adding_resource_packs = false;
+                    cx.notify();
+                } else {
+                    this.add_resource_pack_paths_inner(strs, cx);
                 }
-            }
+            });
         })
         .detach();
     }
 
     pub fn remove_resource_pack(&mut self, filename: String, cx: &mut Context<Self>) {
+        if self
+            .actions
+            .is_global_mutation_busy(self.game_running, self.is_operation_busy)
+            || !self.actions.try_begin_rp_remove(filename.clone())
+        {
+            return;
+        }
+        cx.notify();
         let backend = Arc::clone(&self.backend);
+        let key_done = filename.clone();
         cx.spawn(async move |this, cx| {
             let res = Tokio::spawn(
                 cx,
                 async move { backend.remove_resource_pack(filename).await },
             )
             .await;
-            if let Ok(Ok(listing)) = res {
-                let _ = this.update(cx, |this, cx| {
-                    this.resource_packs = listing;
-                    this.push_toast("Resource pack removed.", ToastKind::Info, cx);
-                    cx.notify();
-                });
-            }
+            let _ = this.update(cx, |this, cx| {
+                this.actions.finish_rp_remove(&key_done);
+                match res {
+                    Ok(Ok(listing)) => {
+                        this.resource_packs = listing;
+                        this.push_toast("Resource pack removed.", ToastKind::Info, cx);
+                    }
+                    Ok(Err(e)) => {
+                        this.push_toast(
+                            format_friendly_error(&e.to_string()),
+                            ToastKind::Error,
+                            cx,
+                        );
+                    }
+                    Err(e) => {
+                        this.push_toast(
+                            format_friendly_error(&e.to_string()),
+                            ToastKind::Error,
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
 
-    pub fn copy_all_logs(&self, cx: &mut Context<Self>) {
+    pub fn copy_all_logs(&mut self, cx: &mut Context<Self>) {
+        if self.all_logs.is_empty() || self.actions.logs_copied {
+            return;
+        }
         let mut out = String::new();
         for entry in self.all_logs.iter() {
             out.push_str(&format!("[{}] {}\n", entry.timestamp, entry.message));
         }
         cx.write_to_clipboard(ClipboardItem::new_string(out));
+        self.actions.logs_copied = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1500))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.actions.logs_copied = false;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn clear_logs(&mut self, cx: &mut Context<Self>) {
+        if self.all_logs.is_empty() {
+            return;
+        }
         self.all_logs = Arc::new(Vec::new());
         cx.notify();
     }
 
-    pub fn open_known_location(&self, loc: KnownLocationId, cx: &mut Context<Self>) {
+    pub fn open_known_location(&mut self, loc: KnownLocationId, cx: &mut Context<Self>) {
+        let key = open_location_key(loc).to_string();
+        if !self.actions.try_begin_open(key.clone()) {
+            return;
+        }
+        cx.notify();
         let backend = Arc::clone(&self.backend);
-        cx.spawn(async move |_, cx| {
-            let _ = Tokio::spawn(cx, async move { backend.open_location(loc).await }).await;
+        cx.spawn(async move |this, cx| {
+            let started = Instant::now();
+            let res = Tokio::spawn(cx, async move { backend.open_location(loc).await }).await;
+            if let Some(remaining) = Duration::from_millis(800).checked_sub(started.elapsed()) {
+                cx.background_executor().timer(remaining).await;
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.actions.finish_open(&key);
+                match res {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => {
+                        this.push_toast(
+                            format_friendly_error(&e.to_string()),
+                            ToastKind::Error,
+                            cx,
+                        );
+                    }
+                    Err(e) => {
+                        this.push_toast(
+                            format_friendly_error(&e.to_string()),
+                            ToastKind::Error,
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -1099,22 +1462,87 @@ impl LauncherApp {
             self.push_toast("Blocked unapproved external URL.", ToastKind::Error, cx);
             return;
         }
+        let key = open_url_key(&url);
+        if !self.actions.try_begin_open(key.clone()) {
+            return;
+        }
+        cx.notify();
         let backend = Arc::clone(&self.backend);
-        cx.spawn(async move |_, cx| {
-            let _ = Tokio::spawn(cx, async move { backend.open_external_url(url).await }).await;
+        cx.spawn(async move |this, cx| {
+            let started = Instant::now();
+            let res = Tokio::spawn(cx, async move { backend.open_external_url(url).await }).await;
+            if let Some(remaining) = Duration::from_millis(800).checked_sub(started.elapsed()) {
+                cx.background_executor().timer(remaining).await;
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.actions.finish_open(&key);
+                match res {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => {
+                        this.push_toast(
+                            format_friendly_error(&e.to_string()),
+                            ToastKind::Error,
+                            cx,
+                        );
+                    }
+                    Err(e) => {
+                        this.push_toast(
+                            format_friendly_error(&e.to_string()),
+                            ToastKind::Error,
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
 
-    pub fn open_store_listing(&self, cx: &mut Context<Self>) {
+    pub fn open_store_listing(&mut self, cx: &mut Context<Self>) {
+        let key = "store-listing".to_string();
+        if !self.actions.try_begin_open(key.clone()) {
+            return;
+        }
+        cx.notify();
         let backend = Arc::clone(&self.backend);
-        cx.spawn(async move |_, cx| {
-            let _ = Tokio::spawn(cx, async move { backend.open_store_listing().await }).await;
+        cx.spawn(async move |this, cx| {
+            let started = Instant::now();
+            let res = Tokio::spawn(cx, async move { backend.open_store_listing().await }).await;
+            if let Some(remaining) = Duration::from_millis(800).checked_sub(started.elapsed()) {
+                cx.background_executor().timer(remaining).await;
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.actions.finish_open(&key);
+                match res {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => {
+                        this.push_toast(
+                            format_friendly_error(&e.to_string()),
+                            ToastKind::Error,
+                            cx,
+                        );
+                    }
+                    Err(e) => {
+                        this.push_toast(
+                            format_friendly_error(&e.to_string()),
+                            ToastKind::Error,
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
 
     pub fn prompt_initial_directory(&mut self, cx: &mut Context<Self>) {
+        if self.actions.picking_initial_dir || self.actions.confirming_initial_dir {
+            return;
+        }
+        self.actions.picking_initial_dir = true;
+        cx.notify();
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -1122,27 +1550,36 @@ impl LauncherApp {
             prompt: Some("Choose where to install Minecraft".into()),
         });
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = receiver.await
-                && let Some(p) = paths
+            let paths = receiver.await;
+            let picked = match paths {
+                Ok(Ok(Some(paths))) => paths
                     .into_iter()
                     .next()
-                    .and_then(|p| p.to_str().map(str::to_string))
-            {
-                let _ = this.update(cx, |this, cx| {
+                    .and_then(|p| p.to_str().map(str::to_string)),
+                _ => None,
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.actions.picking_initial_dir = false;
+                if let Some(p) = picked {
                     this.initial_dir_input
                         .update(cx, |inp, cx| inp.set_value(p.clone(), cx));
                     this.active_modal = Some(ActiveModal::InitialDir {
                         target: p,
                         validation_error: None,
                     });
-                    cx.notify();
-                });
-            }
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
 
     pub fn confirm_initial_directory(&mut self, cx: &mut Context<Self>) {
+        if self.actions.confirming_initial_dir || self.actions.picking_initial_dir {
+            return;
+        }
+        self.actions.confirming_initial_dir = true;
+        cx.notify();
         let target = self.initial_dir_input.read(cx).value().trim().to_string();
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
@@ -1161,6 +1598,7 @@ impl LauncherApp {
                         })
                         .await;
                         let _ = this.update(cx, |this, cx| {
+                            this.actions.confirming_initial_dir = false;
                             if let Ok(Ok(updated)) = set_res {
                                 this.settings = updated;
                                 this.directory_status.game_dir = this.settings.game_dir.clone();
@@ -1169,10 +1607,16 @@ impl LauncherApp {
                             }
                             cx.notify();
                         });
+                    } else {
+                        let _ = this.update(cx, |this, cx| {
+                            this.actions.confirming_initial_dir = false;
+                            cx.notify();
+                        });
                     }
                 }
                 Ok(Ok(res)) => {
                     let _ = this.update(cx, |this, cx| {
+                        this.actions.confirming_initial_dir = false;
                         this.active_modal = Some(ActiveModal::InitialDir {
                             target,
                             validation_error: res.reason,
@@ -1180,13 +1624,28 @@ impl LauncherApp {
                         cx.notify();
                     });
                 }
-                _ => {}
+                _ => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.actions.confirming_initial_dir = false;
+                        cx.notify();
+                    });
+                }
             }
         })
         .detach();
     }
 
     pub fn prompt_move_directory(&mut self, cx: &mut Context<Self>) {
+        if self
+            .actions
+            .is_global_mutation_busy(self.game_running, self.is_operation_busy)
+            || self.actions.picking_move_dir
+            || self.active_modal.is_some()
+        {
+            return;
+        }
+        self.actions.picking_move_dir = true;
+        cx.notify();
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -1194,26 +1653,37 @@ impl LauncherApp {
             prompt: Some("Choose new Lampas game folder".into()),
         });
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = receiver.await
-                && let Some(p) = paths
+            let paths = receiver.await;
+            let picked = match paths {
+                Ok(Ok(Some(paths))) => paths
                     .into_iter()
                     .next()
-                    .and_then(|p| p.to_str().map(str::to_string))
-            {
-                let _ = this.update(cx, |this, cx| {
+                    .and_then(|p| p.to_str().map(str::to_string)),
+                _ => None,
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.actions.picking_move_dir = false;
+                if let Some(p) = picked {
                     this.active_modal = Some(ActiveModal::MoveDir {
                         target: p,
                         progress: None,
                         error: None,
                     });
-                    cx.notify();
-                });
-            }
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
 
     pub fn confirm_move_directory(&mut self, target: String, cx: &mut Context<Self>) {
+        if self
+            .actions
+            .is_global_mutation_busy(self.game_running, self.is_operation_busy)
+        {
+            return;
+        }
+        self.actions.moving_dir = true;
         let backend = Arc::clone(&self.backend);
         self.active_modal = Some(ActiveModal::MoveDir {
             target: target.clone(),
@@ -1233,6 +1703,7 @@ impl LauncherApp {
         cx.spawn(async move |this, cx| {
             let res = Tokio::spawn(cx, async move { backend.move_directory(target).await }).await;
             let _ = this.update(cx, |this, cx| {
+                this.actions.moving_dir = false;
                 match res {
                     Ok(Ok(r)) if r.success => {
                         this.settings.game_dir = r.game_dir.clone();
@@ -1271,10 +1742,20 @@ impl LauncherApp {
     }
 
     pub fn open_remove_files_modal(&mut self, cx: &mut Context<Self>) {
+        if self
+            .actions
+            .is_global_mutation_busy(self.game_running, self.is_operation_busy)
+            || self.active_modal.is_some()
+        {
+            return;
+        }
+        self.actions.planning_remove_files = true;
+        cx.notify();
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
             let res = Tokio::spawn(cx, async move { backend.plan_remove_game_files().await }).await;
             let _ = this.update(cx, |this, cx| {
+                this.actions.planning_remove_files = false;
                 match res {
                     Ok(Ok(plan)) => {
                         this.active_modal = Some(ActiveModal::RemoveFilesConfirm {
@@ -1304,6 +1785,11 @@ impl LauncherApp {
     }
 
     pub fn confirm_remove_game_files(&mut self, reset_settings: bool, cx: &mut Context<Self>) {
+        if self.actions.removing_files {
+            return;
+        }
+        self.actions.removing_files = true;
+        cx.notify();
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
             let res = Tokio::spawn(cx, async move {
@@ -1311,6 +1797,7 @@ impl LauncherApp {
             })
             .await;
             let _ = this.update(cx, |this, cx| {
+                this.actions.removing_files = false;
                 this.active_modal = None;
                 match res {
                     Ok(Ok(r)) => {

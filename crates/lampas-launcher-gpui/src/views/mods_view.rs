@@ -1,11 +1,12 @@
 use gpui::{Context, ExternalPaths, FontWeight, div, img, prelude::*, px, rgb, rgba, uniform_list};
 use lampas_launcher_core::types::{KnownLocationId, ModCatalogEntry, ModSource};
 
+use crate::action_guard::{open_location_key, open_url_key};
 use crate::app_state::{LauncherApp, ModsFilter};
 use crate::assets::{ICON_CHECK_SYNC, ICON_FOLDER, ICON_PLUS, ICON_REPAIR_COG};
 use crate::theme::{
-    ASH, BONE, DUSK_RAISED, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, GILT_BRIGHT, HAIRLINE,
-    MIASMA, VAULT, VAULT_DEEP, btn_primary_icon, btn_secondary_icon,
+    ASH, BONE, ButtonVisual, DUSK_RAISED, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, GILT_BRIGHT,
+    HAIRLINE, MIASMA, VAULT, VAULT_DEEP, btn_primary_icon_state, btn_secondary_icon_state,
 };
 use crate::utils::{clean_mod_display_name, format_size};
 
@@ -25,6 +26,40 @@ pub fn render_mods_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
         app.custom_shaders.len()
     } else {
         filtered.len()
+    };
+
+    let global_busy = app
+        .actions
+        .is_global_mutation_busy(app.game_running, app.is_operation_busy);
+    let sync_or_launch_active = app.actions.is_sync_or_launch_active();
+    let add_state = if app.actions.adding_mods {
+        ButtonVisual::Busy
+    } else if global_busy {
+        ButtonVisual::Disabled
+    } else {
+        ButtonVisual::Enabled
+    };
+    let repair_state = if app.actions.syncing && app.actions.syncing_repair {
+        ButtonVisual::Busy
+    } else if global_busy || sync_or_launch_active {
+        ButtonVisual::Disabled
+    } else {
+        ButtonVisual::Enabled
+    };
+    let verify_state = if app.actions.syncing && !app.actions.syncing_repair {
+        ButtonVisual::Busy
+    } else if global_busy || sync_or_launch_active {
+        ButtonVisual::Disabled
+    } else {
+        ButtonVisual::Enabled
+    };
+    let open_mods_dir_pending = app
+        .actions
+        .is_open_pending(open_location_key(KnownLocationId::ModsDir));
+    let open_dir_state = if open_mods_dir_pending {
+        ButtonVisual::Busy
+    } else {
+        ButtonVisual::Enabled
     };
 
     let (drop_mark, drop_title, drop_hint, add_label) = if is_shaders {
@@ -136,39 +171,82 @@ pub fn render_mods_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(
-                            btn_primary_icon("btn-add-mods", ICON_PLUS, add_label).on_click(
-                                cx.listener(|this, _, _, cx| {
+                        .child({
+                            let btn = btn_primary_icon_state(
+                                "btn-add-mods",
+                                ICON_PLUS,
+                                if app.actions.adding_mods {
+                                    "Adding…"
+                                } else {
+                                    add_label
+                                },
+                                add_state,
+                            );
+                            if add_state == ButtonVisual::Enabled {
+                                btn.on_click(cx.listener(|this, _, _, cx| {
                                     this.prompt_add_mod_files(cx);
-                                }),
-                            ),
-                        )
-                        .child(
-                            btn_secondary_icon(
+                                }))
+                            } else {
+                                btn
+                            }
+                        })
+                        .child({
+                            let btn = btn_secondary_icon_state(
                                 "btn-repair-pack",
                                 ICON_REPAIR_COG,
-                                "Repair game files",
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.trigger_sync_check(true, cx);
-                            })),
-                        )
-                        .child(
-                            btn_secondary_icon("btn-verify-pack", ICON_CHECK_SYNC, "Check files")
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                if repair_state == ButtonVisual::Busy {
+                                    "Repairing…"
+                                } else {
+                                    "Repair game files"
+                                },
+                                repair_state,
+                            );
+                            if repair_state == ButtonVisual::Enabled {
+                                btn.on_click(cx.listener(|this, _, _, cx| {
+                                    this.trigger_sync_check(true, cx);
+                                }))
+                            } else {
+                                btn
+                            }
+                        })
+                        .child({
+                            let btn = btn_secondary_icon_state(
+                                "btn-verify-pack",
+                                ICON_CHECK_SYNC,
+                                if verify_state == ButtonVisual::Busy {
+                                    "Checking…"
+                                } else {
+                                    "Check files"
+                                },
+                                verify_state,
+                            );
+                            if verify_state == ButtonVisual::Enabled {
+                                btn.on_click(cx.listener(|this, _, _, cx| {
                                     this.trigger_sync_check(false, cx);
-                                })),
-                        )
-                        .child(
-                            btn_secondary_icon(
+                                }))
+                            } else {
+                                btn
+                            }
+                        })
+                        .child({
+                            let btn = btn_secondary_icon_state(
                                 "btn-mods-open-dir",
                                 ICON_FOLDER,
-                                "Open mods folder",
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_known_location(KnownLocationId::ModsDir, cx);
-                            })),
-                        ),
+                                if open_mods_dir_pending {
+                                    "Opening…"
+                                } else {
+                                    "Open mods folder"
+                                },
+                                open_dir_state,
+                            );
+                            if open_dir_state == ButtonVisual::Enabled {
+                                btn.on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_known_location(KnownLocationId::ModsDir, cx);
+                                }))
+                            } else {
+                                btn
+                            }
+                        }),
                 ),
         )
         // .mods-panel
@@ -258,8 +336,8 @@ pub fn render_mods_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                         .child(tab_btn("mf-req", "Required", ModsFilter::Required)),
                 )
                 // Drop zone
-                .child(
-                    div()
+                .child({
+                    let banner = div()
                         .id("mod-drop-banner")
                         .px_4()
                         .py_2p5()
@@ -267,14 +345,9 @@ pub fn render_mods_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                         .border_1()
                         .border_dashed()
                         .border_color(rgba(HAIRLINE))
-                        .hover(|s| s.border_color(rgb(GILT)))
                         .flex()
                         .items_center()
                         .justify_between()
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.prompt_add_mod_files(cx);
-                        }))
                         .child(
                             div()
                                 .flex()
@@ -304,7 +377,11 @@ pub fn render_mods_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                                 .font_family(FONT_SANS)
                                                 .text_size(px(14.0))
                                                 .text_color(rgb(BONE))
-                                                .child(drop_title),
+                                                .child(if app.actions.adding_mods {
+                                                    "Adding files…"
+                                                } else {
+                                                    drop_title
+                                                }),
                                         )
                                         .child(
                                             div()
@@ -325,9 +402,23 @@ pub fn render_mods_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                 .font_family(FONT_MONO)
                                 .text_size(px(10.0))
                                 .text_color(rgb(ASH))
-                                .child("or click to browse"),
-                        ),
-                )
+                                .child(if app.actions.adding_mods {
+                                    "busy"
+                                } else {
+                                    "or click to browse"
+                                }),
+                        );
+                    if add_state == ButtonVisual::Enabled {
+                        banner
+                            .hover(|s| s.border_color(rgb(GILT)))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.prompt_add_mod_files(cx);
+                            }))
+                    } else {
+                        banner.opacity(0.6).cursor_default()
+                    }
+                })
                 // 2-column virtualized grid + 6px --dusk scrollbar
                 .child(
                     div()
@@ -366,11 +457,13 @@ pub fn render_mods_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                                             .flex()
                                                             .gap_3()
                                                             .child(render_shader_slot(
+                                                                this,
                                                                 row_idx * 2,
                                                                 left,
                                                                 cx,
                                                             ))
                                                             .child(render_shader_slot(
+                                                                this,
                                                                 row_idx * 2 + 1,
                                                                 right,
                                                                 cx,
@@ -492,6 +585,11 @@ fn render_mod_slot(
     let size_text = m.size.map(format_size).unwrap_or_else(|| "N/A".into());
     let source_url = m.source_url.clone();
     let icon_img = app.mod_icons.get(&m.id).cloned();
+    let global_busy = app
+        .actions
+        .is_global_mutation_busy(app.game_running, app.is_operation_busy);
+    let toggle_pending = app.actions.pending_mod_toggles.contains(&toggle_key);
+    let remove_pending = app.actions.pending_mod_removals.contains(&fname_rm);
 
     div()
         .id(("mod-card", slot_idx))
@@ -578,33 +676,38 @@ fn render_mod_slot(
                                                 .child(badge_text),
                                         )
                                         .when(m.can_disable, |row| {
-                                            row.child(
-                                                div()
-                                                    .id(("mod-sw", slot_idx))
-                                                    .w(px(28.0))
-                                                    .h(px(16.0))
-                                                    .bg(if m.enabled {
-                                                        rgb(MIASMA)
-                                                    } else {
-                                                        rgb(VAULT_DEEP)
-                                                    })
-                                                    .border_1()
-                                                    .border_color(rgba(HAIRLINE))
-                                                    .p(px(2.0))
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_end()
-                                                    .when(!m.enabled, |s| s.justify_start())
-                                                    .cursor_pointer()
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                            let sw_locked = global_busy || toggle_pending;
+                                            let sw = div()
+                                                .id(("mod-sw", slot_idx))
+                                                .w(px(28.0))
+                                                .h(px(16.0))
+                                                .bg(if m.enabled {
+                                                    rgb(MIASMA)
+                                                } else {
+                                                    rgb(VAULT_DEEP)
+                                                })
+                                                .border_1()
+                                                .border_color(rgba(HAIRLINE))
+                                                .p(px(2.0))
+                                                .flex()
+                                                .items_center()
+                                                .justify_end()
+                                                .when(!m.enabled, |s| s.justify_start())
+                                                .child(div().size(px(10.0)).bg(rgb(BONE)));
+                                            let sw = if sw_locked {
+                                                sw.opacity(0.55).cursor_default()
+                                            } else {
+                                                sw.cursor_pointer().on_click(cx.listener(
+                                                    move |this, _, _, cx| {
                                                         this.toggle_mod(
                                                             toggle_key.clone(),
                                                             next_enabled,
                                                             cx,
                                                         );
-                                                    }))
-                                                    .child(div().size(px(10.0)).bg(rgb(BONE))),
-                                            )
+                                                    },
+                                                ))
+                                            };
+                                            row.child(sw)
                                         }),
                                 ),
                         )
@@ -654,41 +757,53 @@ fn render_mod_slot(
                                 .child(size_text),
                         )
                         .when(is_custom, |row| {
-                            row.child(
-                                div()
-                                    .id(("mod-rm", slot_idx))
-                                    .font_family(FONT_MONO)
-                                    .text_size(px(11.0))
-                                    .text_color(rgb(MIASMA))
-                                    .hover(|s| s.text_color(rgb(BONE)))
+                            let rm_locked = global_busy || remove_pending;
+                            let rm = div()
+                                .id(("mod-rm", slot_idx))
+                                .font_family(FONT_MONO)
+                                .text_size(px(11.0))
+                                .text_color(rgb(MIASMA));
+                            let rm = if rm_locked {
+                                rm.opacity(0.55).cursor_default().child(if remove_pending {
+                                    "Removing…"
+                                } else {
+                                    "Remove"
+                                })
+                            } else {
+                                rm.hover(|s| s.text_color(rgb(BONE)))
                                     .cursor_pointer()
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.remove_custom_mod(fname_rm.clone(), cx);
                                     }))
-                                    .child("Remove"),
-                            )
+                                    .child("Remove")
+                            };
+                            row.child(rm)
                         })
                         .when_some(source_url, |row, url| {
-                            row.child(
-                                div()
-                                    .id(("mod-view", slot_idx))
-                                    .px(px(7.0))
-                                    .py(px(1.0))
-                                    .border_1()
-                                    .border_color(rgba(HAIRLINE))
-                                    .hover(|s| {
-                                        s.border_color(rgba(0xe2b45c99))
-                                            .text_color(rgb(GILT_BRIGHT))
-                                    })
-                                    .font_family(FONT_SANS)
-                                    .text_size(px(12.0))
-                                    .text_color(rgb(ASH))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.open_external_url(url.clone(), cx);
-                                    }))
-                                    .child("View ↗"),
-                            )
+                            let url_pending = app.actions.is_open_pending(&open_url_key(&url));
+                            let btn = div()
+                                .id(("mod-view", slot_idx))
+                                .px(px(7.0))
+                                .py(px(1.0))
+                                .border_1()
+                                .border_color(rgba(HAIRLINE))
+                                .font_family(FONT_SANS)
+                                .text_size(px(12.0))
+                                .text_color(rgb(ASH));
+                            let btn = if url_pending {
+                                btn.opacity(0.55).cursor_default().child("Opening…")
+                            } else {
+                                btn.hover(|s| {
+                                    s.border_color(rgba(0xe2b45c99))
+                                        .text_color(rgb(GILT_BRIGHT))
+                                })
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_external_url(url.clone(), cx);
+                                }))
+                                .child("View ↗")
+                            };
+                            row.child(btn)
                         }),
                 ),
         )
@@ -696,6 +811,7 @@ fn render_mod_slot(
 }
 
 fn render_shader_slot(
+    app: &LauncherApp,
     slot_idx: usize,
     entry: Option<lampas_launcher_core::types::CustomShaderPack>,
     cx: &mut Context<LauncherApp>,
@@ -711,6 +827,10 @@ fn render_shader_slot(
         .to_uppercase()
         .to_string();
     let fname = sh.filename.clone();
+    let global_busy = app
+        .actions
+        .is_global_mutation_busy(app.game_running, app.is_operation_busy);
+    let remove_pending = app.actions.pending_shader_removals.contains(&fname);
 
     div()
         .id(("sh-card", slot_idx))
@@ -806,19 +926,28 @@ fn render_shader_slot(
                                 .text_color(rgb(ASH))
                                 .child(format_size(sh.size)),
                         )
-                        .child(
-                            div()
+                        .child({
+                            let rm_locked = global_busy || remove_pending;
+                            let rm = div()
                                 .id(("sh-rm", slot_idx))
                                 .font_family(FONT_MONO)
                                 .text_size(px(11.0))
-                                .text_color(rgb(MIASMA))
-                                .hover(|s| s.text_color(rgb(BONE)))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.remove_custom_shader(fname.clone(), cx);
-                                }))
-                                .child("Remove"),
-                        ),
+                                .text_color(rgb(MIASMA));
+                            if rm_locked {
+                                rm.opacity(0.55).cursor_default().child(if remove_pending {
+                                    "Removing…"
+                                } else {
+                                    "Remove"
+                                })
+                            } else {
+                                rm.hover(|s| s.text_color(rgb(BONE)))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.remove_custom_shader(fname.clone(), cx);
+                                    }))
+                                    .child("Remove")
+                            }
+                        }),
                 ),
         )
         .into_any_element()

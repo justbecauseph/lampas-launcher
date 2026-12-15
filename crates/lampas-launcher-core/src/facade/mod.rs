@@ -786,20 +786,47 @@ impl LauncherService {
     }
 
     pub async fn sync_pack(&self, full_repair: bool) -> Result<SyncResult> {
-        self.sync_pack_inner(full_repair, false).await
-    }
-
-    async fn sync_pack_inner(
-        &self,
-        full_repair: bool,
-        transition_to_bootstrap: bool,
-    ) -> Result<SyncResult> {
         let op_type = if full_repair {
             LauncherOperationType::Repair
         } else {
             LauncherOperationType::Sync
         };
         let _scope = OperationCoordinator::acquire(op_type, Some("Syncing pack".to_string()))?;
+        if let Ok(mut g) = self.last_sync_progress.lock() {
+            *g = SyncProgress {
+                status: if full_repair {
+                    SyncStatus::Repairing
+                } else {
+                    SyncStatus::Checking
+                },
+                message: if full_repair {
+                    "Checking every game file…".to_string()
+                } else {
+                    "Checking for pack updates…".to_string()
+                },
+                current_file: None,
+                files_completed: 0,
+                total_files: 0,
+                percent: 0.0,
+                bytes_downloaded: 0,
+                total_bytes: 0,
+            };
+        }
+        let res = self.sync_pack_inner(full_repair, false).await;
+        if res.is_err()
+            && let Ok(mut g) = self.last_sync_progress.lock()
+        {
+            g.status = SyncStatus::Error;
+        }
+        res
+    }
+
+    /// Callers must hold an `OperationCoordinator` scope for the duration of the sync.
+    async fn sync_pack_inner(
+        &self,
+        full_repair: bool,
+        transition_to_bootstrap: bool,
+    ) -> Result<SyncResult> {
         let cfg = ConfigManager::get();
         let portal = normalize_portal_url(&cfg.portal_url)?;
         let channel = cfg.selected_channel.as_str();
@@ -1007,35 +1034,62 @@ impl LauncherService {
     }
 
     pub async fn launch_game(&self, force_repair: bool) -> Result<LaunchReadiness> {
-        let readiness = self.check_game_ready().await;
-        if !readiness.ready {
-            return Ok(readiness);
-        }
-        let cfg = ConfigManager::get();
-        if !cfg.no_sync.unwrap_or(false) || force_repair {
-            if let Err(err) = self.sync_pack_inner(force_repair, true).await {
-                if let Ok(mut g) = self.last_sync_progress.lock() {
-                    g.status = SyncStatus::Error;
-                }
-                return Err(err);
-            }
-        } else if let Ok(mut g) = self.last_sync_progress.lock() {
-            *g = SyncProgress {
-                status: SyncStatus::Staging,
-                message: "Preparing Minecraft 26.2 runtime…".to_string(),
-                current_file: None,
-                files_completed: 0,
-                total_files: 0,
-                percent: 2.0,
-                bytes_downloaded: 0,
-                total_bytes: 0,
-            };
-        }
-
         let _scope = OperationCoordinator::acquire(
             LauncherOperationType::Launch,
             Some("Launching Minecraft".to_string()),
         )?;
+        let cfg = ConfigManager::get();
+        let will_sync = !cfg.no_sync.unwrap_or(false) || force_repair;
+        if let Ok(mut g) = self.last_sync_progress.lock() {
+            *g = if force_repair {
+                SyncProgress {
+                    status: SyncStatus::Repairing,
+                    message: "Checking every game file…".to_string(),
+                    current_file: None,
+                    files_completed: 0,
+                    total_files: 0,
+                    percent: 0.0,
+                    bytes_downloaded: 0,
+                    total_bytes: 0,
+                }
+            } else if will_sync {
+                SyncProgress {
+                    status: SyncStatus::Checking,
+                    message: "Checking for pack updates…".to_string(),
+                    current_file: None,
+                    files_completed: 0,
+                    total_files: 0,
+                    percent: 0.0,
+                    bytes_downloaded: 0,
+                    total_bytes: 0,
+                }
+            } else {
+                SyncProgress {
+                    status: SyncStatus::Staging,
+                    message: "Preparing Minecraft 26.2 runtime…".to_string(),
+                    current_file: None,
+                    files_completed: 0,
+                    total_files: 0,
+                    percent: 2.0,
+                    bytes_downloaded: 0,
+                    total_bytes: 0,
+                }
+            };
+        }
+
+        let readiness = self.check_game_ready().await;
+        if !readiness.ready {
+            if let Ok(mut g) = self.last_sync_progress.lock() {
+                g.status = SyncStatus::Error;
+            }
+            return Ok(readiness);
+        }
+        if will_sync && let Err(err) = self.sync_pack_inner(force_repair, true).await {
+            if let Ok(mut g) = self.last_sync_progress.lock() {
+                g.status = SyncStatus::Error;
+            }
+            return Err(err);
+        }
         let sess = self
             .session_manager
             .active_session()
@@ -1333,5 +1387,32 @@ mod tests {
 
         *started_at.lock().unwrap() = None;
         assert!(started_at.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn launch_scope_rejects_concurrent_launch_and_sync() {
+        OperationCoordinator::reset_for_testing();
+        let scope = OperationCoordinator::acquire(
+            LauncherOperationType::Launch,
+            Some("Launching Minecraft".to_string()),
+        )
+        .unwrap();
+
+        assert!(matches!(
+            OperationCoordinator::acquire(LauncherOperationType::Launch, None),
+            Err(crate::policy_config::OperationError::Busy { .. })
+        ));
+        assert!(matches!(
+            OperationCoordinator::acquire(LauncherOperationType::Sync, None),
+            Err(crate::policy_config::OperationError::Busy { .. })
+        ));
+        assert!(matches!(
+            OperationCoordinator::acquire(LauncherOperationType::Repair, None),
+            Err(crate::policy_config::OperationError::Busy { .. })
+        ));
+
+        drop(scope);
+        assert!(!OperationCoordinator::is_busy());
+        OperationCoordinator::reset_for_testing();
     }
 }

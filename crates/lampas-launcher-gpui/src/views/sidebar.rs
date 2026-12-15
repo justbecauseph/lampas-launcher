@@ -1,14 +1,16 @@
 use gpui::{Context, FontWeight, div, img, prelude::*, px, rgb, rgba};
 use lampas_launcher_core::types::{AuthStorageBackend, UpdateSource};
 
+use crate::action_guard::open_url_key;
 use crate::app_state::{ActiveView, LauncherApp};
 use crate::assets::{
     ICON_EXTERNAL_SM, ICON_LOGIN, ICON_LOGOUT, ICON_NAV_LOGS, ICON_NAV_MODS, ICON_NAV_PLAY,
     ICON_NAV_RESOURCES, ICON_NAV_SETTINGS, ICON_NAV_WIKI, icon_svg,
 };
 use crate::theme::{
-    ASH, BONE, DUSK, FONT_SANS, GILT, GILT_BRIGHT, HAIRLINE, MIASMA, VAULT, VAULT_DEEP,
+    ASH, BONE, DUSK, FONT_SANS, GILT, GILT_BRIGHT, HAIRLINE, MIASMA, VAULT, VAULT_DEEP, busy_dot,
 };
+use crate::utils::prefers_reduced_motion;
 
 pub fn render_sidebar(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl IntoElement {
     let nav_item =
@@ -98,8 +100,11 @@ pub fn render_sidebar(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl 
                         .pt(px(16.0))
                         .border_t_1()
                         .border_color(rgba(HAIRLINE))
-                        .child(
-                            div()
+                        .child({
+                            let wiki_pending = app
+                                .actions
+                                .is_open_pending(&open_url_key("https://wiki.lampas.town/"));
+                            let nav = div()
                                 .id("nav-wiki")
                                 .pl(px(14.0))
                                 .py(px(7.0))
@@ -109,22 +114,29 @@ pub fn render_sidebar(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl 
                                 .items_center()
                                 .gap(px(12.0))
                                 .text_color(rgb(ASH))
-                                .hover(|s| s.text_color(rgb(BONE)))
                                 .font_family(FONT_SANS)
                                 .font_weight(FontWeight::NORMAL)
-                                .text_size(px(15.0))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.open_external_url("https://wiki.lampas.town/", cx);
-                                }))
-                                .child(icon_svg(ICON_NAV_WIKI, 16.0, ASH))
-                                .child("Wiki")
-                                .child(div().ml(px(-6.0)).opacity(0.7).child(icon_svg(
-                                    ICON_EXTERNAL_SM,
-                                    12.0,
-                                    ASH,
-                                ))),
-                        ),
+                                .text_size(px(15.0));
+                            if wiki_pending {
+                                nav.opacity(0.55)
+                                    .cursor_default()
+                                    .child(icon_svg(ICON_NAV_WIKI, 16.0, ASH))
+                                    .child("Opening…")
+                            } else {
+                                nav.hover(|s| s.text_color(rgb(BONE)))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_external_url("https://wiki.lampas.town/", cx);
+                                    }))
+                                    .child(icon_svg(ICON_NAV_WIKI, 16.0, ASH))
+                                    .child("Wiki")
+                                    .child(div().ml(px(-6.0)).opacity(0.7).child(icon_svg(
+                                        ICON_EXTERNAL_SM,
+                                        12.0,
+                                        ASH,
+                                    )))
+                            }
+                        }),
                 ),
         )
         .child(
@@ -180,8 +192,14 @@ pub fn render_sidebar(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl 
                                             .child(subtitle),
                                     ),
                             )
-                            .child(
-                                div()
+                            .child({
+                                let update_key = if is_store {
+                                    "store-listing".to_string()
+                                } else {
+                                    open_url_key(&release_url)
+                                };
+                                let pending = app.actions.is_open_pending(&update_key);
+                                let btn = div()
                                     .id("btn-open-update")
                                     .w_full()
                                     .py(px(6.0))
@@ -189,23 +207,36 @@ pub fn render_sidebar(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl 
                                     .border_1()
                                     .border_color(rgba(0xe2b45c99))
                                     .text_color(rgb(GILT))
-                                    .hover(|s| s.bg(rgb(GILT)).text_color(rgb(VAULT)))
                                     .font_family(FONT_SANS)
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_size(px(13.0))
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if is_store {
-                                            this.open_store_listing(cx);
-                                        } else {
-                                            this.open_external_url(release_url.clone(), cx);
-                                        }
-                                    }))
-                                    .child(action_label),
-                            ),
+                                    .gap(px(8.0));
+                                if pending {
+                                    btn.opacity(0.65)
+                                        .cursor_default()
+                                        .child(busy_dot(
+                                            "btn-open-update-busy-dot",
+                                            7.0,
+                                            GILT,
+                                            prefers_reduced_motion(),
+                                        ))
+                                        .child("Opening…")
+                                } else {
+                                    btn.hover(|s| s.bg(rgb(GILT)).text_color(rgb(VAULT)))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if is_store {
+                                                this.open_store_listing(cx);
+                                            } else {
+                                                this.open_external_url(release_url.clone(), cx);
+                                            }
+                                        }))
+                                        .child(action_label)
+                                }
+                            }),
                     )
                 })
                 .child(render_auth_card(app, cx))
@@ -219,61 +250,93 @@ pub fn render_sidebar(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl 
                         .font_family(FONT_SANS)
                         .text_size(px(13.0))
                         .text_color(rgb(ASH))
-                        .child(
-                            div()
-                                .id("lnk-privacy")
-                                .cursor_pointer()
-                                .hover(|s| s.text_color(rgb(BONE)))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.open_external_url("https://dev.lampas.town/privacy", cx);
-                                }))
-                                .child("Privacy"),
-                        )
-                        .child(
-                            div()
-                                .id("lnk-terms")
-                                .cursor_pointer()
-                                .hover(|s| s.text_color(rgb(BONE)))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.open_external_url("https://dev.lampas.town/terms", cx);
-                                }))
-                                .child("Terms"),
-                        ),
+                        .child({
+                            let privacy_pending = app
+                                .actions
+                                .is_open_pending(&open_url_key("https://dev.lampas.town/privacy"));
+                            let lnk = div().id("lnk-privacy");
+                            if privacy_pending {
+                                lnk.opacity(0.45).cursor_default().child("Privacy")
+                            } else {
+                                lnk.cursor_pointer()
+                                    .hover(|s| s.text_color(rgb(BONE)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_external_url(
+                                            "https://dev.lampas.town/privacy",
+                                            cx,
+                                        );
+                                    }))
+                                    .child("Privacy")
+                            }
+                        })
+                        .child({
+                            let terms_pending = app
+                                .actions
+                                .is_open_pending(&open_url_key("https://dev.lampas.town/terms"));
+                            let lnk = div().id("lnk-terms");
+                            if terms_pending {
+                                lnk.opacity(0.45).cursor_default().child("Terms")
+                            } else {
+                                lnk.cursor_pointer()
+                                    .hover(|s| s.text_color(rgb(BONE)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_external_url("https://dev.lampas.town/terms", cx);
+                                    }))
+                                    .child("Terms")
+                            }
+                        }),
                 ),
         )
 }
 
 fn render_auth_card(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl IntoElement {
     match &app.user {
-        None => div()
-            .id("btn-login")
-            .w_full()
-            .h(px(36.0))
-            .border_1()
-            .border_color(rgba(0xece6da3d))
-            .text_color(rgb(BONE))
-            .hover(|s| {
-                s.border_color(rgba(0xe2b45c99))
-                    .text_color(rgb(GILT_BRIGHT))
-            })
-            .font_family(FONT_SANS)
-            .font_weight(FontWeight::MEDIUM)
-            .text_size(px(14.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap_2()
-            .cursor_pointer()
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.trigger_sign_in(cx);
-            }))
-            .child(icon_svg(ICON_LOGIN, 16.0, BONE))
-            .child(if app.signing_in {
-                "Signing in…"
+        None => {
+            let base = div()
+                .id("btn-login")
+                .w_full()
+                .h(px(36.0))
+                .border_1()
+                .border_color(rgba(0xece6da3d))
+                .text_color(rgb(BONE))
+                .font_family(FONT_SANS)
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(14.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap_2();
+            if app.actions.signing_in {
+                base.opacity(0.7)
+                    .cursor_default()
+                    .child(busy_dot(
+                        "btn-login-busy-dot",
+                        8.0,
+                        BONE,
+                        prefers_reduced_motion(),
+                    ))
+                    .child("Signing in…")
+                    .into_any_element()
+            } else if app.actions.signing_out {
+                base.opacity(0.45)
+                    .cursor_default()
+                    .child(icon_svg(ICON_LOGIN, 16.0, BONE))
+                    .child("Sign in")
+                    .into_any_element()
             } else {
-                "Sign in"
-            })
-            .into_any_element(),
+                base.hover(|s| {
+                    s.border_color(rgba(0xe2b45c99))
+                        .text_color(rgb(GILT_BRIGHT))
+                })
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.trigger_sign_in(cx);
+                }))
+                .child(icon_svg(ICON_LOGIN, 16.0, BONE))
+                .child("Sign in")
+                .into_any_element()
+            }
+        }
         Some(user) => {
             let display_name = user
                 .minecraft_username
@@ -379,18 +442,24 @@ fn render_auth_card(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl In
                                         ),
                                 ),
                         )
-                        .child(
-                            div()
-                                .id("btn-sign-out")
-                                .flex_shrink_0()
-                                .p(px(6.0))
-                                .hover(|s| s.text_color(rgb(BONE)))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.trigger_sign_out(cx);
-                                }))
-                                .child(icon_svg(ICON_LOGOUT, 16.0, ASH)),
-                        ),
+                        .child({
+                            let sign_out_locked = app.actions.signing_out || app.actions.launching;
+                            let btn = div().id("btn-sign-out").flex_shrink_0().p(px(6.0));
+                            if sign_out_locked {
+                                btn.opacity(0.45).cursor_default().child(icon_svg(
+                                    ICON_LOGOUT,
+                                    16.0,
+                                    ASH,
+                                ))
+                            } else {
+                                btn.hover(|s| s.text_color(rgb(BONE)))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.trigger_sign_out(cx);
+                                    }))
+                                    .child(icon_svg(ICON_LOGOUT, 16.0, ASH))
+                            }
+                        }),
                 )
                 .when(persistence_warn, |el| {
                     el.child(

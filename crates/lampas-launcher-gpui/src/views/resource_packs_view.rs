@@ -3,11 +3,12 @@ use lampas_launcher_core::types::{
     KnownLocationId, ResourcePackCompatibility, ResourcePackEntry, ResourcePackSource,
 };
 
+use crate::action_guard::open_location_key;
 use crate::app_state::LauncherApp;
 use crate::assets::{ICON_FOLDER, ICON_PLUS};
 use crate::theme::{
-    ASH, BONE, DUSK_RAISED, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, HAIRLINE, MIASMA, VAULT,
-    VAULT_DEEP, btn_primary_icon, btn_secondary_icon,
+    ASH, BONE, ButtonVisual, DUSK_RAISED, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, HAIRLINE,
+    MIASMA, VAULT, VAULT_DEEP, btn_primary_icon_state, btn_secondary_icon_state,
 };
 use crate::utils::{clean_mod_display_name, format_size};
 
@@ -27,6 +28,24 @@ pub fn render_resource_packs_view(
         .filter(|p| p.source == ResourcePackSource::Pack)
         .collect();
     let can_toggle = listing.options_readable && listing.game_options_exist;
+    let global_busy = app
+        .actions
+        .is_global_mutation_busy(app.game_running, app.is_operation_busy);
+    let add_state = if app.actions.adding_resource_packs {
+        ButtonVisual::Busy
+    } else if global_busy {
+        ButtonVisual::Disabled
+    } else {
+        ButtonVisual::Enabled
+    };
+    let open_rp_dir_pending = app
+        .actions
+        .is_open_pending(open_location_key(KnownLocationId::ResourcePacksDir));
+    let open_dir_state = if open_rp_dir_pending {
+        ButtonVisual::Busy
+    } else {
+        ButtonVisual::Enabled
+    };
 
     div()
         .id("rp-drop-zone")
@@ -93,22 +112,44 @@ pub fn render_resource_packs_view(
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(
-                            btn_primary_icon("btn-add-rp", ICON_PLUS, "Add resource packs")
-                                .on_click(cx.listener(|this, _, _, cx| {
+                        .child({
+                            let btn = btn_primary_icon_state(
+                                "btn-add-rp",
+                                ICON_PLUS,
+                                if app.actions.adding_resource_packs {
+                                    "Adding…"
+                                } else {
+                                    "Add resource packs"
+                                },
+                                add_state,
+                            );
+                            if add_state == ButtonVisual::Enabled {
+                                btn.on_click(cx.listener(|this, _, _, cx| {
                                     this.prompt_add_resource_packs(cx);
-                                })),
-                        )
-                        .child(
-                            btn_secondary_icon(
+                                }))
+                            } else {
+                                btn
+                            }
+                        })
+                        .child({
+                            let btn = btn_secondary_icon_state(
                                 "btn-open-rp-dir",
                                 ICON_FOLDER,
-                                "Open resource packs folder",
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_known_location(KnownLocationId::ResourcePacksDir, cx);
-                            })),
-                        ),
+                                if open_rp_dir_pending {
+                                    "Opening…"
+                                } else {
+                                    "Open resource packs folder"
+                                },
+                                open_dir_state,
+                            );
+                            if open_dir_state == ButtonVisual::Enabled {
+                                btn.on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_known_location(KnownLocationId::ResourcePacksDir, cx);
+                                }))
+                            } else {
+                                btn
+                            }
+                        }),
                 ),
         )
         // .mods-panel
@@ -133,8 +174,8 @@ pub fn render_resource_packs_view(
                         .flex_col()
                         .gap_4()
                 // Drop zone
-                .child(
-                    div()
+                .child({
+                    let banner = div()
                         .id("rp-drop-banner")
                         .px_4()
                         .py_2p5()
@@ -142,14 +183,9 @@ pub fn render_resource_packs_view(
                         .border_1()
                         .border_dashed()
                         .border_color(rgba(HAIRLINE))
-                        .hover(|s| s.border_color(rgb(GILT)))
                         .flex()
                         .items_center()
                         .justify_between()
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.prompt_add_resource_packs(cx);
-                        }))
                         .child(
                             div()
                                 .flex()
@@ -176,7 +212,11 @@ pub fn render_resource_packs_view(
                                                 .font_family(FONT_SANS)
                                                 .text_size(px(14.0))
                                                 .text_color(rgb(BONE))
-                                                .child("Drop resource packs (.zip) here"),
+                                                .child(if app.actions.adding_resource_packs {
+                                                    "Adding resource packs…"
+                                                } else {
+                                                    "Drop resource packs (.zip) here"
+                                                }),
                                         )
                                         .child(
                                             div()
@@ -196,9 +236,23 @@ pub fn render_resource_packs_view(
                                 .font_family(FONT_MONO)
                                 .text_size(px(10.0))
                                 .text_color(rgb(ASH))
-                                .child("or click to browse"),
-                        ),
-                )
+                                .child(if app.actions.adding_resource_packs {
+                                    "busy"
+                                } else {
+                                    "or click to browse"
+                                }),
+                        );
+                    if add_state == ButtonVisual::Enabled {
+                        banner
+                            .hover(|s| s.border_color(rgb(GILT)))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.prompt_add_resource_packs(cx);
+                            }))
+                    } else {
+                        banner.opacity(0.6).cursor_default()
+                    }
+                })
                 .when(!can_toggle, |el| {
                     el.child(
                         div()
@@ -239,7 +293,7 @@ pub fn render_resource_packs_view(
                         .child("No custom resource packs added yet.")
                         .into_any_element()
                 } else {
-                    render_two_col_packs(&custom_packs, 0, can_toggle, cx).into_any_element()
+                    render_two_col_packs(app, &custom_packs, 0, can_toggle, cx).into_any_element()
                 })
                 // SERVER PACKS
                 .child(
@@ -270,12 +324,13 @@ pub fn render_resource_packs_view(
                         .child("No server resource packs in this pack.")
                         .into_any_element()
                 } else {
-                    render_two_col_packs(&server_packs, 1000, can_toggle, cx).into_any_element()
+                    render_two_col_packs(app, &server_packs, 1000, can_toggle, cx).into_any_element()
                 })),
         )
 }
 
 fn render_two_col_packs(
+    app: &LauncherApp,
     packs: &[&ResourcePackEntry],
     id_base: usize,
     can_toggle: bool,
@@ -287,13 +342,20 @@ fn render_two_col_packs(
         div()
             .flex()
             .gap_3()
-            .child(render_pack_card(id_base + r * 2, left, can_toggle, cx))
-            .child(render_pack_card(id_base + r * 2 + 1, right, can_toggle, cx))
+            .child(render_pack_card(app, id_base + r * 2, left, can_toggle, cx))
+            .child(render_pack_card(
+                app,
+                id_base + r * 2 + 1,
+                right,
+                can_toggle,
+                cx,
+            ))
     });
     div().flex().flex_col().gap_3().children(rows)
 }
 
 fn render_pack_card(
+    app: &LauncherApp,
     slot_idx: usize,
     entry: Option<&ResourcePackEntry>,
     can_toggle: bool,
@@ -442,7 +504,12 @@ fn render_pack_card(
     let fname_toggle = pack.filename.clone();
     let fname_remove = pack.filename.clone();
     let next_enabled = !pack.enabled;
-    let switch_active = can_toggle && pack.installed;
+    let global_busy = app
+        .actions
+        .is_global_mutation_busy(app.game_running, app.is_operation_busy);
+    let toggle_pending = app.actions.pending_rp_toggles.contains(&pack.filename);
+    let remove_pending = app.actions.pending_rp_removals.contains(&pack.filename);
+    let switch_active = can_toggle && pack.installed && !global_busy && !toggle_pending;
 
     div()
         .id(("rp-cus", slot_idx))
@@ -522,8 +589,8 @@ fn render_pack_card(
                                                 .text_color(rgb(GILT))
                                                 .child("ADDED BY YOU"),
                                         )
-                                        .child(
-                                            div()
+                                        .child({
+                                            let sw = div()
                                                 .id(("rp-sw", slot_idx))
                                                 .w(px(28.0))
                                                 .h(px(16.0))
@@ -539,19 +606,23 @@ fn render_pack_card(
                                                 .items_center()
                                                 .justify_end()
                                                 .when(!pack.enabled, |s| s.justify_start())
-                                                .when(switch_active, |s| {
-                                                    s.cursor_pointer().on_click(cx.listener(
-                                                        move |this, _, _, cx| {
-                                                            this.toggle_resource_pack(
-                                                                fname_toggle.clone(),
-                                                                next_enabled,
-                                                                cx,
-                                                            );
-                                                        },
-                                                    ))
-                                                })
-                                                .child(div().size(px(10.0)).bg(rgb(BONE))),
-                                        ),
+                                                .child(div().size(px(10.0)).bg(rgb(BONE)));
+                                            if switch_active {
+                                                sw.cursor_pointer().on_click(cx.listener(
+                                                    move |this, _, _, cx| {
+                                                        this.toggle_resource_pack(
+                                                            fname_toggle.clone(),
+                                                            next_enabled,
+                                                            cx,
+                                                        );
+                                                    },
+                                                ))
+                                            } else if toggle_pending {
+                                                sw.opacity(0.55).cursor_default()
+                                            } else {
+                                                sw.opacity(0.45).cursor_default()
+                                            }
+                                        }),
                                 ),
                         )
                         .child(
@@ -579,18 +650,23 @@ fn render_pack_card(
                 .text_size(px(10.0))
                 .text_color(rgb(ASH))
                 .child("#custom")
-                .child(
-                    div().flex().items_center().gap_3().child(size_text).child(
-                        div()
-                            .id(("rp-rm", slot_idx))
-                            .text_color(rgb(MIASMA))
-                            .cursor_pointer()
+                .child(div().flex().items_center().gap_3().child(size_text).child({
+                    let rm_locked = global_busy || remove_pending;
+                    let rm = div().id(("rp-rm", slot_idx)).text_color(rgb(MIASMA));
+                    if rm_locked {
+                        rm.opacity(0.55).cursor_default().child(if remove_pending {
+                            "Removing…"
+                        } else {
+                            "Remove"
+                        })
+                    } else {
+                        rm.cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.remove_resource_pack(fname_remove.clone(), cx);
                             }))
-                            .child("Remove"),
-                    ),
-                ),
+                            .child("Remove")
+                    }
+                })),
         )
         .into_any_element()
 }

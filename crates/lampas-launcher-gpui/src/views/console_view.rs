@@ -1,11 +1,15 @@
-use gpui::{Context, FontWeight, div, prelude::*, px, rgb, rgba, uniform_list};
-use lampas_launcher_core::types::{GameLogLevel, KnownLocationId, SyncStatus};
+use gpui::{
+    Context, FontWeight, SharedString, Stateful, div, prelude::*, px, rgb, rgba, uniform_list,
+};
+use lampas_launcher_core::types::{GameLogLevel, KnownLocationId};
 
+use crate::action_guard::{is_active_sync_status, open_location_key};
 use crate::app_state::LauncherApp;
 use crate::theme::{
-    ASH, BONE, DUSK, FONT_CONSOLE, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, HAIRLINE, MIASMA,
-    VAULT, VAULT_DEEP, btn_danger_sm,
+    ASH, BONE, ButtonVisual, DUSK, FONT_CONSOLE, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT,
+    HAIRLINE, MIASMA, VAULT, VAULT_DEEP, btn_danger_sm_state, busy_dot,
 };
+use crate::utils::prefers_reduced_motion;
 use crate::views::play_view::describe_sync_progress;
 
 pub fn render_console_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl IntoElement {
@@ -17,14 +21,8 @@ pub fn render_console_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> 
     };
 
     let is_syncing = !app.game_running
-        && matches!(
-            app.sync_progress.status,
-            SyncStatus::Checking
-                | SyncStatus::Downloading
-                | SyncStatus::Verifying
-                | SyncStatus::Staging
-                | SyncStatus::Repairing
-        );
+        && (app.actions.is_sync_or_launch_active()
+            || is_active_sync_status(app.sync_progress.status));
     let pct = app.sync_progress.percent.clamp(0.0, 100.0);
 
     let (dot_color, status_text) = if app.game_running {
@@ -35,28 +33,42 @@ pub fn render_console_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> 
         (ASH, "NOT RUNNING")
     };
 
-    let toolbar_btn = |id: &'static str, label: &'static str| {
-        div()
-            .id(id)
-            .px_2p5()
-            .py_1()
-            .border_1()
-            .border_color(rgba(HAIRLINE))
-            .bg(rgba(0x14102659))
-            .text_color(rgb(ASH))
-            .hover(|s| {
-                s.bg(rgb(DUSK))
-                    .text_color(rgb(BONE))
-                    .border_color(rgba(0xe2b45c80))
-            })
-            .font_family(FONT_SANS)
-            .font_weight(FontWeight::NORMAL)
-            .text_size(px(14.0))
-            .whitespace_nowrap()
-            .flex_shrink_0()
-            .cursor_pointer()
-            .child(label)
-    };
+    let toolbar_btn =
+        |id: &'static str, label: &'static str, state: ButtonVisual| -> Stateful<gpui::Div> {
+            let dot_id = SharedString::from(format!("{id}-busy-dot"));
+            let base = div()
+                .id(id)
+                .px_2p5()
+                .py_1()
+                .border_1()
+                .border_color(rgba(HAIRLINE))
+                .bg(rgba(0x14102659))
+                .text_color(rgb(ASH))
+                .font_family(FONT_SANS)
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(14.0))
+                .whitespace_nowrap()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(6.0));
+            match state {
+                ButtonVisual::Enabled => base
+                    .cursor_pointer()
+                    .hover(|s| {
+                        s.bg(rgb(DUSK))
+                            .text_color(rgb(BONE))
+                            .border_color(rgba(0xe2b45c80))
+                    })
+                    .child(label),
+                ButtonVisual::Busy => base
+                    .cursor_default()
+                    .opacity(0.65)
+                    .child(busy_dot(dot_id, 7.0, ASH, prefers_reduced_motion()))
+                    .child(label),
+                ButtonVisual::Disabled => base.cursor_default().opacity(0.45).child(label),
+            }
+        };
 
     div()
         .flex_1()
@@ -117,13 +129,24 @@ pub fn render_console_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> 
                         ),
                 )
                 .when(app.game_running, |row| {
-                    row.child(
-                        btn_danger_sm("btn-console-stop", "Stop game").on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.trigger_stop_game(cx);
-                            },
-                        )),
-                    )
+                    let stopping = app.actions.stopping_game;
+                    let btn = btn_danger_sm_state(
+                        "btn-console-stop",
+                        if stopping { "Stopping…" } else { "Stop game" },
+                        if stopping {
+                            ButtonVisual::Busy
+                        } else {
+                            ButtonVisual::Enabled
+                        },
+                    );
+                    let btn = if !stopping {
+                        btn.on_click(cx.listener(|this, _, _, cx| {
+                            this.trigger_stop_game(cx);
+                        }))
+                    } else {
+                        btn
+                    };
+                    row.child(btn)
                 }),
         )
         .when(is_syncing, |el| {
@@ -242,31 +265,102 @@ pub fn render_console_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> 
                                 .flex()
                                 .items_center()
                                 .gap_2()
-                                .child(toolbar_btn("btn-open-log-file", "Launcher log").on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.open_known_location(KnownLocationId::LauncherLog, cx);
-                                    }),
-                                ))
-                                .child(
-                                    toolbar_btn("btn-open-minecraft-log", "Minecraft log")
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                .child({
+                                    let pending = app.actions.is_open_pending(open_location_key(
+                                        KnownLocationId::LauncherLog,
+                                    ));
+                                    let btn = toolbar_btn(
+                                        "btn-open-log-file",
+                                        if pending {
+                                            "Opening…"
+                                        } else {
+                                            "Launcher log"
+                                        },
+                                        if pending {
+                                            ButtonVisual::Busy
+                                        } else {
+                                            ButtonVisual::Enabled
+                                        },
+                                    );
+                                    if !pending {
+                                        btn.on_click(cx.listener(|this, _, _, cx| {
+                                            this.open_known_location(
+                                                KnownLocationId::LauncherLog,
+                                                cx,
+                                            );
+                                        }))
+                                    } else {
+                                        btn
+                                    }
+                                })
+                                .child({
+                                    let pending = app.actions.is_open_pending(open_location_key(
+                                        KnownLocationId::MinecraftLog,
+                                    ));
+                                    let btn = toolbar_btn(
+                                        "btn-open-minecraft-log",
+                                        if pending {
+                                            "Opening…"
+                                        } else {
+                                            "Minecraft log"
+                                        },
+                                        if pending {
+                                            ButtonVisual::Busy
+                                        } else {
+                                            ButtonVisual::Enabled
+                                        },
+                                    );
+                                    if !pending {
+                                        btn.on_click(cx.listener(|this, _, _, cx| {
                                             this.open_known_location(
                                                 KnownLocationId::MinecraftLog,
                                                 cx,
                                             );
-                                        })),
-                                )
+                                        }))
+                                    } else {
+                                        btn
+                                    }
+                                })
                                 .child(div().w(px(1.0)).h(px(16.0)).bg(rgba(HAIRLINE)))
-                                .child(toolbar_btn("btn-copy-logs", "Copy").on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.copy_all_logs(cx);
-                                    },
-                                )))
-                                .child(toolbar_btn("btn-clear-logs", "Clear").on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.clear_logs(cx);
-                                    }),
-                                )),
+                                .child({
+                                    if app.actions.logs_copied {
+                                        toolbar_btn(
+                                            "btn-copy-logs",
+                                            "Copied",
+                                            ButtonVisual::Disabled,
+                                        )
+                                        .opacity(1.0)
+                                        .border_color(rgba(0xe2b45c80))
+                                        .text_color(rgb(GILT))
+                                    } else if total_lines == 0 {
+                                        toolbar_btn("btn-copy-logs", "Copy", ButtonVisual::Disabled)
+                                    } else {
+                                        toolbar_btn("btn-copy-logs", "Copy", ButtonVisual::Enabled)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.copy_all_logs(cx);
+                                            }))
+                                    }
+                                })
+                                .child({
+                                    if total_lines == 0 {
+                                        toolbar_btn(
+                                            "btn-clear-logs",
+                                            "Clear",
+                                            ButtonVisual::Disabled,
+                                        )
+                                    } else {
+                                        toolbar_btn(
+                                            "btn-clear-logs",
+                                            "Clear",
+                                            ButtonVisual::Enabled,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.clear_logs(cx);
+                                            }),
+                                        )
+                                    }
+                                }),
                         ),
                 )
                 // #console-output

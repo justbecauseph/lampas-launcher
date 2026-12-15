@@ -3,8 +3,9 @@ use lampas_launcher_core::types::DirectoryMovePhase;
 
 use crate::app_state::{ActiveModal, LauncherApp};
 use crate::theme::{
-    ASH, BONE, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, HAIRLINE, MIASMA, VAULT_DEEP,
-    btn_danger_sm, btn_primary, btn_secondary, card, maraha_progress_bar,
+    ASH, BONE, ButtonVisual, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, HAIRLINE, MIASMA,
+    VAULT_DEEP, btn_danger_sm_state, btn_primary_state, btn_secondary_state, card,
+    maraha_progress_bar,
 };
 use crate::utils::{format_bytes_for_dialog, prefers_reduced_motion};
 
@@ -81,13 +82,31 @@ pub fn render_modal_overlay(
                                     .overflow_hidden()
                                     .child(app.initial_dir_input.clone()),
                             )
-                            .child(
-                                btn_secondary("btn-initial-browse", "Browse…").on_click(
-                                    cx.listener(|this, _, _, cx| {
+                            .child({
+                                let browse_state = if app.actions.picking_initial_dir {
+                                    ButtonVisual::Busy
+                                } else if app.actions.confirming_initial_dir {
+                                    ButtonVisual::Disabled
+                                } else {
+                                    ButtonVisual::Enabled
+                                };
+                                let btn = btn_secondary_state(
+                                    "btn-initial-browse",
+                                    if app.actions.picking_initial_dir {
+                                        "Opening…"
+                                    } else {
+                                        "Browse…"
+                                    },
+                                    browse_state,
+                                );
+                                if browse_state == ButtonVisual::Enabled {
+                                    btn.on_click(cx.listener(|this, _, _, cx| {
                                         this.prompt_initial_directory(cx);
-                                    }),
-                                ),
-                            ),
+                                    }))
+                                } else {
+                                    btn
+                                }
+                            }),
                     )
                     .when(app.directory_status.default_is_app_storage, |el| {
                         el.child(
@@ -117,13 +136,31 @@ pub fn render_modal_overlay(
                     .border_color(rgba(HAIRLINE))
                     .flex()
                     .justify_end()
-                    .child(
-                        btn_primary("btn-initial-confirm", "Use this folder").on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.confirm_initial_directory(cx);
+                    .child({
+                        let confirm_state = if app.actions.confirming_initial_dir {
+                            ButtonVisual::Busy
+                        } else if app.actions.picking_initial_dir {
+                            ButtonVisual::Disabled
+                        } else {
+                            ButtonVisual::Enabled
+                        };
+                        let btn = btn_primary_state(
+                            "btn-initial-confirm",
+                            if app.actions.confirming_initial_dir {
+                                "Saving…"
+                            } else {
+                                "Use this folder"
                             },
-                        )),
-                    ),
+                            confirm_state,
+                        );
+                        if confirm_state == ButtonVisual::Enabled {
+                            btn.on_click(cx.listener(|this, _, _, cx| {
+                                this.confirm_initial_directory(cx);
+                            }))
+                        } else {
+                            btn
+                        }
+                    }),
             ),
 
         ActiveModal::MoveDir {
@@ -375,21 +412,45 @@ pub fn render_modal_overlay(
                             .flex()
                             .justify_end()
                             .gap_2()
-                            .child(
-                                btn_secondary("btn-cancel-move", "Cancel").on_click(cx.listener(
-                                    |this, _, _, cx| {
+                            .child({
+                                let state = if app.actions.moving_dir {
+                                    ButtonVisual::Disabled
+                                } else {
+                                    ButtonVisual::Enabled
+                                };
+                                let btn = btn_secondary_state("btn-cancel-move", "Cancel", state);
+                                if state == ButtonVisual::Enabled {
+                                    btn.on_click(cx.listener(|this, _, _, cx| {
                                         this.active_modal = None;
                                         cx.notify();
+                                    }))
+                                } else {
+                                    btn
+                                }
+                            })
+                            .child({
+                                let state = if app.actions.moving_dir {
+                                    ButtonVisual::Busy
+                                } else {
+                                    ButtonVisual::Enabled
+                                };
+                                let btn = btn_primary_state(
+                                    "btn-confirm-move",
+                                    if app.actions.moving_dir {
+                                        "Moving…"
+                                    } else {
+                                        "Move folder"
                                     },
-                                )),
-                            )
-                            .child(
-                                btn_primary("btn-confirm-move", "Move folder").on_click(
-                                    cx.listener(move |this, _, _, cx| {
+                                    state,
+                                );
+                                if state == ButtonVisual::Enabled {
+                                    btn.on_click(cx.listener(move |this, _, _, cx| {
                                         this.confirm_move_directory(target_ok.clone(), cx);
-                                    }),
-                                ),
-                            ),
+                                    }))
+                                } else {
+                                    btn
+                                }
+                            }),
                     )
             }
         }
@@ -430,21 +491,13 @@ pub fn render_modal_overlay(
                             plan.game_dir
                         )),
                 )
-                .child(
-                    div()
+                .child({
+                    let removing = app.actions.removing_files;
+                    let chk = div()
                         .id("chk-reset-settings")
                         .flex()
                         .items_center()
                         .gap_2()
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(ActiveModal::RemoveFilesConfirm { reset_settings, .. }) =
-                                &mut this.active_modal
-                            {
-                                *reset_settings = !*reset_settings;
-                                cx.notify();
-                            }
-                        }))
                         .child(
                             div()
                                 .size(px(14.0))
@@ -458,8 +511,20 @@ pub fn render_modal_overlay(
                                 .text_size(px(13.0))
                                 .text_color(rgb(BONE))
                                 .child("Also reset launcher settings and sign out"),
-                        ),
-                )
+                        );
+                    if removing {
+                        chk.opacity(0.45).cursor_default()
+                    } else {
+                        chk.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(ActiveModal::RemoveFilesConfirm { reset_settings, .. }) =
+                                &mut this.active_modal
+                            {
+                                *reset_settings = !*reset_settings;
+                                cx.notify();
+                            }
+                        }))
+                    }
+                })
                 .child(
                     div()
                         .pt_4()
@@ -468,21 +533,45 @@ pub fn render_modal_overlay(
                         .flex()
                         .justify_end()
                         .gap_2()
-                        .child(
-                            btn_secondary("mdl-rm-cancel", "Cancel").on_click(cx.listener(
-                                |this, _, _, cx| {
+                        .child({
+                            let state = if app.actions.removing_files {
+                                ButtonVisual::Disabled
+                            } else {
+                                ButtonVisual::Enabled
+                            };
+                            let btn = btn_secondary_state("mdl-rm-cancel", "Cancel", state);
+                            if state == ButtonVisual::Enabled {
+                                btn.on_click(cx.listener(|this, _, _, cx| {
                                     this.active_modal = None;
                                     cx.notify();
+                                }))
+                            } else {
+                                btn
+                            }
+                        })
+                        .child({
+                            let state = if app.actions.removing_files {
+                                ButtonVisual::Busy
+                            } else {
+                                ButtonVisual::Enabled
+                            };
+                            let btn = btn_danger_sm_state(
+                                "mdl-rm-confirm",
+                                if app.actions.removing_files {
+                                    "Removing…"
+                                } else {
+                                    "Remove files"
                                 },
-                            )),
-                        )
-                        .child(
-                            btn_danger_sm("mdl-rm-confirm", "Remove files").on_click(cx.listener(
-                                move |this, _, _, cx| {
+                                state,
+                            );
+                            if state == ButtonVisual::Enabled {
+                                btn.on_click(cx.listener(move |this, _, _, cx| {
                                     this.confirm_remove_game_files(reset_val, cx);
-                                },
-                            )),
-                        ),
+                                }))
+                            } else {
+                                btn
+                            }
+                        }),
                 )
         }
     };
