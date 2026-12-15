@@ -1,6 +1,8 @@
 use std::path::Path;
 
-use anyhow::{Context, Result, anyhow};
+#[cfg(windows)]
+use anyhow::Context;
+use anyhow::{Result, anyhow};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
@@ -179,6 +181,7 @@ pub fn capture_process_window_png(_out_path: &Path) -> Result<(u32, u32)> {
     ))
 }
 
+#[cfg(windows)]
 fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
     let stride = (width as usize) * 4;
     let mut raw = Vec::with_capacity((stride + 1) * (height as usize));
@@ -223,6 +226,7 @@ fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
     out
 }
 
+#[cfg(windows)]
 fn write_chunk(out: &mut Vec<u8>, tag: &[u8; 4], data: &[u8]) {
     out.extend_from_slice(&(data.len() as u32).to_be_bytes());
     out.extend_from_slice(tag);
@@ -233,6 +237,7 @@ fn write_chunk(out: &mut Vec<u8>, tag: &[u8; 4], data: &[u8]) {
     out.extend_from_slice(&crc32(&crc_input).to_be_bytes());
 }
 
+#[cfg(windows)]
 fn adler32(data: &[u8]) -> u32 {
     const MOD: u32 = 65521;
     let mut a = 1u32;
@@ -244,6 +249,7 @@ fn adler32(data: &[u8]) -> u32 {
     (b << 16) | a
 }
 
+#[cfg(windows)]
 fn crc32(data: &[u8]) -> u32 {
     let mut crc = 0xffff_ffffu32;
     for &byte in data {

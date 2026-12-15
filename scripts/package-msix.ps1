@@ -37,9 +37,9 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     }
 }
 
-$targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $repoRoot "target-gpui" }
-if (-not (Test-Path (Join-Path $targetDir "release\lampas-launcher-gpui.exe")) -and (Test-Path (Join-Path $repoRoot "target\release\lampas-launcher-gpui.exe"))) {
-    $targetDir = Join-Path $repoRoot "target"
+$targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $repoRoot "target" }
+if (-not $env:CARGO_TARGET_DIR -and -not (Test-Path (Join-Path $targetDir "release\lampas-launcher-gpui.exe")) -and (Test-Path (Join-Path $repoRoot "target-gpui\release\lampas-launcher-gpui.exe"))) {
+    $targetDir = Join-Path $repoRoot "target-gpui"
 }
 $exeSrc = Join-Path $targetDir "release\lampas-launcher-gpui.exe"
 if (-not (Test-Path $exeSrc)) {

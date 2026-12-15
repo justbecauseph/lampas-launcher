@@ -57,7 +57,7 @@ def main() -> int:
     if tag and tag != f"v{version}":
         raise RuntimeError(f"Release tag {tag} does not match Cargo.toml version {version}")
     gh_sha = os.environ.get("GITHUB_SHA")
-    if gh_sha and commit != gh_sha:
+    if tag and gh_sha and commit != gh_sha:
         raise RuntimeError("Build checkout does not match workflow SHA")
 
     meta_raw = subprocess.check_output(

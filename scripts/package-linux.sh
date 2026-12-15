@@ -14,16 +14,19 @@ for arg in "$@"; do
 done
 
 if [ -z "$VERSION" ]; then
-  VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$REPO_ROOT/Cargo.toml" | head -n1)"
+  VERSION="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\([^"]*\)"/\1/p' "$REPO_ROOT/Cargo.toml" | head -n1)"
+  if [ -z "$VERSION" ]; then
+    VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$REPO_ROOT/Cargo.toml" | head -n1)"
+  fi
 fi
 if [ -z "$VERSION" ]; then
   echo "Could not determine version from Cargo.toml" >&2
   exit 1
 fi
 
-TARGET_DIR="${CARGO_TARGET_DIR:-$REPO_ROOT/target-gpui}"
-if [ ! -f "$TARGET_DIR/release/lampas-launcher-gpui" ] && [ -f "$REPO_ROOT/target/release/lampas-launcher-gpui" ]; then
-  TARGET_DIR="$REPO_ROOT/target"
+TARGET_DIR="${CARGO_TARGET_DIR:-$REPO_ROOT/target}"
+if [ "$SKIP_BUILD" = "true" ] && [ -z "${CARGO_TARGET_DIR:-}" ] && [ ! -f "$TARGET_DIR/release/lampas-launcher-gpui" ] && [ -f "$REPO_ROOT/target-gpui/release/lampas-launcher-gpui" ]; then
+  TARGET_DIR="$REPO_ROOT/target-gpui"
 fi
 
 if [ "$SKIP_BUILD" != "true" ]; then

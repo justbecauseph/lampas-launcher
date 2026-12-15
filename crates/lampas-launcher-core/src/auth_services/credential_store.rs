@@ -1,21 +1,29 @@
-use std::fs::{self, OpenOptions};
+use std::fs;
+#[cfg(windows)]
+use std::fs::OpenOptions;
+#[cfg(windows)]
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+#[cfg(windows)]
 use aes_gcm::aead::{Aead, KeyInit};
+#[cfg(windows)]
 use aes_gcm::{Aes256Gcm, Nonce};
+#[cfg(windows)]
 use anyhow::{Context, Result, anyhow, bail};
+#[cfg(windows)]
 use base64::Engine;
+#[cfg(windows)]
 use base64::engine::general_purpose::STANDARD as BASE64;
+#[cfg(windows)]
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::platform_win::{
-    StoredCredentialRecord as RawStoredCredentialRecord, decrypt_credentials_file,
-    read_os_crypt_key,
-};
+use crate::platform_win::StoredCredentialRecord as RawStoredCredentialRecord;
+#[cfg(windows)]
+use crate::platform_win::{decrypt_credentials_file, read_os_crypt_key};
 use crate::types::{AuthStorageBackend, AuthStorageStatusDto, ClearCredentialsResult};
 
 use super::normalize_portal_url;
@@ -173,6 +181,7 @@ fn ensure_windows_os_crypt_key(user_data_dir: &Path) -> Result<[u8; 32]> {
     Ok(key)
 }
 
+#[cfg(windows)]
 fn write_atomic_bytes(target: &Path, data: &[u8]) -> Result<()> {
     let dir = target
         .parent()
@@ -524,6 +533,7 @@ impl CredentialStore {
     pub fn clear_credentials(&self) -> ClearCredentialsResult {
         *session_mem().lock().unwrap() = None;
         let mut deleted_target = false;
+        #[cfg_attr(not(windows), allow(unused_mut))]
         let mut deleted_temp = false;
         let mut durably_invalidated = false;
         let mut error_msg: Option<String> = None;

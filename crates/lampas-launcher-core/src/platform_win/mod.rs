@@ -445,6 +445,7 @@ pub fn shell_open_windows(_target: &str) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     #[test]
     fn store_redirect_matches_appdata_and_localappdata() {
         let cache = Path::new(

@@ -38,7 +38,7 @@ use crate::gpui_tokio::Tokio;
 use crate::theme::{
     ASH, BONE, DUSK_RAISED, FONT_DISPLAY, FONT_MONO, GILT, HAIRLINE, MIASMA, VAULT, VAULT_DEEP,
 };
-use crate::tray::{TrayEvent, TrayHost, WM_TRAY_ICON};
+use crate::tray::{TrayEvent, TrayHost};
 use crate::views::{
     console_view::render_console_view, modals::render_modal_overlay, mods_view::render_mods_view,
     play_view::render_play_view, resource_packs_view::render_resource_packs_view,
@@ -569,6 +569,7 @@ fn fatal_error_exit(message: &str, show_dialog: bool) -> ! {
 
 #[cfg(windows)]
 fn post_tray_left_click(tray_hwnd: isize) {
+    use crate::tray::WM_TRAY_ICON;
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_LBUTTONUP};
     unsafe {

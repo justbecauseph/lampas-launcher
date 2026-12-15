@@ -302,8 +302,6 @@ mod imp {
     use super::TrayEvent;
     use async_channel::Sender;
 
-    pub const WM_TRAY_ICON: u32 = 0x8001;
-
     pub struct TrayHost;
 
     impl TrayHost {
@@ -322,4 +320,6 @@ mod imp {
     }
 }
 
-pub use imp::{TrayHost, WM_TRAY_ICON};
+pub use imp::TrayHost;
+#[cfg(windows)]
+pub use imp::WM_TRAY_ICON;

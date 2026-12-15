@@ -29,18 +29,24 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: stable
           components: rustfmt, clippy
 
       - name: Cache Rust build
         uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
 
-      - name: Install Linux system dependencies
+      - name: Install Linux system dependencies and appimagetool
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
+            build-essential pkg-config libfontconfig-dev \
             libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
-            libwayland-dev libvulkan-dev libssl-dev libdbus-1-dev pkg-config
+            libwayland-dev libvulkan-dev libvulkan1 libssl-dev libdbus-1-dev libfuse2
+          curl -fsSL -o /tmp/appimagetool "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"
+          echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  /tmp/appimagetool" | sha256sum --check
+          chmod +x /tmp/appimagetool
+          sudo mv /tmp/appimagetool /usr/local/bin/appimagetool
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -53,6 +59,8 @@ jobs:
 
       - name: Audit dependencies
         uses: taiki-e/install-action@d5571feaf0c8ff6854640432b6470e113fcd17d1 # cargo-audit
+        with:
+          tool: cargo-audit
 
       - name: Run cargo audit
         run: cargo audit
@@ -72,19 +80,32 @@ jobs:
         run: bash scripts/package-linux.sh --skip-build
 
       - name: Verify CLI version and Windows tray smoke
+        shell: bash
+        env:
+          RUNNER_OS: ${{ runner.os }}
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            exe=(./release/LampasLauncher-*-Windows.exe)
+            "${exe[0]}" --version
+            "${exe[0]}" --mock --smoke-tray-test
+          else
+            mkdir -p "$RUNNER_TEMP/smoke-tar"
+            tar -xzf ./release/LampasLauncher-*-Linux.tar.gz -C "$RUNNER_TEMP/smoke-tar"
+            bin=("$RUNNER_TEMP"/smoke-tar/LampasLauncher-*/lampas-launcher)
+            "${bin[0]}" --version
+          fi
+
+      - name: Generate SBOM and artifact checksums
+        shell: bash
         env:
           RUNNER_OS: ${{ runner.os }}
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
-            ./target/release/lampas-launcher-gpui.exe --version
-            ./target/release/lampas-launcher-gpui.exe --mock --smoke-tray-test
+            python scripts/security-artifacts.py
           else
-            ./target/release/lampas-launcher-gpui --version
+            python3 scripts/security-artifacts.py
           fi
-        shell: bash
-
-      - name: Generate SBOM and artifact checksums
-        run: python3 scripts/security-artifacts.py
 
       - name: Verify checksums
         working-directory: release
