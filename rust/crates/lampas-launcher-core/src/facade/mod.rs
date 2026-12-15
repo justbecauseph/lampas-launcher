@@ -5,16 +5,18 @@ pub mod bench;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
+use serde::Deserialize;
 
 use crate::auth_services::auth::LauncherAuth;
 use crate::auth_services::cosmetics::{CosmeticImageBroker, create_mod_icon_resolver};
 use crate::auth_services::credential_store::CredentialStore;
+use crate::auth_services::normalize_portal_url;
 use crate::auth_services::server_status::ServerStatusClient;
 use crate::auth_services::session_manager::SessionManager;
-use crate::auth_services::update_check::LauncherUpdateChecker;
+use crate::auth_services::update_check::{LauncherUpdateChecker, is_newer, parse_semver};
 use crate::mc_runtime::client_content::{
     ClientModManager, ResourcePackManager, ShaderPackManager,
 };
@@ -38,10 +40,28 @@ use crate::types::{
     DirectoryMoveResult, DirectoryStatus, DirectoryValidationResult, GameFilesRemovalResultDto,
     GameLogEntry, InstalledRuntimeInfo, KnownLocationId, LAUNCHER_VERSION, LaunchBlockReason,
     LaunchReadiness, LauncherUpdateInfo, MinecraftServerState, ModCatalogEntry,
-    PresenceFreshness, RendererSettingsDto, RendererUserProfile, ResourcePackListing, ServerPlayersInfo,
+    PresenceFreshness, ReleaseDescriptor, RendererSettingsDto, RendererUserProfile, ResourcePackListing, ServerPlayersInfo,
     ServerPresenceInfo, ServerStateInfo, ServerStatus, SyncProgress, SyncResult, SyncStatus,
     UpdateSettingsDto, UserProfile,
 };
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChannelPointerResponse {
+    #[allow(dead_code)]
+    channel: String,
+    version: String,
+    release: String,
+}
+
+#[derive(Debug, Clone)]
+struct CachedModCatalog {
+    key: String,
+    fetched_at: Instant,
+    entries: Vec<ModCatalogEntry>,
+}
+
+const MOD_CATALOG_TTL: Duration = Duration::from_secs(300);
 
 pub struct LauncherService {
     pub user_data_dir: PathBuf,
@@ -56,6 +76,7 @@ pub struct LauncherService {
     pub dropped_logs: Arc<Mutex<u64>>,
     pub last_sync_progress: Arc<Mutex<SyncProgress>>,
     pub cached_manifest: Arc<Mutex<Option<ClientManifest>>>,
+    cached_mod_catalog: Arc<Mutex<Option<CachedModCatalog>>>,
     pub http_client: reqwest::Client,
 }
 
@@ -121,6 +142,8 @@ impl LauncherService {
         }
 
         let http_client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(format!("Lampas-Launcher/{LAUNCHER_VERSION}"))
             .timeout(Duration::from_secs(30))
             .build()?;
 
@@ -146,6 +169,7 @@ impl LauncherService {
                 total_bytes: 0,
             })),
             cached_manifest: Arc::new(Mutex::new(None)),
+            cached_mod_catalog: Arc::new(Mutex::new(None)),
             http_client,
         }))
     }
@@ -188,16 +212,37 @@ impl LauncherService {
             return Ok(None);
         };
         match self.auth.verify_session(&sess.portal_url, &sess.token).await {
-            Ok(res) if res.valid => Ok(res.user),
-            Ok(res) if res.cleared => Ok(None),
-            Ok(_) | Err(_) => {
-                let res = self.session_manager.coalesced_refresh(&self.auth).await?;
-                if res.valid {
-                    Ok(res.user)
+            Ok(res) if res.valid => {
+                if let Some(user) = res.user {
+                    self.session_manager
+                        .update_from_verify(&sess.portal_url, user.clone());
+                    let merged = self
+                        .session_manager
+                        .active_session()
+                        .and_then(|s| s.user)
+                        .unwrap_or(user);
+                    Ok(Some(merged))
                 } else {
                     Ok(None)
                 }
             }
+            Ok(res) if res.cleared => {
+                if sess.refresh_token.is_some() {
+                    let r = self.session_manager.coalesced_refresh(&self.auth).await?;
+                    if r.valid {
+                        return Ok(r.user);
+                    }
+                    if r.cleared {
+                        let _ = self.session_manager.logout();
+                    }
+                    Ok(None)
+                } else {
+                    let _ = self.session_manager.logout();
+                    Ok(None)
+                }
+            }
+            Ok(_) => Ok(None),
+            Err(e) => Err(e),
         }
     }
 
@@ -400,6 +445,153 @@ impl LauncherService {
         }
     }
 
+    async fn portal_get_bytes(&self, portal: &str, url: &str, token: Option<&str>) -> Result<Vec<u8>> {
+        let mut req = self.http_client.get(url);
+        if let Some(tok) = token {
+            req = req.header("Authorization", format!("Bearer {tok}"));
+        }
+        let resp = req.send().await?;
+        let status = resp.status();
+        if status.is_redirection() {
+            bail!("Portal redirect rejected ({status}) for {url}");
+        }
+        if status.as_u16() == 410 {
+            bail!("Release was revoked (HTTP 410) at {portal}");
+        }
+        let resp = resp.error_for_status()?;
+        Ok(resp.bytes().await?.to_vec())
+    }
+
+    async fn fetch_channel_release_and_manifest(
+        &self,
+        portal: &str,
+        channel: &str,
+    ) -> Result<(ReleaseDescriptor, ClientManifest)> {
+        let canonical_portal = normalize_portal_url(portal)?;
+        let token = self.session_manager.active_session().and_then(|s| {
+            if s.portal_url == canonical_portal {
+                Some(s.token)
+            } else {
+                None
+            }
+        });
+
+        let channel_url = format!("{canonical_portal}/api/v1/channels/{channel}");
+        let ch_bytes = self
+            .portal_get_bytes(&canonical_portal, &channel_url, token.as_deref())
+            .await?;
+        let ch: ChannelPointerResponse = serde_json::from_slice(&ch_bytes)?;
+        let expected_rel_path = format!("/api/v1/releases/{}", ch.version);
+        if ch.release.trim_end_matches('/') != expected_rel_path {
+            bail!(
+                "Channel release path '{}' does not match '{}'",
+                ch.release,
+                expected_rel_path
+            );
+        }
+
+        let release_url = format!("{canonical_portal}/{}", ch.release.trim_start_matches('/'));
+        let rel_bytes = self
+            .portal_get_bytes(&canonical_portal, &release_url, token.as_deref())
+            .await?;
+        let rel_json: serde_json::Value = serde_json::from_slice(&rel_bytes)?;
+        if rel_json
+            .get("status")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case("REVOKED"))
+        {
+            bail!("Release {} has been revoked", ch.version);
+        }
+        let release: ReleaseDescriptor = serde_json::from_value(rel_json)?;
+        if release.version != ch.version {
+            bail!(
+                "Release version '{}' does not match channel version '{}'",
+                release.version,
+                ch.version
+            );
+        }
+        if let (Some(min_ver), Some(cur_ver)) = (
+            parse_semver(&release.minimum_launcher_version),
+            parse_semver(LAUNCHER_VERSION),
+        ) && is_newer(min_ver, cur_ver)
+        {
+            bail!(
+                "Launcher update required: release {} requires minimum launcher version {} (current {})",
+                release.version,
+                release.minimum_launcher_version,
+                LAUNCHER_VERSION
+            );
+        }
+
+        let manifest_url = if release.client_manifest.starts_with("http") {
+            release.client_manifest.clone()
+        } else {
+            format!(
+                "{canonical_portal}/{}",
+                release.client_manifest.trim_start_matches('/')
+            )
+        };
+        let man_bytes = self
+            .portal_get_bytes(&canonical_portal, &manifest_url, token.as_deref())
+            .await?;
+        let manifest: ClientManifest = serde_json::from_slice(&man_bytes)?;
+        *self.cached_manifest.lock().unwrap() = Some(manifest.clone());
+
+        Ok((release, manifest))
+    }
+
+    pub async fn fetch_mod_catalog(&self) -> Vec<ModCatalogEntry> {
+        let cfg = ConfigManager::get();
+        let canonical_portal =
+            normalize_portal_url(&cfg.portal_url).unwrap_or_else(|_| cfg.portal_url.clone());
+        let channel = cfg.selected_channel.as_str();
+        let has_token = self
+            .session_manager
+            .active_session()
+            .is_some_and(|s| s.portal_url == canonical_portal);
+        let cache_key = format!("{canonical_portal}|{channel}|{has_token}");
+
+        if let Ok(guard) = self.cached_mod_catalog.lock()
+            && let Some(ref cached) = *guard
+            && cached.key == cache_key
+            && cached.fetched_at.elapsed() < MOD_CATALOG_TTL
+        {
+            return cached.entries.clone();
+        }
+
+        let _ = self
+            .fetch_channel_release_and_manifest(&canonical_portal, channel)
+            .await;
+
+        let mut entries = self.get_mod_catalog();
+        for sp in ShaderPackManager::list(&cfg) {
+            entries.push(ModCatalogEntry {
+                id: format!("shader:{}", sp.filename),
+                name: Some(sp.filename.clone()),
+                filename: Some(sp.filename),
+                description: None,
+                side: crate::types::ModSide::Client,
+                categories: None,
+                source: crate::types::ModSource::Custom,
+                kind: Some(crate::types::ModKind::Shaderpack),
+                enabled: true,
+                can_disable: false,
+                size: Some(sp.size),
+                icon_url: None,
+                source_url: None,
+            });
+        }
+
+        if let Ok(mut guard) = self.cached_mod_catalog.lock() {
+            *guard = Some(CachedModCatalog {
+                key: cache_key,
+                fetched_at: Instant::now(),
+                entries: entries.clone(),
+            });
+        }
+        entries
+    }
+
     pub async fn sync_pack(&self, full_repair: bool) -> Result<SyncResult> {
         let op_type = if full_repair {
             LauncherOperationType::Repair
@@ -408,32 +600,11 @@ impl LauncherService {
         };
         let _scope = OperationCoordinator::acquire(op_type, Some("Syncing pack".to_string()))?;
         let cfg = ConfigManager::get();
-        let portal = cfg.portal_url.trim_end_matches('/');
+        let portal = normalize_portal_url(&cfg.portal_url)?;
         let channel = cfg.selected_channel.as_str();
-        let release_url = format!("{portal}/api/v1/channels/{channel}/release");
-        let release: crate::types::ReleaseDescriptor = self
-            .http_client
-            .get(&release_url)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
+        let (release, manifest) = self
+            .fetch_channel_release_and_manifest(&portal, channel)
             .await?;
-
-        let manifest_url = if release.client_manifest.starts_with("http") {
-            release.client_manifest.clone()
-        } else {
-            format!("{portal}/{}", release.client_manifest.trim_start_matches('/'))
-        };
-        let manifest: ClientManifest = self
-            .http_client
-            .get(&manifest_url)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        *self.cached_manifest.lock().unwrap() = Some(manifest.clone());
 
         let disabled: HashSet<String> = cfg
             .disabled_client_mods
@@ -462,7 +633,7 @@ impl LauncherService {
                 game_dir: Path::new(&cfg.game_dir),
                 release: &release,
                 manifest: &manifest,
-                base_url: portal,
+                base_url: &portal,
                 full_repair,
                 disabled_mod_ids: &disabled,
                 custom_mod_filenames: &custom,
@@ -604,7 +775,13 @@ impl LauncherService {
                 );
             }
         };
-        if let Err(block_reason) = resolve_launch_identity(&user, None, current_unix_ms()) {
+        let stored_mc_token = self
+            .session_manager
+            .active_session()
+            .and_then(|s| s.minecraft_access_token);
+        if let Err(block_reason) =
+            resolve_launch_identity(&user, stored_mc_token.as_deref(), current_unix_ms())
+        {
             return LaunchReadiness::blocked(
                 block_reason,
                 launch_sign_in_message(block_reason),
@@ -644,7 +821,7 @@ impl LauncherService {
             user_data_dir: self.user_data_dir.clone(),
             game_dir: PathBuf::from(&cfg.game_dir),
             user,
-            stored_mc_token: None,
+            stored_mc_token: sess.minecraft_access_token.clone(),
             ram_gb: cfg.allocated_ram_gb,
             java_path: cfg.java_path.clone(),
             java_args: cfg.java_args.clone(),
@@ -686,17 +863,32 @@ impl LauncherService {
         let cfg = ConfigManager::get();
         let game_dir = PathBuf::from(&cfg.game_dir);
         let target = match loc {
-            KnownLocationId::GameDir => game_dir,
-            KnownLocationId::ModsDir => game_dir.join("mods"),
-            KnownLocationId::ResourcePacksDir => game_dir.join("resourcepacks"),
-            KnownLocationId::LogsDir => self.user_data_dir.join("logs"),
+            KnownLocationId::GameDir => {
+                let _ = std::fs::create_dir_all(&game_dir);
+                game_dir
+            }
+            KnownLocationId::ModsDir => {
+                let d = game_dir.join("mods");
+                let _ = std::fs::create_dir_all(&d);
+                d
+            }
+            KnownLocationId::ResourcePacksDir => {
+                let d = game_dir.join("resourcepacks");
+                let _ = std::fs::create_dir_all(&d);
+                d
+            }
+            KnownLocationId::LogsDir => {
+                let d = self.user_data_dir.join("logs");
+                let _ = std::fs::create_dir_all(&d);
+                d
+            }
             KnownLocationId::LauncherLog => self.user_data_dir.join("logs").join("launcher.log"),
             KnownLocationId::MinecraftLog => game_dir.join("logs").join("latest.log"),
         };
         let ext = to_external_path(&target);
         #[cfg(windows)]
         {
-            let _ = std::process::Command::new("explorer.exe").arg(&ext).spawn();
+            platform_win::shell_open_windows(&ext.to_string_lossy())?;
         }
         #[cfg(target_os = "macos")]
         {

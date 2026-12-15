@@ -26,8 +26,18 @@ pub struct InitialSnapshot {
     pub launch_readiness: LaunchReadiness,
 }
 
+#[derive(Debug, Clone)]
+pub struct LiveTickSnapshot {
+    pub sync_progress: SyncProgress,
+    pub logs: Vec<GameLogEntry>,
+    pub dropped_logs: u64,
+    pub game_running: bool,
+}
+
 pub trait LauncherBackend: Send + Sync + 'static {
     fn load_initial(&self) -> BoxFuture<'_, InitialSnapshot>;
+    fn poll_live_state(&self) -> BoxFuture<'_, LiveTickSnapshot>;
+    fn poll_server_status(&self) -> BoxFuture<'_, ServerStatus>;
     fn start_sync(&self, force_repair: bool) -> BoxFuture<'_, SyncResult>;
     fn launch_game(&self, force_repair: bool) -> BoxFuture<'_, LaunchReadiness>;
     fn stop_game(&self) -> BoxFuture<'_, ()>;
@@ -553,6 +563,23 @@ impl LauncherBackend for MockBackend {
     fn open_location(&self, _loc: KnownLocationId) -> BoxFuture<'_, ()> {
         Box::pin(async move { Ok(()) })
     }
+
+    fn poll_live_state(&self) -> BoxFuture<'_, LiveTickSnapshot> {
+        let s = self.state.lock().unwrap().clone();
+        Box::pin(async move {
+            Ok(LiveTickSnapshot {
+                sync_progress: s.sync_progress,
+                logs: s.logs,
+                dropped_logs: s.dropped_logs,
+                game_running: s.game_running,
+            })
+        })
+    }
+
+    fn poll_server_status(&self) -> BoxFuture<'_, ServerStatus> {
+        let st = self.state.lock().unwrap().server_status.clone();
+        Box::pin(async move { Ok(st) })
+    }
 }
 
 pub struct LiveBackend {
@@ -570,6 +597,7 @@ impl LauncherBackend for LiveBackend {
     fn load_initial(&self) -> BoxFuture<'_, InitialSnapshot> {
         let svc = Arc::clone(&self.service);
         Box::pin(async move {
+            let _ = svc.verify_or_refresh_session().await;
             let settings = svc.get_settings();
             let directory_status = svc.get_directory_status();
             let user = svc.current_user();
@@ -577,7 +605,7 @@ impl LauncherBackend for LiveBackend {
             let server_status = svc.get_server_status().await;
             let update_info = svc.check_for_updates().await;
             let installed_runtime = svc.get_installed_runtime();
-            let mod_catalog = svc.get_mod_catalog();
+            let mod_catalog = svc.fetch_mod_catalog().await;
             let custom_shaders = svc.list_custom_shaders();
             let resource_packs = svc.list_resource_packs();
             let sync_progress = svc.last_sync_progress.lock().unwrap().clone();
@@ -604,6 +632,23 @@ impl LauncherBackend for LiveBackend {
                 launch_readiness,
             })
         })
+    }
+
+    fn poll_live_state(&self) -> BoxFuture<'_, LiveTickSnapshot> {
+        let svc = Arc::clone(&self.service);
+        Box::pin(async move {
+            Ok(LiveTickSnapshot {
+                sync_progress: svc.last_sync_progress.lock().unwrap().clone(),
+                logs: svc.logs.lock().unwrap().clone(),
+                dropped_logs: *svc.dropped_logs.lock().unwrap(),
+                game_running: svc.game_runner.is_game_running(),
+            })
+        })
+    }
+
+    fn poll_server_status(&self) -> BoxFuture<'_, ServerStatus> {
+        let svc = Arc::clone(&self.service);
+        Box::pin(async move { Ok(svc.get_server_status().await) })
     }
 
     fn start_sync(&self, force_repair: bool) -> BoxFuture<'_, SyncResult> {

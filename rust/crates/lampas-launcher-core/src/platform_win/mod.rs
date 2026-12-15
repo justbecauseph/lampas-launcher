@@ -391,6 +391,38 @@ pub fn decrypt_credentials_file(user_data_dir: &Path) -> Result<StoredCredential
     Ok(record)
 }
 
+#[cfg(windows)]
+pub fn shell_open_windows(target: &str) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::PCWSTR;
+
+    let wide: Vec<u16> = std::ffi::OsStr::new(target)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let ret = unsafe {
+        ShellExecuteW(
+            None,
+            windows::core::w!("open"),
+            PCWSTR(wide.as_ptr()),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
+    if (ret.0 as isize) <= 32 {
+        bail!("ShellExecuteW failed with code {}", ret.0 as isize);
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn shell_open_windows(_target: &str) -> Result<()> {
+    bail!("shell_open_windows is only supported on Windows")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

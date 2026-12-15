@@ -34,6 +34,50 @@ pub struct AuthExchangeResult {
     pub token: String,
     #[serde(default)]
     pub refresh_token: Option<String>,
+    #[serde(default)]
+    pub minecraft_access_token: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VerifySessionResponse {
+    user: UserProfile,
+}
+
+fn is_placeholder_identity(s: &str) -> bool {
+    let t = s.trim();
+    t.is_empty()
+        || matches!(
+            t.to_ascii_lowercase().as_str(),
+            "legacy-migrated" | "migrated-player" | "unknown" | "placeholder"
+        )
+}
+
+fn validate_auth_user(user: &mut UserProfile, top_level_mc_token: Option<&str>) -> Result<()> {
+    if user.minecraft_access_token.is_none() {
+        user.minecraft_access_token = top_level_mc_token.map(str::to_string);
+    }
+    if is_placeholder_identity(&user.id) {
+        bail!("Portal returned missing or placeholder user id");
+    }
+    if is_placeholder_identity(&user.name) {
+        bail!("Portal returned missing or placeholder user name");
+    }
+    if user
+        .minecraft_uuid
+        .as_deref()
+        .is_none_or(is_placeholder_identity)
+    {
+        bail!("Portal account is not linked to a Minecraft UUID");
+    }
+    if user
+        .minecraft_username
+        .as_deref()
+        .is_none_or(is_placeholder_identity)
+    {
+        bail!("Portal account is not linked to a Minecraft username");
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -55,9 +99,7 @@ pub fn default_browser_opener() -> BrowserOpener {
             let safe_url = validate_external_web_url(&url_owned)?;
             #[cfg(windows)]
             {
-                tokio::process::Command::new("cmd")
-                    .args(["/C", "start", "", &safe_url])
-                    .spawn()?;
+                crate::platform_win::shell_open_windows(&safe_url)?;
             }
             #[cfg(target_os = "macos")]
             {
@@ -118,15 +160,13 @@ impl LauncherAuth {
 
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
-        let redirect_uri = format!("http://127.0.0.1:{port}/callback");
 
-        let mut auth_url = Url::parse(&format!("{canonical_portal}/launcher/auth"))?;
+        let mut auth_url = Url::parse(&format!("{canonical_portal}/auth/launcher"))?;
         auth_url
             .query_pairs_mut()
-            .append_pair("redirect_uri", &redirect_uri)
-            .append_pair("state", &state)
             .append_pair("code_challenge", &challenge)
-            .append_pair("code_challenge_method", "S256");
+            .append_pair("port", &port.to_string())
+            .append_pair("state", &state);
 
         let opener = self.browser_opener.clone();
         let auth_url_str = auth_url.to_string();
@@ -136,7 +176,6 @@ impl LauncherAuth {
         let exchanged = Arc::new(AtomicBool::new(false));
         let expected_state = state.clone();
         let portal_clone = canonical_portal.clone();
-        let redirect_clone = redirect_uri.clone();
         let verifier_clone = verifier.clone();
 
         let server_task = tokio::spawn(async move {
@@ -151,7 +190,6 @@ impl LauncherAuth {
                 let exchanged_conn = exchanged.clone();
                 let state_conn = expected_state.clone();
                 let portal_conn = portal_clone.clone();
-                let redirect_conn = redirect_clone.clone();
                 let verifier_conn = verifier_clone.clone();
 
                 tokio::spawn(async move {
@@ -244,7 +282,7 @@ impl LauncherAuth {
                         return;
                     }
 
-                    match exchange_code(&portal_conn, code, &verifier_conn, &redirect_conn).await {
+                    match exchange_code(&portal_conn, code, &verifier_conn).await {
                         Ok(res) => {
                             let _ = write_http_response(&mut stream, 200, "OK", &render_success_html()).await;
                             if let Some(sender) = tx_conn.lock().await.take() {
@@ -284,16 +322,20 @@ impl LauncherAuth {
     pub async fn refresh_session(
         &self,
         portal_url: &str,
+        token: Option<&str>,
         refresh_token: &str,
     ) -> Result<SessionCheckResult> {
         let canonical = normalize_portal_url(portal_url)?;
         let client = build_no_redirect_client(EXCHANGE_TIMEOUT)?;
         let url = format!("{canonical}/api/v1/auth/refresh");
-        let resp = client
-            .post(&url)
-            .json(&serde_json::json!({ "refreshToken": refresh_token }))
-            .send()
-            .await?;
+        let mut req = client.post(&url).json(&serde_json::json!({
+            "refreshToken": refresh_token,
+            "token": token,
+        }));
+        if let Some(tok) = token.filter(|t| !t.trim().is_empty()) {
+            req = req.header("Authorization", format!("Bearer {tok}"));
+        }
+        let resp = req.send().await?;
 
         let status = resp.status();
         if status.is_redirection() {
@@ -313,7 +355,10 @@ impl LauncherAuth {
         }
 
         let bytes = read_response_bytes_capped(resp, MAX_AUTH_RESPONSE_BYTES).await?;
-        let parsed: AuthExchangeResult = serde_json::from_slice(&bytes)?;
+        let mut parsed: AuthExchangeResult = serde_json::from_slice(&bytes)?;
+        if parsed.user.minecraft_access_token.is_none() {
+            parsed.user.minecraft_access_token = parsed.minecraft_access_token.clone();
+        }
         if parsed.user.minecraft_uuid.as_deref().unwrap_or("").trim().is_empty() {
             return Ok(SessionCheckResult {
                 valid: false,
@@ -336,9 +381,9 @@ impl LauncherAuth {
     pub async fn verify_session(&self, portal_url: &str, token: &str) -> Result<SessionCheckResult> {
         let canonical = normalize_portal_url(portal_url)?;
         let client = build_no_redirect_client(EXCHANGE_TIMEOUT)?;
-        let url = format!("{canonical}/api/v1/auth/me");
+        let url = format!("{canonical}/api/v1/auth/verify");
         let resp = client
-            .get(&url)
+            .post(&url)
             .header("Authorization", format!("Bearer {token}"))
             .send()
             .await?;
@@ -361,7 +406,8 @@ impl LauncherAuth {
         }
 
         let bytes = read_response_bytes_capped(resp, MAX_AUTH_RESPONSE_BYTES).await?;
-        let user: UserProfile = serde_json::from_slice(&bytes)?;
+        let wrapper: VerifySessionResponse = serde_json::from_slice(&bytes)?;
+        let user = wrapper.user;
         if user.minecraft_uuid.as_deref().unwrap_or("").trim().is_empty() {
             return Ok(SessionCheckResult {
                 valid: false,
@@ -386,7 +432,6 @@ async fn exchange_code(
     portal_url: &str,
     code: &str,
     code_verifier: &str,
-    redirect_uri: &str,
 ) -> Result<AuthExchangeResult> {
     let client = build_no_redirect_client(EXCHANGE_TIMEOUT)?;
     let url = format!("{portal_url}/api/v1/auth/exchange");
@@ -394,8 +439,7 @@ async fn exchange_code(
         .post(&url)
         .json(&serde_json::json!({
             "code": code,
-            "codeVerifier": code_verifier,
-            "redirectUri": redirect_uri,
+            "code_verifier": code_verifier,
         }))
         .send()
         .await?;
@@ -409,7 +453,9 @@ async fn exchange_code(
     }
 
     let bytes = read_response_bytes_capped(resp, MAX_AUTH_RESPONSE_BYTES).await?;
-    let parsed: AuthExchangeResult = serde_json::from_slice(&bytes)?;
+    let mut parsed: AuthExchangeResult = serde_json::from_slice(&bytes)?;
+    let top_mc = parsed.minecraft_access_token.clone();
+    validate_auth_user(&mut parsed.user, top_mc.as_deref())?;
     Ok(parsed)
 }
 

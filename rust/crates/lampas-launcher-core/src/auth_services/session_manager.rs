@@ -49,6 +49,7 @@ pub struct ActiveSession {
     pub account_username: String,
     pub token: String,
     pub refresh_token: Option<String>,
+    pub minecraft_access_token: Option<String>,
     pub user: Option<UserProfile>,
 }
 
@@ -142,13 +143,35 @@ impl SessionManager {
             }
         }
 
-        let session = loaded.map(|rec| ActiveSession {
-            portal_url: rec.portal_url.clone(),
-            account_id: rec.account_id.clone(),
-            account_username: rec.account_username.clone(),
-            token: rec.token.clone(),
-            refresh_token: rec.refresh_token.clone(),
-            user: None,
+        let session = loaded.map(|rec| {
+            let synth_user = UserProfile {
+                id: rec
+                    .portal_account_id
+                    .clone()
+                    .unwrap_or_else(|| rec.account_id.clone()),
+                name: rec
+                    .portal_username
+                    .clone()
+                    .unwrap_or_else(|| rec.account_username.clone()),
+                discord_id: None,
+                discord_tag: None,
+                minecraft_uuid: rec.minecraft_uuid.clone(),
+                minecraft_username: rec.minecraft_username.clone(),
+                minecraft_access_token: rec.minecraft_access_token.clone(),
+                is_admin: false,
+                is_tech: false,
+                roles: Vec::new(),
+                allowed_channels: Vec::new(),
+            };
+            ActiveSession {
+                portal_url: rec.portal_url.clone(),
+                account_id: rec.account_id.clone(),
+                account_username: rec.account_username.clone(),
+                token: rec.token.clone(),
+                refresh_token: rec.refresh_token.clone(),
+                minecraft_access_token: rec.minecraft_access_token.clone(),
+                user: Some(synth_user),
+            }
         });
 
         *self.active_session.lock().unwrap() = session.clone();
@@ -278,9 +301,31 @@ impl SessionManager {
             account_username: user.name.clone(),
             token: token.to_string(),
             refresh_token: refresh_token.map(str::to_string),
+            minecraft_access_token: user.minecraft_access_token.clone(),
             user: Some(user.clone()),
         });
         Ok(())
+    }
+
+    pub fn update_from_verify(&self, portal_url: &str, mut user: UserProfile) {
+        let Ok(canonical) = normalize_portal_url(portal_url) else {
+            return;
+        };
+        let mut guard = self.active_session.lock().unwrap();
+        let Some(sess) = guard.as_mut() else {
+            return;
+        };
+        if sess.portal_url != canonical {
+            return;
+        }
+        if user.minecraft_access_token.is_none() {
+            user.minecraft_access_token = sess.minecraft_access_token.clone();
+        } else {
+            sess.minecraft_access_token = user.minecraft_access_token.clone();
+        }
+        sess.account_id = user.id.clone();
+        sess.account_username = user.name.clone();
+        sess.user = Some(user);
     }
 
     /// Coalesces concurrent refresh calls for the same `(portal_url, account_id, session_epoch)`.
@@ -319,7 +364,9 @@ impl SessionManager {
             map.insert(key.clone(), tx.clone());
         }
 
-        let res = auth.refresh_session(&session.portal_url, &refresh_tok).await;
+        let res = auth
+            .refresh_session(&session.portal_url, Some(&session.token), &refresh_tok)
+            .await;
 
         {
             let mut map = self.inflight_refreshes.lock().unwrap();
@@ -333,11 +380,20 @@ impl SessionManager {
                         let _ = self.logout();
                     } else if check.valid {
                         if let (Some(u), Some(tok)) = (&check.user, &check.token) {
+                            let mut merged_user = u.clone();
+                            if merged_user.minecraft_access_token.is_none() {
+                                merged_user.minecraft_access_token =
+                                    session.minecraft_access_token.clone();
+                            }
+                            let next_refresh = check
+                                .refresh_token
+                                .as_deref()
+                                .or(session.refresh_token.as_deref());
                             let _ = self.save_login_result(
                                 &session.portal_url,
-                                u,
+                                &merged_user,
                                 tok,
-                                check.refresh_token.as_deref(),
+                                next_refresh,
                             );
                         }
                     }

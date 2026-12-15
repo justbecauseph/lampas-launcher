@@ -135,7 +135,7 @@ fn callback_page_escapes_html_and_renders_maraha() {
 
 #[tokio::test]
 async fn auth_loopback_pkce_guards_and_exchange() {
-    // Mock portal /api/v1/auth/exchange
+    // Mock portal /api/v1/auth/exchange, /api/v1/auth/verify, /api/v1/auth/refresh
     let portal_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let portal_port = portal_listener.local_addr().unwrap().port();
     let portal_url = format!("http://127.0.0.1:{portal_port}");
@@ -143,22 +143,41 @@ async fn auth_loopback_pkce_guards_and_exchange() {
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = portal_listener.accept().await {
             let mut buf = [0u8; 4096];
-            let _ = stream.read(&mut buf).await;
-            let body = serde_json::json!({
-                "user": {
-                    "id": "u1",
-                    "name": "PlayerOne",
-                    "minecraftUuid": "11111111222233334444555566667777",
-                    "minecraftUsername": "PlayerOne",
-                    "isAdmin": false,
-                    "isTech": false,
-                    "roles": ["member"],
-                    "allowedChannels": ["stable"]
-                },
-                "token": "exchanged-jwt",
-                "refreshToken": "exchanged-refresh"
-            })
-            .to_string();
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let first_line = req.lines().next().unwrap_or("");
+            let body = if first_line.starts_with("POST /api/v1/auth/verify") {
+                serde_json::json!({
+                    "user": {
+                        "id": "u1",
+                        "name": "PlayerOne",
+                        "minecraftUuid": "11111111222233334444555566667777",
+                        "minecraftUsername": "PlayerOne",
+                        "isAdmin": false,
+                        "isTech": false,
+                        "roles": ["member"],
+                        "allowedChannels": ["stable"]
+                    }
+                })
+                .to_string()
+            } else {
+                serde_json::json!({
+                    "user": {
+                        "id": "u1",
+                        "name": "PlayerOne",
+                        "minecraftUuid": "11111111222233334444555566667777",
+                        "minecraftUsername": "PlayerOne",
+                        "isAdmin": false,
+                        "isTech": false,
+                        "roles": ["member"],
+                        "allowedChannels": ["stable"]
+                    },
+                    "token": "exchanged-jwt",
+                    "refreshToken": "exchanged-refresh",
+                    "minecraftAccessToken": "mc-jwt-top-level"
+                })
+                .to_string()
+            };
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(),
@@ -170,14 +189,14 @@ async fn auth_loopback_pkce_guards_and_exchange() {
 
     let opener: BrowserOpener = Arc::new(|raw_url: &str| {
         let u = url::Url::parse(raw_url).unwrap();
+        assert_eq!(u.path(), "/auth/launcher");
         let params: std::collections::HashMap<String, String> =
             u.query_pairs().into_owned().collect();
-        let redirect_uri = params.get("redirect_uri").unwrap().clone();
+        let port: u16 = params.get("port").unwrap().parse().unwrap();
+        assert!(params.contains_key("code_challenge"));
         let state = params.get("state").unwrap().clone();
 
         Box::pin(async move {
-            let cb_url = url::Url::parse(&redirect_uri).unwrap();
-            let port = cb_url.port().unwrap();
 
             // 1. POST -> 405
             let client = reqwest::Client::new();
@@ -223,6 +242,24 @@ async fn auth_loopback_pkce_guards_and_exchange() {
     let res = auth.login(&portal_url).await.unwrap();
     assert_eq!(res.token, "exchanged-jwt");
     assert_eq!(res.user.name, "PlayerOne");
+    assert_eq!(
+        res.user.minecraft_access_token.as_deref(),
+        Some("mc-jwt-top-level")
+    );
+
+    let verified = auth.verify_session(&portal_url, &res.token).await.unwrap();
+    assert!(verified.valid);
+    assert_eq!(verified.user.unwrap().id, "u1");
+
+    let refreshed = auth
+        .refresh_session(&portal_url, Some(&res.token), "exchanged-refresh")
+        .await
+        .unwrap();
+    assert!(refreshed.valid);
+    assert_eq!(
+        refreshed.user.unwrap().minecraft_access_token.as_deref(),
+        Some("mc-jwt-top-level")
+    );
 }
 
 #[tokio::test]

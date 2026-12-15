@@ -281,7 +281,61 @@ impl LauncherApp {
         });
 
         app.load_initial_snapshot(cx);
+        if app.benchmark.is_none() {
+            app.start_live_polling(cx);
+        }
         app
+    }
+
+    fn start_live_polling(&mut self, cx: &mut Context<Self>) {
+        let backend_live = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(120))
+                    .await;
+                let active = this
+                    .read_with(cx, |app, _| {
+                        !matches!(
+                            app.sync_progress.status,
+                            SyncStatus::Idle | SyncStatus::Complete | SyncStatus::Error
+                        ) || app.game_running
+                    })
+                    .unwrap_or(false);
+                if !active {
+                    continue;
+                }
+                let b = Arc::clone(&backend_live);
+                if let Ok(Ok(snap)) = Tokio::spawn(cx, async move { b.poll_live_state().await }).await {
+                    let _ = this.update(cx, |app, cx| {
+                        app.sync_progress = snap.sync_progress;
+                        app.all_logs = Arc::new(snap.logs);
+                        app.dropped_logs = snap.dropped_logs;
+                        app.game_running = snap.game_running;
+                        app.rebuild_log_filter();
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
+
+        let backend_srv = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(15))
+                    .await;
+                let b = Arc::clone(&backend_srv);
+                if let Ok(Ok(srv)) = Tokio::spawn(cx, async move { b.poll_server_status().await }).await {
+                    let _ = this.update(cx, |app, cx| {
+                        app.server_status = srv;
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
     }
 
     pub fn schedule_mods_search_debounce(&mut self, query: String, cx: &mut Context<Self>) {
@@ -485,15 +539,31 @@ impl LauncherApp {
     }
 
     pub fn trigger_sign_in(&mut self, cx: &mut Context<Self>) {
+        self.status_toast = Some("Complete sign-in in your browser...".into());
+        cx.notify();
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
             let res = Tokio::spawn(cx, async move { backend.sign_in().await }).await;
-            if let Ok(Ok(user)) = res {
-                let _ = this.update(cx, |this, cx| {
-                    this.user = user;
-                    cx.notify();
-                });
-            }
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok(Ok(Some(user))) => {
+                        this.user = Some(user);
+                        this.launch_error = None;
+                        this.status_toast = Some("Signed in.".into());
+                        this.load_initial_snapshot(cx);
+                    }
+                    Ok(Ok(None)) => {
+                        this.status_toast = Some("Sign-in cancelled.".into());
+                    }
+                    Ok(Err(e)) => {
+                        this.status_toast = Some(format!("Sign-in failed: {e}"));
+                    }
+                    Err(e) => {
+                        this.status_toast = Some(format!("Sign-in failed: {e}"));
+                    }
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
