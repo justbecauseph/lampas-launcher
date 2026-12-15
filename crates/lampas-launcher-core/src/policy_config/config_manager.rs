@@ -6,6 +6,7 @@ use std::sync::{LazyLock, Mutex};
 use serde_json::{Map, Value};
 use thiserror::Error;
 
+#[cfg(windows)]
 use crate::platform_win;
 use crate::types::{LauncherConfig, RendererSettingsDto, SelectedChannel, UpdateSettingsDto};
 
@@ -61,10 +62,10 @@ pub fn get_user_data_dir() -> PathBuf {
 
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
-        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-            if !xdg.trim().is_empty() {
-                return PathBuf::from(xdg).join("lampas-launcher");
-            }
+        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+            && !xdg.trim().is_empty()
+        {
+            return PathBuf::from(xdg).join("lampas-launcher");
         }
         if let Ok(home) = std::env::var("HOME") {
             return PathBuf::from(home).join(".config").join("lampas-launcher");

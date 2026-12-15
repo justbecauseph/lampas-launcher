@@ -495,14 +495,19 @@ mod tests {
 
     #[test]
     fn aes_gcm_tamper_fails_closed() {
-        let key = [0x42u8; 32];
+        use rand::RngCore;
+
+        let mut key = [0u8; 32];
+        rand::rng().fill_bytes(&mut key);
         let cipher = Aes256Gcm::new_from_slice(&key).unwrap();
-        let nonce = Nonce::from_slice(&[0x11u8; 12]);
+        let mut nonce_bytes = [0u8; 12];
+        rand::rng().fill_bytes(&mut nonce_bytes);
+        let nonce = Nonce::from_slice(&nonce_bytes);
         let ct = cipher.encrypt(nonce, b"secret-token".as_ref()).unwrap();
 
         let mut blob = Vec::new();
         blob.extend_from_slice(b"v10");
-        blob.extend_from_slice(&[0x11u8; 12]);
+        blob.extend_from_slice(&nonce_bytes);
         blob.extend_from_slice(&ct);
 
         let pt = decrypt_os_crypt_blob(&blob, Some(&key)).unwrap();

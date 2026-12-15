@@ -372,12 +372,16 @@ impl CosmeticImageBroker {
     async fn fetch_with_limit(&self, url: &str) -> Option<CosmeticImageResult> {
         let _permit = self.semaphore.acquire().await.ok()?;
         let parsed = url::Url::parse(url).ok()?;
-        if parsed.scheme() != "https" && parsed.scheme() != "http" {
+        let is_loopback = matches!(
+            parsed.host_str(),
+            Some("localhost" | "127.0.0.1" | "::1" | "[::1]")
+        );
+        if parsed.scheme() != "https" && !(parsed.scheme() == "http" && is_loopback) {
             return None;
         }
         let client = build_limited_redirect_client(self.timeout, 2).ok()?;
         let resp = client
-            .get(url)
+            .get(parsed)
             .header("Accept", "image/png,image/jpeg,image/webp")
             .send()
             .await

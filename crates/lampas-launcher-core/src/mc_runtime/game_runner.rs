@@ -264,7 +264,7 @@ pub fn spawn_detached_process(
             fn setsid() -> i32;
         }
         cmd.pre_exec(|| {
-            if unsafe { setsid() } == -1 {
+            if setsid() == -1 {
                 return Err(std::io::Error::last_os_error());
             }
             Ok(())

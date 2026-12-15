@@ -63,6 +63,7 @@ def main() -> int:
     meta_raw = subprocess.check_output(
         ["cargo", "metadata", "--manifest-path", str(repo_root / "Cargo.toml"), "--locked", "--format-version", "1"],
         text=True,
+        encoding="utf-8",
     )
     meta = json.loads(meta_raw)
 

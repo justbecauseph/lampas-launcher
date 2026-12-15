@@ -1,9 +1,12 @@
+#[cfg(windows)]
 use std::fs;
 #[cfg(windows)]
 use std::fs::OpenOptions;
 #[cfg(windows)]
 use std::io::Write;
-use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
 #[cfg(windows)]

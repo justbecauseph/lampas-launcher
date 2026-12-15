@@ -179,7 +179,7 @@ impl ProcessProbe for SystemProcessProbe {
                 unsafe extern "C" {
                     fn kill(pid: i32, sig: i32) -> i32;
                 }
-                let rc = unsafe { kill(pid as i32, 0) };
+                let rc = kill(pid as i32, 0);
                 if rc == 0 {
                     return true;
                 }
@@ -245,7 +245,7 @@ impl ProcessProbe for SystemProcessProbe {
                     fn kill(pid: i32, sig: i32) -> i32;
                 }
                 let sig = if force { 9 } else { 15 };
-                unsafe { kill(pid as i32, sig) };
+                kill(pid as i32, sig);
             }
         }
     }
