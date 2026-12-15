@@ -342,3 +342,44 @@ fn privacy_redacts_oauth_and_client_secret_vectors() {
     assert!(!clean.contains("cli_sec"));
     assert!(!clean.contains("mc_tok"));
 }
+
+#[test]
+fn discord_presence_defaults_off_and_updates_while_game_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    unsafe {
+        std::env::set_var("LAMPAS_USER_DATA_DIR", dir.path());
+    }
+    ConfigManager::reset_for_testing();
+    OperationCoordinator::reset_for_testing();
+
+    let initial = ConfigManager::load();
+    assert_eq!(initial.discord_presence, Some(false));
+    assert!(!ConfigManager::to_renderer_dto(&initial).discord_presence);
+
+    OperationCoordinator::set_game_running(true);
+    assert!(
+        OperationCoordinator::assert_can_update_settings(&UpdateSettingsDto {
+            discord_presence: Some(true),
+            ..Default::default()
+        })
+        .is_ok()
+    );
+
+    let updated = ConfigManager::set(UpdateSettingsDto {
+        discord_presence: Some(true),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(updated.discord_presence, Some(true));
+    assert!(ConfigManager::to_renderer_dto(&updated).discord_presence);
+
+    ConfigManager::reset_for_testing();
+    let reloaded = ConfigManager::load();
+    assert_eq!(reloaded.discord_presence, Some(true));
+
+    OperationCoordinator::reset_for_testing();
+    ConfigManager::reset_for_testing();
+    unsafe {
+        std::env::remove_var("LAMPAS_USER_DATA_DIR");
+    }
+}

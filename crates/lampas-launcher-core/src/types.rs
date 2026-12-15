@@ -162,6 +162,8 @@ pub struct LauncherConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_images: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discord_presence: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close_on_game_start: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tray_on_game_start: Option<bool>,
@@ -199,6 +201,7 @@ pub struct RendererSettingsDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_sync: Option<bool>,
     pub external_images: bool,
+    pub discord_presence: bool,
     pub close_on_game_start: bool,
     pub tray_on_game_start: bool,
     pub minimize_to_tray: bool,
@@ -222,6 +225,8 @@ pub struct UpdateSettingsDto {
     pub java_args: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_images: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discord_presence: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close_on_game_start: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

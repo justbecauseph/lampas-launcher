@@ -63,6 +63,7 @@ fn make_test_config(game_dir: &std::path::Path) -> LauncherConfig {
         custom_resource_packs: None,
         no_sync: None,
         external_images: None,
+        discord_presence: None,
         close_on_game_start: None,
         tray_on_game_start: None,
         minimize_to_tray: None,

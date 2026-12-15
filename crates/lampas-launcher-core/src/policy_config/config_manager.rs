@@ -123,6 +123,7 @@ pub fn default_config() -> LauncherConfig {
         custom_resource_packs: Some(Vec::new()),
         no_sync: Some(false),
         external_images: Some(true),
+        discord_presence: Some(false),
         close_on_game_start: Some(false),
         tray_on_game_start: Some(false),
         minimize_to_tray: Some(false),
@@ -209,6 +210,9 @@ impl ConfigManager {
         if let Some(ext) = update.external_images {
             cfg.external_images = Some(ext);
         }
+        if let Some(dp) = update.discord_presence {
+            cfg.discord_presence = Some(dp);
+        }
         if let Some(close) = update.close_on_game_start {
             cfg.close_on_game_start = Some(close);
             if close {
@@ -254,6 +258,7 @@ impl ConfigManager {
             custom_client_mods: cfg.custom_client_mods.clone(),
             no_sync: cfg.no_sync,
             external_images: cfg.external_images.unwrap_or(true),
+            discord_presence: cfg.discord_presence.unwrap_or(false),
             close_on_game_start: cfg.close_on_game_start.unwrap_or(false),
             tray_on_game_start: cfg.tray_on_game_start.unwrap_or(false)
                 && !cfg.close_on_game_start.unwrap_or(false),

@@ -12,6 +12,8 @@ Copies installed from GitHub Releases check GitHub every few hours for a newer l
 
 **External avatars and mod images are on by default.** You can turn them off in Settings; the launcher then uses initials and placeholders. While they are enabled, image providers receive your IP address and request timing; the avatar provider also receives your Minecraft username or account identifier. The launcher temporarily caches these images in memory. Disabling the setting or logging out clears that cache and cancels pending requests.
 
+**Discord Rich Presence is off by default.** If you enable **Share activity on Discord** in Settings, the launcher communicates locally with the Discord desktop app on your computer (over a Windows named pipe or Linux Unix socket) using the Lampas Discord application ID (`1507103933326295050`). It shares your launcher status, server online count, and spoiler-safe in-game context (dimension, region, World Tier, and party size when on Lampas; only generic multiplayer status on other servers). The launcher never contacts Discord servers directly, never reads or stores Discord credentials, and clears your Discord activity immediately when you turn the setting off, log out, or close the launcher.
+
 ## What stays on your computer
 
 The launcher stores settings and saved sign-ins in its application data folder, separately from your game files. Settings are saved in `config.json`; protected sign-ins are saved in `credentials.enc`.

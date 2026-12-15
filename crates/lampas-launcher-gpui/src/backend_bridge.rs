@@ -88,6 +88,7 @@ pub trait LauncherBackend: Send + Sync + 'static {
     fn get_mod_icon_image(&self, id: String) -> BoxFuture<'_, Option<Arc<gpui::Image>>>;
     fn open_external_url(&self, url: String) -> BoxFuture<'_, ()>;
     fn open_store_listing(&self) -> BoxFuture<'_, ()>;
+    fn shutdown(&self) {}
 }
 
 pub struct MockBackend {
@@ -300,6 +301,7 @@ impl MockBackend {
                 custom_client_mods: None,
                 no_sync: Some(false),
                 external_images: true,
+                discord_presence: false,
                 close_on_game_start: false,
                 tray_on_game_start: false,
                 minimize_to_tray: false,
@@ -501,6 +503,9 @@ impl LauncherBackend for MockBackend {
         }
         if let Some(v) = patch.external_images {
             s.settings.external_images = v;
+        }
+        if let Some(v) = patch.discord_presence {
+            s.settings.discord_presence = v;
         }
         if let Some(v) = patch.close_on_game_start {
             s.settings.close_on_game_start = v;
@@ -942,6 +947,7 @@ impl LauncherBackend for LiveBackend {
     fn poll_live_state(&self) -> BoxFuture<'_, LiveTickSnapshot> {
         let svc = Arc::clone(&self.service);
         Box::pin(async move {
+            svc.refresh_discord_presence();
             Ok(LiveTickSnapshot {
                 sync_progress: svc.last_sync_progress.lock().unwrap().clone(),
                 move_progress: svc.last_move_progress.lock().unwrap().clone(),
@@ -1149,5 +1155,9 @@ impl LauncherBackend for LiveBackend {
     fn open_store_listing(&self) -> BoxFuture<'_, ()> {
         let svc = Arc::clone(&self.service);
         Box::pin(async move { svc.open_store_listing() })
+    }
+
+    fn shutdown(&self) {
+        self.service.shutdown();
     }
 }

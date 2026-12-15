@@ -2,6 +2,7 @@ pub mod auth;
 pub mod callback_page;
 pub mod cosmetics;
 pub mod credential_store;
+pub mod discord_presence;
 pub mod server_status;
 pub mod session_manager;
 pub mod update_check;

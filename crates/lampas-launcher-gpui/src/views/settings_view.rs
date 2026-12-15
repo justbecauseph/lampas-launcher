@@ -341,6 +341,21 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                     }),
                 ))
                 .child(toggle_row(
+                    "setting-discord-presence",
+                    "Share activity on Discord",
+                    "Shows your Lampas status and in-game location on your Discord profile while the launcher is open or in the system tray. Off by default. Closing the launcher on game start clears Discord activity.",
+                    app.settings.discord_presence,
+                    Box::new(|this, v, cx| {
+                        this.apply_settings_patch(
+                            UpdateSettingsDto {
+                                discord_presence: Some(v),
+                                ..Default::default()
+                            },
+                            cx,
+                        );
+                    }),
+                ))
+                .child(toggle_row(
                     "setting-close-on-game-start",
                     "Close the launcher once Minecraft starts",
                     "Frees memory for the game while you play. The launcher closes shortly after Minecraft finishes starting; open it again any time. After that, live game output and crash notices won't show here, but the Minecraft log keeps everything.",

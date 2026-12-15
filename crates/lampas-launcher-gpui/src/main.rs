@@ -409,12 +409,14 @@ fn render_titlebar(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl Int
                         .window_control_area(WindowControlArea::Close)
                         .on_click(|_, window, cx| {
                             let ctrl_rc = cx.global::<LifecycleGlobal>().0.clone();
-                            {
+                            let backend = {
                                 let mut ctrl = ctrl_rc.borrow_mut();
                                 ctrl.in_tray = false;
                                 ctrl.tray.hide();
-                            }
+                                Arc::clone(&ctrl.backend)
+                            };
                             window.remove_window();
+                            backend.shutdown();
                             cx.quit();
                         })
                         .child("✕"),
@@ -742,6 +744,7 @@ fn main() {
                     let in_tray = ctrl.borrow().in_tray;
                     if !in_tray {
                         ctrl.borrow().tray.hide();
+                        ctrl.borrow().backend.shutdown();
                         cx.quit();
                     }
                 }
@@ -757,6 +760,7 @@ fn main() {
                             TrayEvent::Restore => restore_from_tray(cx),
                             TrayEvent::Quit => {
                                 ctrl.borrow().tray.hide();
+                                ctrl.borrow().backend.shutdown();
                                 cx.quit();
                             }
                         });
@@ -831,6 +835,7 @@ fn main() {
                                             }
                                         } else if settings.close_on_game_start {
                                             ctrl.borrow().tray.hide();
+                                            backend.shutdown();
                                             cx.quit();
                                             return true;
                                         }

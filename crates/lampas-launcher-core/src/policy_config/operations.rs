@@ -191,7 +191,8 @@ impl OperationCoordinator {
 
         let has_launcher_only = payload.close_on_game_start.is_some()
             || payload.tray_on_game_start.is_some()
-            || payload.minimize_to_tray.is_some();
+            || payload.minimize_to_tray.is_some()
+            || payload.discord_presence.is_some();
 
         if has_launcher_only && !has_non_launcher_only {
             Self::assert_can_mutate_while_game_runs("update configuration")

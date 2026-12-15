@@ -287,10 +287,19 @@ pub struct GameLaunchRequest {
     pub on_progress: Option<ProgressCallback>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveGameSessionInfo {
+    pub session_id: String,
+    pub game_dir: PathBuf,
+    pub process_start_time_ms: Option<u64>,
+}
+
 struct RunnerState {
     is_starting: bool,
     adoption_pending: bool,
     running_pid: Option<u32>,
+    running_session_id: Option<String>,
+    running_game_dir: Option<PathBuf>,
     adopted_pid: Option<u32>,
     adopted_session_id: Option<String>,
     adopted_record: Option<GameSessionRecord>,
@@ -307,6 +316,8 @@ impl Default for RunnerState {
             is_starting: false,
             adoption_pending: false,
             running_pid: None,
+            running_session_id: None,
+            running_game_dir: None,
             adopted_pid: None,
             adopted_session_id: None,
             adopted_record: None,
@@ -376,6 +387,30 @@ impl GameRunner {
     pub fn running_pid(&self) -> Option<u32> {
         let st = self.state.lock().unwrap();
         st.running_pid.or(st.adopted_pid)
+    }
+
+    pub fn active_session_info(&self) -> Option<ActiveGameSessionInfo> {
+        let st = self.state.lock().unwrap();
+        if st.running_pid.is_some()
+            && let (Some(sid), Some(dir)) =
+                (st.running_session_id.as_ref(), st.running_game_dir.as_ref())
+        {
+            return Some(ActiveGameSessionInfo {
+                session_id: sid.clone(),
+                game_dir: dir.clone(),
+                process_start_time_ms: None,
+            });
+        }
+        if st.adopted_pid.is_some()
+            && let Some(rec) = st.adopted_record.as_ref()
+        {
+            return Some(ActiveGameSessionInfo {
+                session_id: rec.session_id.clone(),
+                game_dir: PathBuf::from(&rec.game_dir),
+                process_start_time_ms: rec.process_start_time_ms,
+            });
+        }
+        None
     }
 
     pub async fn adopt_running_game<FLog, FExit>(
@@ -741,6 +776,8 @@ impl GameRunner {
             let mut st = self.state.lock().unwrap();
             st.is_starting = false;
             st.running_pid = Some(pid);
+            st.running_session_id = Some(session_id.clone());
+            st.running_game_dir = Some(req.game_dir.clone());
             st.exit_notify = Some(Arc::clone(&exit_notify));
         }
 
@@ -868,6 +905,8 @@ impl GameRunner {
                     m.cancel();
                 }
                 st.running_pid = None;
+                st.running_session_id = None;
+                st.running_game_dir = None;
                 st.exit_notify = None;
                 st.released_for_shutdown
             };

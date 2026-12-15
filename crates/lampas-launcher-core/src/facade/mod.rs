@@ -14,6 +14,10 @@ use serde::Deserialize;
 use crate::auth_services::auth::LauncherAuth;
 use crate::auth_services::cosmetics::{CosmeticImageBroker, create_mod_icon_resolver};
 use crate::auth_services::credential_store::CredentialStore;
+use crate::auth_services::discord_presence::{
+    DISCORD_APP_ID, DiscordPresenceManager, InGamePresenceFile, PresenceContext, build_activity,
+    cleanup_presence_file, read_valid_in_game_presence,
+};
 use crate::auth_services::normalize_portal_url;
 use crate::auth_services::server_status::ServerStatusClient;
 use crate::auth_services::session_manager::SessionManager;
@@ -70,6 +74,7 @@ struct CachedModCatalog {
 const MOD_CATALOG_TTL: Duration = Duration::from_secs(300);
 
 pub type GameExitState = Arc<Mutex<Option<(u64, Option<i32>)>>>;
+type CachedInGamePresence = Arc<Mutex<Option<(Instant, Option<InGamePresenceFile>)>>>;
 
 pub struct LauncherService {
     pub user_data_dir: PathBuf,
@@ -80,6 +85,7 @@ pub struct LauncherService {
     pub server_status: ServerStatusClient,
     pub update_checker: LauncherUpdateChecker,
     pub game_runner: Arc<GameRunner>,
+    pub discord_presence: Arc<DiscordPresenceManager>,
     pub logs: Arc<Mutex<Vec<GameLogEntry>>>,
     pub dropped_logs: Arc<Mutex<u64>>,
     pub last_sync_progress: Arc<Mutex<SyncProgress>>,
@@ -87,6 +93,8 @@ pub struct LauncherService {
     pub game_started_at_ms: Arc<Mutex<Option<u64>>>,
     pub last_game_exit: GameExitState,
     game_exit_seq: Arc<AtomicU64>,
+    last_server_status: Arc<Mutex<Option<ServerStatus>>>,
+    last_in_game_presence: CachedInGamePresence,
     pub cached_manifest: Arc<Mutex<Option<ClientManifest>>>,
     cached_mod_catalog: Arc<Mutex<Option<CachedModCatalog>>>,
     pub http_client: reqwest::Client,
@@ -127,6 +135,8 @@ impl LauncherService {
         let server_status = ServerStatusClient::new(Duration::from_secs(5));
         let update_checker = LauncherUpdateChecker::new(LAUNCHER_VERSION);
         let game_runner = Arc::new(GameRunner::new(Arc::new(SystemProcessProbe)));
+        let discord_presence =
+            DiscordPresenceManager::new(DISCORD_APP_ID, cfg.discord_presence.unwrap_or(false));
         let logs = Arc::new(Mutex::new(Vec::new()));
         let dropped_logs = Arc::new(Mutex::new(0u64));
         let game_started_at_ms = Arc::new(Mutex::new(None));
@@ -135,6 +145,7 @@ impl LauncherService {
 
         // 5. Adopt any detached running Minecraft 26.2 process
         let game_dir = PathBuf::from(&cfg.game_dir);
+        let game_dir_adopt_exit = game_dir.clone();
         let logs_ref = Arc::clone(&logs);
         let started_adopt = Arc::clone(&game_started_at_ms);
         let exit_adopt = Arc::clone(&last_game_exit);
@@ -154,6 +165,7 @@ impl LauncherService {
                 move |code| {
                     OperationCoordinator::set_game_running(false);
                     *started_adopt.lock().unwrap() = None;
+                    cleanup_presence_file(&game_dir_adopt_exit);
                     let seq = seq_adopt.fetch_add(1, Ordering::SeqCst) + 1;
                     *exit_adopt.lock().unwrap() = Some((seq, code));
                 },
@@ -170,7 +182,7 @@ impl LauncherService {
             .timeout(Duration::from_secs(30))
             .build()?;
 
-        Ok(Arc::new(Self {
+        let svc = Arc::new(Self {
             user_data_dir,
             credential_store,
             session_manager,
@@ -179,6 +191,7 @@ impl LauncherService {
             server_status,
             update_checker,
             game_runner,
+            discord_presence,
             logs,
             dropped_logs,
             last_sync_progress: Arc::new(Mutex::new(SyncProgress {
@@ -195,10 +208,14 @@ impl LauncherService {
             game_started_at_ms,
             last_game_exit,
             game_exit_seq,
+            last_server_status: Arc::new(Mutex::new(None)),
+            last_in_game_presence: Arc::new(Mutex::new(None)),
             cached_manifest: Arc::new(Mutex::new(None)),
             cached_mod_catalog: Arc::new(Mutex::new(None)),
             http_client,
-        }))
+        });
+        svc.refresh_discord_presence();
+        Ok(svc)
     }
 
     // --- Auth ---
@@ -231,6 +248,7 @@ impl LauncherService {
     pub async fn logout(&self) -> Result<()> {
         let _ = self.session_manager.logout()?;
         self.cosmetics.clear();
+        self.discord_presence.clear();
         Ok(())
     }
 
@@ -324,7 +342,13 @@ impl LauncherService {
             .get_status(&sess.portal_url, &sess.token)
             .await
         {
-            Ok(s) => s,
+            Ok(s) => {
+                if s.presence.freshness != PresenceFreshness::Unavailable {
+                    *self.last_server_status.lock().unwrap() = Some(s.clone());
+                }
+                self.refresh_discord_presence();
+                s
+            }
             Err(_) => ServerStatus {
                 server: ServerStateInfo {
                     state: MinecraftServerState::Unknown,
@@ -369,6 +393,10 @@ impl LauncherService {
         let updated = ConfigManager::set(patch.clone())?;
         if let Some(ext) = patch.external_images {
             self.cosmetics.set_external_images(ext);
+        }
+        if let Some(dp) = patch.discord_presence {
+            self.discord_presence.set_enabled(dp);
+            self.refresh_discord_presence();
         }
         if prev.portal_url != updated.portal_url {
             let _ = self
@@ -1031,6 +1059,7 @@ impl LauncherService {
         let started_exit_ref = Arc::clone(&self.game_started_at_ms);
         let exit_ref = Arc::clone(&self.last_game_exit);
         let seq_ref = Arc::clone(&self.game_exit_seq);
+        let game_dir_exit = PathBuf::from(&cfg.game_dir);
 
         let progress_arc = Arc::clone(&self.last_sync_progress);
         let bootstrap_progress: Arc<dyn Fn(SyncProgress) + Send + Sync> = Arc::new(move |p| {
@@ -1068,6 +1097,7 @@ impl LauncherService {
                 move |code| {
                     OperationCoordinator::set_game_running(false);
                     *started_exit_ref.lock().unwrap() = None;
+                    cleanup_presence_file(&game_dir_exit);
                     let seq = seq_ref.fetch_add(1, Ordering::SeqCst) + 1;
                     *exit_ref.lock().unwrap() = Some((seq, code));
                 },
@@ -1081,6 +1111,7 @@ impl LauncherService {
             return Err(err.into());
         }
         OperationCoordinator::set_game_running(true);
+        self.refresh_discord_presence();
         if let Ok(mut g) = self.last_sync_progress.lock() {
             *g = SyncProgress {
                 status: SyncStatus::Idle,
@@ -1111,7 +1142,100 @@ impl LauncherService {
     pub async fn stop_game(&self) -> Result<()> {
         self.game_runner.kill_game(5000).await;
         OperationCoordinator::set_game_running(false);
+        self.refresh_discord_presence();
         Ok(())
+    }
+
+    pub fn shutdown(&self) {
+        self.discord_presence.shutdown();
+    }
+
+    pub fn refresh_discord_presence(&self) {
+        if !self.discord_presence.is_enabled() {
+            return;
+        }
+        let game_running = self.game_runner.is_process_running();
+        let sync_status = self.last_sync_progress.lock().unwrap().status;
+        let is_syncing = self.is_operation_busy()
+            && matches!(
+                sync_status,
+                SyncStatus::Checking
+                    | SyncStatus::Downloading
+                    | SyncStatus::Verifying
+                    | SyncStatus::Staging
+                    | SyncStatus::Repairing
+            );
+
+        let session_info = if game_running {
+            self.game_runner.active_session_info()
+        } else {
+            None
+        };
+
+        let in_game = if let Some(ref info) = session_info {
+            let mut cache = self.last_in_game_presence.lock().unwrap();
+            let should_read = cache
+                .as_ref()
+                .is_none_or(|(at, _)| at.elapsed() >= Duration::from_millis(1500));
+            if should_read {
+                let val = read_valid_in_game_presence(
+                    &info.game_dir,
+                    &info.session_id,
+                    current_unix_ms(),
+                );
+                *cache = Some((Instant::now(), val.clone()));
+                val
+            } else {
+                cache.as_ref().and_then(|(_, v)| v.clone())
+            }
+        } else {
+            *self.last_in_game_presence.lock().unwrap() = None;
+            None
+        };
+
+        let game_started_at_secs = if game_running {
+            self.game_started_at_ms()
+                .or_else(|| session_info.as_ref().and_then(|s| s.process_start_time_ms))
+                .map(|ms| (ms / 1000) as i64)
+        } else {
+            None
+        };
+
+        let user_uuid = self
+            .current_user()
+            .and_then(|u| u.minecraft_uuid)
+            .map(|u| u.replace('-', "").to_ascii_lowercase());
+
+        let (server_online_count, player_on_lampas_server) = {
+            let guard = self.last_server_status.lock().unwrap();
+            if let Some(ref st) = *guard
+                && st.server.state == MinecraftServerState::Online
+                && st.presence.freshness != PresenceFreshness::Unavailable
+            {
+                let on_server = user_uuid.as_ref().is_some_and(|uuid| {
+                    st.players
+                        .list
+                        .iter()
+                        .any(|p| p.uuid.replace('-', "").eq_ignore_ascii_case(uuid))
+                });
+                (st.players.online, on_server)
+            } else {
+                (None, false)
+            }
+        };
+
+        let ctx = PresenceContext {
+            is_syncing,
+            sync_status,
+            installed_version: None,
+            game_running,
+            game_started_at_secs,
+            active_session_id: session_info.map(|s| s.session_id),
+            in_game,
+            server_online_count,
+            player_on_lampas_server,
+        };
+        self.discord_presence.update(build_activity(&ctx));
     }
 
     pub fn open_external_url(&self, url: &str) -> Result<()> {
