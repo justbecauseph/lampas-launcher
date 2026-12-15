@@ -257,6 +257,8 @@ pub fn get_installed_runtime(game_dir: &Path) -> Option<InstalledRuntimeInfo> {
     })
 }
 
+pub type SyncProgressCallback = Arc<dyn Fn(SyncProgress) + Send + Sync>;
+
 pub struct SyncOptions<'a> {
     pub game_dir: &'a Path,
     pub release: &'a ReleaseDescriptor,
@@ -265,7 +267,7 @@ pub struct SyncOptions<'a> {
     pub full_repair: bool,
     pub disabled_mod_ids: &'a HashSet<String>,
     pub custom_mod_filenames: &'a HashSet<String>,
-    pub progress_cb: Option<&'a (dyn Fn(SyncProgress) + Send + Sync)>,
+    pub progress_cb: Option<SyncProgressCallback>,
 }
 
 pub struct LauncherSync;
@@ -326,7 +328,7 @@ impl LauncherSync {
                 extra: BTreeMap::new(),
             });
 
-        if let Some(cb) = opts.progress_cb {
+        if let Some(ref cb) = opts.progress_cb {
             cb(SyncProgress {
                 status: if opts.full_repair {
                     SyncStatus::Repairing
@@ -378,52 +380,89 @@ impl LauncherSync {
             })
             .collect();
 
-        let check_results = run_bounded_pool(check_items, HASH_CHECK_CONCURRENCY, |item| async move {
-            let policy = item.entry.policy.as_str();
-            let meta = match std::fs::symlink_metadata(&item.dest_path) {
-                Ok(m) => {
-                    if is_reparse_or_symlink(&m) {
-                        if policy == "PRESERVE" {
-                            // PRESERVE never replaces any existing entry including symlink
-                            return Ok::<_, anyhow::Error>((item, false, None));
+        let total_check_files = check_items.len() as u64;
+        let check_done_files = Arc::new(AtomicU64::new(0));
+        let check_cb = opts.progress_cb.clone();
+        let is_repair = opts.full_repair;
+
+        let check_results = run_bounded_pool(check_items, HASH_CHECK_CONCURRENCY, move |item| {
+            let check_done = Arc::clone(&check_done_files);
+            let check_cb = check_cb.clone();
+            async move {
+                let policy = item.entry.policy.as_str();
+                let meta = match std::fs::symlink_metadata(&item.dest_path) {
+                    Ok(m) => {
+                        if is_reparse_or_symlink(&m) {
+                            if policy == "PRESERVE" {
+                                // PRESERVE never replaces any existing entry including symlink
+                                return Ok::<_, anyhow::Error>((item, false, None));
+                            }
+                            bail!("Symlink/reparse point at managed path '{}'", item.canonical);
                         }
-                        bail!("Symlink/reparse point at managed path '{}'", item.canonical);
+                        if !m.is_file() {
+                            bail!("Non-file entry at '{}'", item.canonical);
+                        }
+                        Some(m)
                     }
-                    if !m.is_file() {
-                        bail!("Non-file entry at '{}'", item.canonical);
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(e) => return Err(e.into()),
+                };
+
+                let res = if policy == "PRESERVE" {
+                    (item, meta.is_none(), None)
+                } else if let Some(m) = meta {
+                    let mtime = file_mtime_ms(&m);
+                    if !item.full_repair
+                        && let Some(prev) = &item.prev_entry
+                        && prev.policy == "MANAGED"
+                        && prev.size == item.entry.size
+                        && m.len() == item.entry.size
+                        && prev.sha256.eq_ignore_ascii_case(&item.entry.hashes.sha256)
+                        && prev
+                            .mtime_ms
+                            .is_some_and(|pm| (pm - mtime).abs() < 1.0)
+                    {
+                        let sha = prev.sha256.clone();
+                        (item, false, Some((m.len(), sha, mtime)))
+                    } else {
+                        let (sz, sha, mt) = compute_sha256_file(&item.dest_path)?;
+                        if sz == item.entry.size && sha.eq_ignore_ascii_case(&item.entry.hashes.sha256) {
+                            (item, false, Some((sz, sha, mt)))
+                        } else {
+                            (item, true, None)
+                        }
                     }
-                    Some(m)
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-                Err(e) => return Err(e.into()),
-            };
+                } else {
+                    (item, true, None)
+                };
 
-            if policy == "PRESERVE" {
-                return Ok((item, meta.is_none(), None));
-            }
-
-            if let Some(m) = meta {
-                let mtime = file_mtime_ms(&m);
-                if !item.full_repair
-                    && let Some(prev) = &item.prev_entry
-                    && prev.policy == "MANAGED"
-                    && prev.size == item.entry.size
-                    && m.len() == item.entry.size
-                    && prev.sha256.eq_ignore_ascii_case(&item.entry.hashes.sha256)
-                    && prev
-                        .mtime_ms
-                        .is_some_and(|pm| (pm - mtime).abs() < 1.0)
+                let done = check_done.fetch_add(1, Ordering::Relaxed) + 1;
+                if (done == total_check_files || done.is_multiple_of(8))
+                    && let Some(ref cb) = check_cb
                 {
-                    let sha = prev.sha256.clone();
-                    return Ok((item, false, Some((m.len(), sha, mtime))));
+                    let pct = ((done as f64 / total_check_files.max(1) as f64) * 10.0).clamp(0.0, 10.0);
+                    cb(SyncProgress {
+                        status: if is_repair {
+                            SyncStatus::Repairing
+                        } else {
+                            SyncStatus::Checking
+                        },
+                        message: if is_repair {
+                            "Checking every game file".to_string()
+                        } else {
+                            "Checking installed files".to_string()
+                        },
+                        current_file: None,
+                        files_completed: done,
+                        total_files: total_check_files,
+                        percent: pct,
+                        bytes_downloaded: 0,
+                        total_bytes: 0,
+                    });
                 }
-                let (sz, sha, mt) = compute_sha256_file(&item.dest_path)?;
-                if sz == item.entry.size && sha.eq_ignore_ascii_case(&item.entry.hashes.sha256) {
-                    return Ok((item, false, Some((sz, sha, mt))));
-                }
-            }
 
-            Ok((item, true, None))
+                Ok(res)
+            }
         })
         .await?;
 
@@ -490,14 +529,31 @@ impl LauncherSync {
             })
             .collect();
 
+        if !dl_items.is_empty()
+            && let Some(ref cb) = opts.progress_cb
+        {
+            cb(SyncProgress {
+                status: SyncStatus::Downloading,
+                message: "Downloading pack files".to_string(),
+                current_file: None,
+                files_completed: 0,
+                total_files: total_dl_files,
+                percent: 10.0,
+                bytes_downloaded: 0,
+                total_bytes: total_dl_bytes,
+            });
+        }
+
         let client_ref = client.clone();
         let dl_files_counter = Arc::clone(&dl_done_files);
         let dl_bytes_counter = Arc::clone(&dl_done_bytes);
+        let dl_cb = opts.progress_cb.clone();
 
         run_bounded_pool(dl_items.clone(), DOWNLOAD_CONCURRENCY, move |item| {
             let client = client_ref.clone();
             let dl_files = Arc::clone(&dl_files_counter);
             let dl_bytes = Arc::clone(&dl_bytes_counter);
+            let dl_cb = dl_cb.clone();
             async move {
                 // Reuse valid cached blob if present
                 let cached_ok = item
@@ -522,28 +578,45 @@ impl LauncherSync {
                     )
                     .await?;
                 }
-                dl_files.fetch_add(1, Ordering::Relaxed);
-                dl_bytes.fetch_add(item.entry.size, Ordering::Relaxed);
+                let f_done = dl_files.fetch_add(1, Ordering::Relaxed) + 1;
+                let b_done = dl_bytes.fetch_add(item.entry.size, Ordering::Relaxed) + item.entry.size;
+                if let Some(ref cb) = dl_cb {
+                    let frac = if total_dl_bytes > 0 {
+                        (b_done as f64 / total_dl_bytes as f64).clamp(0.0, 1.0)
+                    } else {
+                        (f_done as f64 / total_dl_files.max(1) as f64).clamp(0.0, 1.0)
+                    };
+                    cb(SyncProgress {
+                        status: SyncStatus::Downloading,
+                        message: "Downloading pack files".to_string(),
+                        current_file: Some(item.canonical.clone()),
+                        files_completed: f_done,
+                        total_files: total_dl_files,
+                        percent: 10.0 + frac * 75.0,
+                        bytes_downloaded: b_done,
+                        total_bytes: total_dl_bytes,
+                    });
+                }
                 Ok::<_, anyhow::Error>(item)
             }
         })
         .await?;
 
-        if let Some(cb) = opts.progress_cb {
+        if let Some(ref cb) = opts.progress_cb {
             cb(SyncProgress {
                 status: SyncStatus::Staging,
-                message: "Placing files...".to_string(),
+                message: "Installing pack files".to_string(),
                 current_file: None,
-                files_completed: total_dl_files,
+                files_completed: 0,
                 total_files: total_dl_files,
-                percent: 80.0,
+                percent: 85.0,
                 bytes_downloaded: total_dl_bytes,
                 total_bytes: total_dl_bytes,
             });
         }
 
         // Phase 3: Place downloaded files ONLY after all downloads succeed
-        for item in &dl_items {
+        for (idx, item) in dl_items.iter().enumerate() {
             let dest = opts.game_dir.join(&item.canonical);
             let bytes = std::fs::read(&item.cache_path)
                 .with_context(|| format!("reading cached blob for {}", item.canonical))?;
@@ -575,6 +648,22 @@ impl LauncherSync {
                         verified_at: None,
                     },
                 );
+            }
+            let done = (idx + 1) as u64;
+            if (done == total_dl_files || done.is_multiple_of(8))
+                && let Some(ref cb) = opts.progress_cb
+            {
+                let frac = (done as f64 / total_dl_files.max(1) as f64).clamp(0.0, 1.0);
+                cb(SyncProgress {
+                    status: SyncStatus::Staging,
+                    message: "Installing pack files".to_string(),
+                    current_file: Some(item.canonical.clone()),
+                    files_completed: done,
+                    total_files: total_dl_files,
+                    percent: 85.0 + frac * 13.0,
+                    bytes_downloaded: total_dl_bytes,
+                    total_bytes: total_dl_bytes,
+                });
             }
         }
 

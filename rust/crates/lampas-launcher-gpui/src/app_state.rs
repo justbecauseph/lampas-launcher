@@ -360,7 +360,7 @@ impl LauncherApp {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(500))
+                    .timer(Duration::from_millis(120))
                     .await;
                 let backend = Arc::clone(&backend_live);
                 let res = Tokio::spawn(cx, async move { backend.poll_live_state().await }).await;
@@ -613,6 +613,24 @@ impl LauncherApp {
         let backend = Arc::clone(&self.backend);
         self.launch_error = None;
         self.launch_error_can_repair = false;
+        self.sync_progress = SyncProgress {
+            status: if force_repair {
+                SyncStatus::Repairing
+            } else {
+                SyncStatus::Checking
+            },
+            message: if force_repair {
+                "Checking every game file…".into()
+            } else {
+                "Checking for pack updates…".into()
+            },
+            current_file: None,
+            files_completed: 0,
+            total_files: 0,
+            percent: 0.0,
+            bytes_downloaded: 0,
+            total_bytes: 0,
+        };
         cx.notify();
         cx.spawn(async move |this, cx| {
             let res = Tokio::spawn(cx, async move { backend.launch_game(force_repair).await }).await;
@@ -621,20 +639,24 @@ impl LauncherApp {
                     Ok(Ok(readiness)) if readiness.ready => {
                         this.game_running = true;
                         this.launch_error = None;
+                        this.sync_progress.status = SyncStatus::Idle;
                     }
                     Ok(Ok(readiness)) => {
+                        this.sync_progress.status = SyncStatus::Error;
                         this.launch_error = readiness
                             .message
                             .map(|m| format_friendly_error(&m));
                         this.launch_error_can_repair = true;
                     }
                     Ok(Err(e)) => {
+                        this.sync_progress.status = SyncStatus::Error;
                         let msg = format_friendly_error(&e.to_string());
                         this.launch_error = Some(msg.clone());
                         this.launch_error_can_repair = true;
                         this.push_toast(msg, ToastKind::Error, cx);
                     }
                     Err(e) => {
+                        this.sync_progress.status = SyncStatus::Error;
                         this.launch_error = Some(format_friendly_error(&e.to_string()));
                     }
                 }

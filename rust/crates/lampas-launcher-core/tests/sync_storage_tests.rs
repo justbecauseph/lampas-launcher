@@ -414,6 +414,8 @@ async fn sync_pack_fast_repair_safety_and_catalog() {
     let disabled = HashSet::new();
     let client = reqwest::Client::new();
 
+    let recorded_statuses = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded_c = Arc::clone(&recorded_statuses);
     let res = LauncherSync::sync_pack(
         &client,
         SyncOptions {
@@ -424,12 +426,25 @@ async fn sync_pack_fast_repair_safety_and_catalog() {
             full_repair: false,
             disabled_mod_ids: &disabled,
             custom_mod_filenames: &custom_mods,
-            progress_cb: None,
+            progress_cb: Some(Arc::new(move |p| {
+                recorded_c.lock().unwrap().push(p.status);
+            })),
         },
     )
     .await
     .unwrap();
     assert!(res.success);
+    {
+        let statuses = recorded_statuses.lock().unwrap();
+        assert!(
+            statuses.contains(&lampas_launcher_core::types::SyncStatus::Downloading),
+            "expected Downloading progress callbacks, got {statuses:?}"
+        );
+        assert!(
+            statuses.contains(&lampas_launcher_core::types::SyncStatus::Staging),
+            "expected Staging progress callbacks, got {statuses:?}"
+        );
+    }
     assert!(game_dir.join("mods/core.jar").exists());
     assert!(!game_dir.join("mods/obsolete.jar").exists());
     assert!(game_dir.join("mods/custom.jar").exists());

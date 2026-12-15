@@ -156,7 +156,7 @@ impl LauncherService {
             )
             .await;
 
-        if game_runner.is_game_running() {
+        if game_runner.is_process_running() {
             OperationCoordinator::set_game_running(true);
         }
 
@@ -738,6 +738,14 @@ impl LauncherService {
     }
 
     pub async fn sync_pack(&self, full_repair: bool) -> Result<SyncResult> {
+        self.sync_pack_inner(full_repair, false).await
+    }
+
+    async fn sync_pack_inner(
+        &self,
+        full_repair: bool,
+        transition_to_bootstrap: bool,
+    ) -> Result<SyncResult> {
         let op_type = if full_repair {
             LauncherOperationType::Repair
         } else {
@@ -766,11 +774,25 @@ impl LauncherService {
             .collect();
 
         let progress_arc = Arc::clone(&self.last_sync_progress);
-        let cb = move |p: SyncProgress| {
+        let cb: Arc<dyn Fn(SyncProgress) + Send + Sync> = Arc::new(move |p: SyncProgress| {
+            let next = if transition_to_bootstrap && p.status == SyncStatus::Complete {
+                SyncProgress {
+                    status: SyncStatus::Staging,
+                    message: "Preparing Minecraft 26.2 runtime…".to_string(),
+                    current_file: None,
+                    files_completed: 0,
+                    total_files: 0,
+                    percent: 2.0,
+                    bytes_downloaded: 0,
+                    total_bytes: 0,
+                }
+            } else {
+                p
+            };
             if let Ok(mut g) = progress_arc.lock() {
-                *g = p;
+                *g = next;
             }
-        };
+        });
 
         LauncherSync::sync_pack(
             &self.http_client,
@@ -782,7 +804,7 @@ impl LauncherService {
                 full_repair,
                 disabled_mod_ids: &disabled,
                 custom_mod_filenames: &custom,
-                progress_cb: Some(&cb),
+                progress_cb: Some(cb),
             },
         )
         .await
@@ -942,7 +964,23 @@ impl LauncherService {
         }
         let cfg = ConfigManager::get();
         if !cfg.no_sync.unwrap_or(false) || force_repair {
-            let _ = self.sync_pack(force_repair).await?;
+            if let Err(err) = self.sync_pack_inner(force_repair, true).await {
+                if let Ok(mut g) = self.last_sync_progress.lock() {
+                    g.status = SyncStatus::Error;
+                }
+                return Err(err);
+            }
+        } else if let Ok(mut g) = self.last_sync_progress.lock() {
+            *g = SyncProgress {
+                status: SyncStatus::Staging,
+                message: "Preparing Minecraft 26.2 runtime…".to_string(),
+                current_file: None,
+                files_completed: 0,
+                total_files: 0,
+                percent: 2.0,
+                bytes_downloaded: 0,
+                total_bytes: 0,
+            };
         }
 
         let _scope = OperationCoordinator::acquire(
@@ -970,6 +1008,13 @@ impl LauncherService {
         let exit_ref = Arc::clone(&self.last_game_exit);
         let seq_ref = Arc::clone(&self.game_exit_seq);
 
+        let progress_arc = Arc::clone(&self.last_sync_progress);
+        let bootstrap_progress: Arc<dyn Fn(SyncProgress) + Send + Sync> = Arc::new(move |p| {
+            if let Ok(mut g) = progress_arc.lock() {
+                *g = p;
+            }
+        });
+
         let logs_ref = Arc::clone(&self.logs);
         let req = GameLaunchRequest {
             user_data_dir: self.user_data_dir.clone(),
@@ -981,8 +1026,8 @@ impl LauncherService {
             java_args: cfg.java_args.clone(),
             skip_auto_join: cfg.skip_auto_join.unwrap_or(false),
             release_override: Some(release),
+            on_progress: Some(bootstrap_progress),
         };
-        OperationCoordinator::set_game_running(true);
         if let Err(err) = self
             .game_runner
             .launch_game(
@@ -1006,7 +1051,23 @@ impl LauncherService {
             .await
         {
             OperationCoordinator::set_game_running(false);
+            if let Ok(mut g) = self.last_sync_progress.lock() {
+                g.status = SyncStatus::Error;
+            }
             return Err(err.into());
+        }
+        OperationCoordinator::set_game_running(true);
+        if let Ok(mut g) = self.last_sync_progress.lock() {
+            *g = SyncProgress {
+                status: SyncStatus::Idle,
+                message: "Minecraft is running".to_string(),
+                current_file: None,
+                files_completed: 0,
+                total_files: 0,
+                percent: 100.0,
+                bytes_downloaded: 0,
+                total_bytes: 0,
+            };
         }
         Ok(LaunchReadiness::ready())
     }

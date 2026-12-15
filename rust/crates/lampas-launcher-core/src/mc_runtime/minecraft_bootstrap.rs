@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -20,7 +22,7 @@ use super::internal::{
 use super::version_meta::{
     AssetIndexMeta, MavenCoordinate, load_version_meta_26_2, validate_runtime_definition,
 };
-use crate::types::MinecraftRuntimeDefinition;
+use crate::types::{MinecraftRuntimeDefinition, SyncProgress, SyncStatus};
 
 const ASSET_VERIFY_CONCURRENCY: usize = 8;
 pub const MAX_NATIVE_ARCHIVE_BYTES: u64 = 128 * 1024 * 1024;
@@ -523,6 +525,25 @@ impl MinecraftBootstrap {
         options: Option<PrepareGameEnvironmentOptions>,
         on_log: &(dyn Fn(&str) + Send + Sync),
     ) -> Result<PreparedGameEnvironment> {
+        Self::prepare_game_environment_with_progress(
+            game_dir,
+            runtime_input,
+            verification_mode,
+            options,
+            on_log,
+            None,
+        )
+        .await
+    }
+
+    pub async fn prepare_game_environment_with_progress(
+        game_dir: &Path,
+        runtime_input: &MinecraftRuntimeDefinition,
+        verification_mode: VerificationMode,
+        options: Option<PrepareGameEnvironmentOptions>,
+        on_log: &(dyn Fn(&str) + Send + Sync),
+        on_progress: Option<&Arc<dyn Fn(SyncProgress) + Send + Sync>>,
+    ) -> Result<PreparedGameEnvironment> {
         let runtime = validate_runtime_definition(runtime_input, "runtime definition")?;
         if runtime.minecraft != "26.2" {
             return Err(RuntimeError::InvalidInput(format!(
@@ -556,6 +577,18 @@ impl MinecraftBootstrap {
         let version_meta = load_version_meta_26_2()?;
 
         // 1. Minecraft 26.2 client JAR
+        if let Some(cb) = on_progress {
+            cb(SyncProgress {
+                status: SyncStatus::Staging,
+                message: format!("Installing Minecraft {} client…", runtime.minecraft),
+                current_file: None,
+                files_completed: 0,
+                total_files: 0,
+                percent: 16.0,
+                bytes_downloaded: 0,
+                total_bytes: 0,
+            });
+        }
         let client_jar = &version_meta.main_jar.downloads.artifact;
         let client_jar_path = versions_dir.join(format!("{}-client.jar", runtime.minecraft));
         on_log(&format!(
@@ -572,6 +605,18 @@ impl MinecraftBootstrap {
             &versions_dir,
         )
         .await?;
+        if let Some(cb) = on_progress {
+            cb(SyncProgress {
+                status: SyncStatus::Staging,
+                message: format!("Installing Fabric Loader {}…", runtime.loader.version),
+                current_file: None,
+                files_completed: 0,
+                total_files: 0,
+                percent: 22.0,
+                bytes_downloaded: 0,
+                total_bytes: 0,
+            });
+        }
 
         let mut classpath = vec![client_jar_path];
 
@@ -593,8 +638,15 @@ impl MinecraftBootstrap {
         ));
 
         let lib_dir_arc = std::sync::Arc::new(libraries_dir.clone());
+        let total_fabric = fabric_meta.libraries.len() as u64;
+        let done_fabric = Arc::new(AtomicU64::new(0));
+        let fabric_cb = on_progress.cloned();
+        let fabric_loader_ver = runtime.loader.version.clone();
         let fabric_paths = run_bounded_pool(fabric_meta.libraries, 6, move |lib, _| {
             let lib_dir = std::sync::Arc::clone(&lib_dir_arc);
+            let done_fabric = Arc::clone(&done_fabric);
+            let fabric_cb = fabric_cb.clone();
+            let fabric_loader_ver = fabric_loader_ver.clone();
             async move {
                 let coord = parse_maven_coordinate(&lib.name)?;
                 let rel_path = maven_to_path(&coord)?;
@@ -616,6 +668,20 @@ impl MinecraftBootstrap {
                     &lib_dir,
                 )
                 .await?;
+                let done = done_fabric.fetch_add(1, Ordering::Relaxed) + 1;
+                if let Some(ref cb) = fabric_cb {
+                    let frac = (done as f64 / total_fabric.max(1) as f64).clamp(0.0, 1.0);
+                    cb(SyncProgress {
+                        status: SyncStatus::Staging,
+                        message: format!("Installing Fabric Loader {fabric_loader_ver}"),
+                        current_file: None,
+                        files_completed: done,
+                        total_files: total_fabric,
+                        percent: 22.0 + frac * 10.0,
+                        bytes_downloaded: 0,
+                        total_bytes: 0,
+                    });
+                }
                 Ok(dest_path)
             }
         })
@@ -635,8 +701,17 @@ impl MinecraftBootstrap {
         ));
 
         let lib_dir_arc2 = std::sync::Arc::new(libraries_dir.clone());
-        let library_results = run_bounded_pool(allowed_libs, 6, move |lib, _| {
+        let total_libs = allowed_libs.len() as u64;
+        let done_libs = Arc::new(AtomicU64::new(0));
+        let libs_cb = on_progress.cloned();
+        let (lib_log_tx, mut lib_log_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let worker_lib_log_tx = lib_log_tx.clone();
+        drop(lib_log_tx);
+        let libs_pool_fut = run_bounded_pool(allowed_libs, 6, move |lib, _| {
             let lib_dir = std::sync::Arc::clone(&lib_dir_arc2);
+            let done_libs = Arc::clone(&done_libs);
+            let libs_cb = libs_cb.clone();
+            let lib_log_tx = worker_lib_log_tx.clone();
             async move {
                 let coord = parse_maven_coordinate(&lib.name)?;
                 let rel_path = maven_to_path(&coord)?;
@@ -663,6 +738,26 @@ impl MinecraftBootstrap {
                 )
                 .await?;
 
+                let done = done_libs.fetch_add(1, Ordering::Relaxed) + 1;
+                if (done == total_libs || done.is_multiple_of(4))
+                    && let Some(ref cb) = libs_cb
+                {
+                    let frac = (done as f64 / total_libs.max(1) as f64).clamp(0.0, 1.0);
+                    cb(SyncProgress {
+                        status: SyncStatus::Staging,
+                        message: "Installing game libraries".to_string(),
+                        current_file: None,
+                        files_completed: done,
+                        total_files: total_libs,
+                        percent: 32.0 + frac * 18.0,
+                        bytes_downloaded: 0,
+                        total_bytes: 0,
+                    });
+                }
+                if changed && (done == total_libs || done.is_multiple_of(25)) {
+                    let _ = lib_log_tx.send(format!("[Bootstrap] Libraries: {done}/{total_libs}..."));
+                }
+
                 let is_native = coord
                     .classifier
                     .as_deref()
@@ -677,8 +772,14 @@ impl MinecraftBootstrap {
                 };
                 Ok((dest_path, native))
             }
-        })
-        .await?;
+        });
+        let lib_log_fut = async {
+            while let Some(msg) = lib_log_rx.recv().await {
+                on_log(&msg);
+            }
+        };
+        let (libs_res, ()) = tokio::join!(libs_pool_fut, lib_log_fut);
+        let library_results = libs_res?;
 
         let mut native_archives = Vec::new();
         for (path, native) in library_results {
@@ -688,6 +789,18 @@ impl MinecraftBootstrap {
             classpath.push(path);
         }
 
+        if let Some(cb) = on_progress {
+            cb(SyncProgress {
+                status: SyncStatus::Staging,
+                message: "Extracting native libraries…".to_string(),
+                current_file: None,
+                files_completed: 0,
+                total_files: 0,
+                percent: 51.0,
+                bytes_downloaded: 0,
+                total_bytes: 0,
+            });
+        }
         Self::ensure_natives(
             game_dir,
             &runtime.minecraft,
@@ -702,6 +815,7 @@ impl MinecraftBootstrap {
             &version_meta.asset_index,
             verification_mode,
             on_log,
+            on_progress,
         )
         .await?;
 
@@ -886,7 +1000,20 @@ impl MinecraftBootstrap {
         asset_index_meta: &AssetIndexMeta,
         verification_mode: VerificationMode,
         on_log: &(dyn Fn(&str) + Send + Sync),
+        on_progress: Option<&Arc<dyn Fn(SyncProgress) + Send + Sync>>,
     ) -> Result<()> {
+        if let Some(cb) = on_progress {
+            cb(SyncProgress {
+                status: SyncStatus::Verifying,
+                message: "Checking Minecraft assets…".to_string(),
+                current_file: None,
+                files_completed: 0,
+                total_files: 0,
+                percent: 52.0,
+                bytes_downloaded: 0,
+                total_bytes: 0,
+            });
+        }
         let id = &asset_index_meta.id;
         if id.is_empty()
             || id.contains("..")
@@ -1067,12 +1194,36 @@ impl MinecraftBootstrap {
 
         if !missing.is_empty() {
             let total = missing.len();
+            let total_files = total as u64;
+            let total_bytes: u64 = missing.iter().map(|(_, sz, _)| *sz).sum();
             on_log(&format!(
                 "[Bootstrap] Downloading {total} Minecraft assets from official CDN..."
             ));
+            if let Some(cb) = on_progress {
+                cb(SyncProgress {
+                    status: SyncStatus::Downloading,
+                    message: "Downloading Minecraft assets".to_string(),
+                    current_file: None,
+                    files_completed: 0,
+                    total_files,
+                    percent: 54.0,
+                    bytes_downloaded: 0,
+                    total_bytes,
+                });
+            }
             let assets_arc = std::sync::Arc::new(assets_dir.to_path_buf());
-            run_bounded_pool(missing, 6, move |(hash, size, dest_file), _| {
+            let done_files = Arc::new(AtomicU64::new(0));
+            let done_bytes = Arc::new(AtomicU64::new(0));
+            let progress_cb = on_progress.cloned();
+            let (asset_log_tx, mut asset_log_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+            let worker_asset_log_tx = asset_log_tx.clone();
+            drop(asset_log_tx);
+            let asset_pool_fut = run_bounded_pool(missing, 16, move |(hash, size, dest_file), _| {
                 let assets_dir = std::sync::Arc::clone(&assets_arc);
+                let done_files = Arc::clone(&done_files);
+                let done_bytes = Arc::clone(&done_bytes);
+                let progress_cb = progress_cb.clone();
+                let asset_log_tx = worker_asset_log_tx.clone();
                 async move {
                     let prefix = &hash[..2];
                     let url = format!("https://resources.download.minecraft.net/{prefix}/{hash}");
@@ -1090,10 +1241,43 @@ impl MinecraftBootstrap {
                         MAX_ASSET_OBJECT_BYTES,
                     )
                     .await?;
+                    let f_done = done_files.fetch_add(1, Ordering::Relaxed) + 1;
+                    let b_done = done_bytes.fetch_add(size, Ordering::Relaxed) + size;
+                    if (f_done == total_files || f_done.is_multiple_of(8))
+                        && let Some(ref cb) = progress_cb
+                    {
+                        let frac = if total_bytes > 0 {
+                            (b_done as f64 / total_bytes as f64).clamp(0.0, 1.0)
+                        } else {
+                            (f_done as f64 / total_files.max(1) as f64).clamp(0.0, 1.0)
+                        };
+                        cb(SyncProgress {
+                            status: SyncStatus::Downloading,
+                            message: "Downloading Minecraft assets".to_string(),
+                            current_file: None,
+                            files_completed: f_done,
+                            total_files,
+                            percent: 54.0 + frac * 44.0,
+                            bytes_downloaded: b_done,
+                            total_bytes,
+                        });
+                    }
+                    if f_done == total_files || f_done.is_multiple_of(200) {
+                        let pct = ((f_done as f64 / total_files.max(1) as f64) * 100.0).round();
+                        let _ = asset_log_tx.send(format!(
+                            "[Bootstrap] Assets: {f_done}/{total_files} ({pct:.0}%)..."
+                        ));
+                    }
                     Ok(())
                 }
-            })
-            .await?;
+            });
+            let asset_log_fut = async {
+                while let Some(msg) = asset_log_rx.recv().await {
+                    on_log(&msg);
+                }
+            };
+            let (asset_res, ()) = tokio::join!(asset_pool_fut, asset_log_fut);
+            asset_res?;
         }
 
         check_physical_ancestry(assets_dir, &asset_marker, true)?;

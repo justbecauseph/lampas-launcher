@@ -23,8 +23,29 @@ fn format_megabytes(bytes: u64) -> String {
     }
 }
 
-fn describe_sync_progress(prog: &SyncProgress) -> String {
+pub(crate) fn describe_sync_progress(prog: &SyncProgress) -> String {
     if prog.status == SyncStatus::Downloading && prog.total_bytes > 0 {
+        let custom_label = !prog.message.is_empty()
+            && !prog.message.starts_with("Downloading pack")
+            && !prog.message.starts_with("Downloading…");
+        if custom_label {
+            if prog.total_files > 0 {
+                return format!(
+                    "{} ({}/{}) · {} of {}",
+                    prog.message,
+                    prog.files_completed,
+                    prog.total_files,
+                    format_megabytes(prog.bytes_downloaded),
+                    format_megabytes(prog.total_bytes)
+                );
+            }
+            return format!(
+                "{} · {} of {}",
+                prog.message,
+                format_megabytes(prog.bytes_downloaded),
+                format_megabytes(prog.total_bytes)
+            );
+        }
         return format!(
             "Downloading {} of {}",
             format_megabytes(prog.bytes_downloaded),

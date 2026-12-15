@@ -6,6 +6,7 @@ use crate::theme::{
     ASH, BONE, DUSK, FONT_CONSOLE, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, HAIRLINE, MIASMA,
     VAULT, VAULT_DEEP, btn_danger_sm,
 };
+use crate::views::play_view::describe_sync_progress;
 
 pub fn render_console_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl IntoElement {
     let total_lines = app.all_logs.len();
@@ -15,12 +16,20 @@ pub fn render_console_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> 
         format!("{total_lines} lines")
     };
 
+    let is_syncing = !app.game_running
+        && matches!(
+            app.sync_progress.status,
+            SyncStatus::Checking
+                | SyncStatus::Downloading
+                | SyncStatus::Verifying
+                | SyncStatus::Staging
+                | SyncStatus::Repairing
+        );
+    let pct = app.sync_progress.percent.clamp(0.0, 100.0);
+
     let (dot_color, status_text) = if app.game_running {
         (MIASMA, "PLAYING")
-    } else if matches!(
-        app.sync_progress.status,
-        SyncStatus::Checking | SyncStatus::Downloading | SyncStatus::Verifying | SyncStatus::Staging | SyncStatus::Repairing
-    ) {
+    } else if is_syncing {
         (GILT, "UPDATING…")
     } else {
         (ASH, "NOT RUNNING")
@@ -121,6 +130,55 @@ pub fn render_console_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> 
                     )
                 }),
         )
+        .when(is_syncing, |el| {
+            el.child(
+                div()
+                    .id("console-sync-progress")
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_baseline()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family(FONT_SANS)
+                                    .text_size(px(13.0))
+                                    .text_color(rgb(BONE))
+                                    .child(describe_sync_progress(&app.sync_progress)),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(ASH))
+                                    .child(format!("{pct:.0}%")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(3.0))
+                            .bg(rgb(VAULT_DEEP))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .w(gpui::relative((pct / 100.0) as f32))
+                                    .h_full()
+                                    .bg(rgb(GILT)),
+                            ),
+                    ),
+            )
+        })
         // .console-panel
         .child(
             div()

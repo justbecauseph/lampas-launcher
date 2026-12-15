@@ -465,6 +465,7 @@ async fn test_detached_spawn_session_adoption_and_kill() {
     .unwrap();
 
     let runner = GameRunner::new(Arc::new(SystemProcessProbe)).with_timings(50, 50, 2);
+    assert!(!runner.is_process_running());
     let exited = Arc::new(AtomicBool::new(false));
     let exited_cb = Arc::clone(&exited);
 
@@ -480,6 +481,7 @@ async fn test_detached_spawn_session_adoption_and_kill() {
         .await;
     assert_eq!(adopted, Some(pid), "should adopt detached child with matching marker");
     assert!(runner.is_game_running());
+    assert!(runner.is_process_running());
 
     // Kill the adopted process and wait for exit callback
     runner.kill_game(3000).await;
@@ -487,6 +489,7 @@ async fn test_detached_spawn_session_adoption_and_kill() {
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert!(exited.load(Ordering::SeqCst), "adoption poll should detect exit");
     assert!(!runner.is_game_running());
+    assert!(!runner.is_process_running());
 }
 
 #[test]

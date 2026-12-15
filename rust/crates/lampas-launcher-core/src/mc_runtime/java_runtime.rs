@@ -2,12 +2,15 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use regex::Regex;
 use serde_json::Value;
 use tokio::process::Command;
+
+use crate::types::{SyncProgress, SyncStatus};
 
 use super::internal::{
     HashAlgorithm, JSON_LIMIT_BYTES, Result, RuntimeError, assert_subordinate_root,
@@ -297,6 +300,35 @@ impl JavaRuntimeManager {
         verification_mode: VerificationMode,
         on_log: &(dyn Fn(&str) + Send + Sync),
     ) -> Result<PathBuf> {
+        Self::ensure_java_25_with_progress(
+            game_dir,
+            configured_java_path,
+            verification_mode,
+            on_log,
+            None,
+        )
+        .await
+    }
+
+    pub async fn ensure_java_25_with_progress(
+        game_dir: &Path,
+        configured_java_path: Option<&str>,
+        verification_mode: VerificationMode,
+        on_log: &(dyn Fn(&str) + Send + Sync),
+        on_progress: Option<&Arc<dyn Fn(SyncProgress) + Send + Sync>>,
+    ) -> Result<PathBuf> {
+        if let Some(cb) = on_progress {
+            cb(SyncProgress {
+                status: SyncStatus::Staging,
+                message: "Checking Java 25 runtime…".to_string(),
+                current_file: None,
+                files_completed: 0,
+                total_files: 0,
+                percent: 3.0,
+                bytes_downloaded: 0,
+                total_bytes: 0,
+            });
+        }
         if let Some(cfg_path) = configured_java_path.filter(|s| !s.trim().is_empty()) {
             if let Some(ver) = Self::check_java_version(cfg_path).await {
                 if ver >= 25 {
@@ -463,8 +495,29 @@ impl JavaRuntimeManager {
 
         let dest_arc = std::sync::Arc::new(runtime_dest.clone());
         let entries_clone = entries.clone();
-        run_bounded_pool(entries_clone, 6, move |entry, _| {
+        let total_files = entries_clone
+            .iter()
+            .filter(|e| e.raw_download.is_some())
+            .count() as u64;
+        let total_bytes: u64 = entries_clone
+            .iter()
+            .filter_map(|e| e.raw_download.as_ref().map(|d| d.size))
+            .sum();
+        let done_files = Arc::new(AtomicU64::new(0));
+        let done_bytes = Arc::new(AtomicU64::new(0));
+        let downloaded_any = Arc::new(AtomicU64::new(0));
+        let progress_cb = on_progress.cloned();
+        let (log_tx, mut log_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let worker_log_tx = log_tx.clone();
+        drop(log_tx);
+
+        let pool_fut = run_bounded_pool(entries_clone, 6, move |entry, _| {
             let dest_root = std::sync::Arc::clone(&dest_arc);
+            let done_files = Arc::clone(&done_files);
+            let done_bytes = Arc::clone(&done_bytes);
+            let downloaded_any = Arc::clone(&downloaded_any);
+            let progress_cb = progress_cb.clone();
+            let log_tx = worker_log_tx.clone();
             async move {
                 let target = resolve_and_contain_path(&dest_root, &entry.relative_path)?;
                 check_physical_ancestry(&dest_root, &target, true)?;
@@ -487,6 +540,7 @@ impl JavaRuntimeManager {
                         }
                     }
                     if !is_valid {
+                        downloaded_any.fetch_add(1, Ordering::Relaxed);
                         download_verified(
                             &raw.url,
                             &target,
@@ -503,11 +557,47 @@ impl JavaRuntimeManager {
                         use std::os::unix::fs::PermissionsExt;
                         let _ = fs::set_permissions(&target, fs::Permissions::from_mode(0o755));
                     }
+
+                    let f_done = done_files.fetch_add(1, Ordering::Relaxed) + 1;
+                    let b_done = done_bytes.fetch_add(raw.size, Ordering::Relaxed) + raw.size;
+                    if (f_done == total_files || f_done.is_multiple_of(8))
+                        && let Some(ref cb) = progress_cb
+                    {
+                        let frac = if total_bytes > 0 {
+                            (b_done as f64 / total_bytes as f64).clamp(0.0, 1.0)
+                        } else {
+                            (f_done as f64 / total_files.max(1) as f64).clamp(0.0, 1.0)
+                        };
+                        cb(SyncProgress {
+                            status: SyncStatus::Downloading,
+                            message: "Downloading Java 25 runtime".to_string(),
+                            current_file: None,
+                            files_completed: f_done,
+                            total_files,
+                            percent: 3.0 + frac * 12.0,
+                            bytes_downloaded: b_done,
+                            total_bytes,
+                        });
+                    }
+                    if (f_done == total_files || f_done.is_multiple_of(50))
+                        && downloaded_any.load(Ordering::Relaxed) > 0
+                    {
+                        let pct = ((f_done as f64 / total_files.max(1) as f64) * 100.0).round();
+                        let _ = log_tx.send(format!(
+                            "[Java] Runtime files: {f_done}/{total_files} ({pct:.0}%)..."
+                        ));
+                    }
                 }
                 Ok(())
             }
-        })
-        .await?;
+        });
+        let log_fut = async {
+            while let Some(msg) = log_rx.recv().await {
+                on_log(&msg);
+            }
+        };
+        let (pool_res, ()) = tokio::join!(pool_fut, log_fut);
+        pool_res?;
 
         let candidates: &[&str] = if cfg!(windows) {
             &["bin/java.exe", "bin/javaw.exe"]

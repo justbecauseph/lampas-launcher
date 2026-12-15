@@ -33,7 +33,7 @@ use super::window_maximizer::{MaximizeExit, WindowMaximizerHandle, maximize_game
 use crate::platform_win::resolve_store_game_dir;
 use crate::types::{
     GameLogEntry, GameLogLevel, LaunchBlockReason, MinecraftRuntimeDefinition, ReleaseDescriptor,
-    UserProfile,
+    SyncProgress, SyncStatus, UserProfile,
 };
 
 const TOKEN_EXPIRY_SKEW_MS: u64 = 60_000;
@@ -148,6 +148,8 @@ pub struct LaunchArgumentOptions {
     pub auto_connect_server: Option<String>,
     pub session_id: Option<String>,
 }
+
+pub type ProgressCallback = Arc<dyn Fn(SyncProgress) + Send + Sync>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchArgumentParts {
@@ -278,6 +280,7 @@ pub struct GameLaunchRequest {
     pub java_args: Option<String>,
     pub skip_auto_join: bool,
     pub release_override: Option<ReleaseDescriptor>,
+    pub on_progress: Option<ProgressCallback>,
 }
 
 struct RunnerState {
@@ -353,6 +356,11 @@ impl GameRunner {
             || st.adoption_pending
             || st.running_pid.is_some()
             || st.adopted_pid.is_some()
+    }
+
+    /// True only when a Minecraft JVM process is actually spawned or adopted (excludes pre-spawn bootstrap).
+    pub fn is_process_running(&self) -> bool {
+        self.running_pid().is_some()
     }
 
     pub fn adopted_pid(&self) -> Option<u32> {
@@ -585,7 +593,7 @@ impl GameRunner {
         sweep_stale_launch_argfiles(None, Duration::from_secs(120));
 
         let log_clone = Arc::clone(&log_arc);
-        let java_exe = JavaRuntimeManager::ensure_java_25(
+        let java_exe = JavaRuntimeManager::ensure_java_25_with_progress(
             &launch_dir,
             req.java_path.as_deref(),
             VerificationMode::Fast,
@@ -596,11 +604,12 @@ impl GameRunner {
                     message: msg.to_string(),
                 });
             },
+            req.on_progress.as_ref(),
         )
         .await?;
 
         let log_clone2 = Arc::clone(&log_arc);
-        let env = MinecraftBootstrap::prepare_game_environment(
+        let env = MinecraftBootstrap::prepare_game_environment_with_progress(
             &launch_dir,
             &runtime,
             VerificationMode::Fast,
@@ -612,6 +621,7 @@ impl GameRunner {
                     message: msg.to_string(),
                 });
             },
+            req.on_progress.as_ref(),
         )
         .await?;
 
@@ -672,6 +682,18 @@ impl GameRunner {
             spawn_args.extend(parts.app);
         }
 
+        if let Some(ref cb) = req.on_progress {
+            cb(SyncProgress {
+                status: SyncStatus::Staging,
+                message: "Starting Minecraft…".to_string(),
+                current_file: None,
+                files_completed: 0,
+                total_files: 0,
+                percent: 99.0,
+                bytes_downloaded: 0,
+                total_bytes: 0,
+            });
+        }
         emit_log(
             GameLogLevel::Info,
             &format!("Starting Minecraft client via {}...", parts.jvm.last().map(String::as_str).unwrap_or("")),

@@ -750,7 +750,7 @@ impl LauncherBackend for LiveBackend {
             let sync_progress = svc.last_sync_progress.lock().unwrap().clone();
             let logs = svc.logs.lock().unwrap().clone();
             let dropped_logs = *svc.dropped_logs.lock().unwrap();
-            let game_running = svc.game_runner.is_game_running();
+            let game_running = svc.game_runner.is_process_running();
             let launch_readiness = svc.check_game_ready().await;
 
             Ok(InitialSnapshot {
@@ -785,7 +785,7 @@ impl LauncherBackend for LiveBackend {
                 move_progress: svc.last_move_progress.lock().unwrap().clone(),
                 logs: svc.logs.lock().unwrap().clone(),
                 dropped_logs: *svc.dropped_logs.lock().unwrap(),
-                game_running: svc.game_runner.is_game_running(),
+                game_running: svc.game_runner.is_process_running(),
                 is_operation_busy: svc.is_operation_busy(),
                 game_started_at_ms: svc.game_started_at_ms(),
                 last_game_exit: svc.last_game_exit(),

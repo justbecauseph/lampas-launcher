@@ -525,10 +525,19 @@ fn replace_file_sync(temp: &Path, dest: &Path) -> Result<()> {
     }
 }
 
+static RUNTIME_HTTP_CLIENT: std::sync::LazyLock<reqwest::Client> =
+    std::sync::LazyLock::new(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(60))
+            .user_agent(format!("Lampas-Launcher/{}", crate::types::LAUNCHER_VERSION))
+            .build()
+            .expect("runtime http client")
+    });
+
 pub fn build_http_client(timeout: Duration) -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .timeout(timeout)
-        .user_agent("Lampas-Launcher/1.0")
+        .user_agent(format!("Lampas-Launcher/{}", crate::types::LAUNCHER_VERSION))
         .build()
         .map_err(RuntimeError::Http)
 }
@@ -570,7 +579,7 @@ pub async fn fetch_bounded_bytes(
 }
 
 pub async fn fetch_json_with_retry(url: &str) -> Result<serde_json::Value> {
-    let client = build_http_client(Duration::from_secs(60))?;
+    let client = &*RUNTIME_HTTP_CLIENT;
     let mut last_err = None;
     for attempt in 0..3 {
         match fetch_bounded_bytes(&client, url, JSON_LIMIT_BYTES).await {
@@ -612,7 +621,7 @@ pub async fn download_verified(
     })?;
     fs::create_dir_all(parent)?;
 
-    let client = build_http_client(Duration::from_secs(60))?;
+    let client = &*RUNTIME_HTTP_CLIENT;
     let mut last_err: Option<RuntimeError> = None;
 
     for attempt in 0..5 {
