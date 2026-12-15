@@ -16,10 +16,11 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    App, AppContext, Bounds, Context, Global, TitlebarOptions, Window, WindowBounds,
+    App, AppContext, Bounds, Context, Global, QuitMode, TitlebarOptions, Window, WindowBounds,
     WindowControlArea, WindowHandle, WindowOptions, WindowVisibility, div, prelude::*, px, rgb,
     rgba, size,
 };
@@ -543,7 +544,13 @@ fn main() {
         ))
     };
 
-    application().run(move |cx: &mut App| {
+    let smoke_tray_passed = Arc::new(AtomicBool::new(false));
+    let smoke_tray_passed_run = Arc::clone(&smoke_tray_passed);
+
+    application()
+        .with_quit_mode(QuitMode::Explicit)
+        .run(move |cx: &mut App| {
+            cx.set_quit_mode(QuitMode::Explicit);
         gpui_tokio::init(cx);
         bind_text_input_keys(cx);
         let fonts = fonts::load_and_verify_maraha_fonts(cx).expect("Failed to load Maraha fonts");
@@ -700,6 +707,7 @@ fn main() {
         if smoke_tray_test {
             cx.spawn({
                 let ctrl = Rc::clone(&ctrl);
+                let smoke_tray_passed = Arc::clone(&smoke_tray_passed_run);
                 async move |cx| {
                     cx.background_executor()
                         .timer(Duration::from_millis(250))
@@ -713,7 +721,7 @@ fn main() {
                     });
 
                     cx.background_executor()
-                        .timer(Duration::from_millis(150))
+                        .timer(Duration::from_millis(350))
                         .await;
 
                     let tray_hwnd = cx.update(|cx| {
@@ -742,6 +750,7 @@ fn main() {
                         }
                     }
                     assert!(restored, "Window did not restore from tray within 2s");
+                    smoke_tray_passed.store(true, Ordering::SeqCst);
 
                     let _ = cx.update(|cx| {
                         let w = ctrl.borrow().active_window.expect("No restored window");
@@ -754,4 +763,9 @@ fn main() {
             .detach();
         }
     });
+
+    if smoke_tray_test && !smoke_tray_passed.load(Ordering::SeqCst) {
+        eprintln!("--smoke-tray-test failed: event loop exited before tray test completed");
+        std::process::exit(1);
+    }
 }

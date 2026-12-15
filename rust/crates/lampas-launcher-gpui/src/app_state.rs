@@ -163,6 +163,12 @@ impl LauncherApp {
         cx: &mut Context<Self>,
     ) -> Self {
         let app_weak = cx.entity().downgrade();
+        let settings = backend.get_settings_sync();
+        let initial_ram_gb = settings.allocated_ram_gb.round().clamp(2.0, 32.0) as i32;
+        let initial_portal_url = settings.portal_url.clone();
+        let initial_java_args = settings.java_args.clone();
+        let initial_game_dir = settings.game_dir.clone();
+        let initial_game_dir_configured = settings.game_dir_configured.unwrap_or(true);
 
         let mods_search_input = cx.new(|cx| {
             let app_entity = app_weak.clone();
@@ -177,17 +183,21 @@ impl LauncherApp {
         });
 
         let portal_url_input = cx.new(|cx| {
-            MarahaTextInput::new("https://dev.lampas.town", cx)
-                .with_value("https://portal.lampas.town")
+            MarahaTextInput::new("https://dev.lampas.town", cx).with_value(initial_portal_url)
         });
         let java_args_input = cx.new(|cx| {
-            MarahaTextInput::new("-Dexample=value -XX:+UseStringDeduplication", cx)
+            let input = MarahaTextInput::new("-Dexample=value -XX:+UseStringDeduplication", cx);
+            if let Some(args) = initial_java_args {
+                input.with_value(args)
+            } else {
+                input
+            }
         });
         let initial_dir_input = cx.new(|cx| MarahaTextInput::new("", cx));
 
         let ram_slider = cx.new(|_cx| {
             let app_entity = app_weak.clone();
-            RamSlider::new(8, move |gb, _, cx| {
+            RamSlider::new(initial_ram_gb, move |gb, _, cx| {
                 if let Some(app_entity) = app_entity.upgrade() {
                     let _ = app_entity.update(cx, |app, cx| {
                         app.apply_settings_patch(
@@ -210,27 +220,11 @@ impl LauncherApp {
             fonts,
             benchmark,
             benchmark_started: false,
-            settings: RendererSettingsDto {
-                portal_url: "https://portal.lampas.town".into(),
-                selected_channel: SelectedChannel::Stable,
-                allocated_ram_gb: 8.0,
-                game_dir: r"C:\Users\markj\AppData\Roaming\.minecraft-lampas".into(),
-                game_dir_configured: Some(true),
-                java_path: None,
-                java_args: None,
-                disabled_client_mods: None,
-                custom_client_mods: None,
-                no_sync: Some(false),
-                external_images: true,
-                close_on_game_start: false,
-                tray_on_game_start: false,
-                minimize_to_tray: false,
-                skip_auto_join: false,
-            },
+            settings,
             directory_status: DirectoryStatus {
-                game_dir: r"C:\Users\markj\AppData\Roaming\.minecraft-lampas".into(),
-                is_configured: true,
-                default_game_dir: r"C:\Users\markj\AppData\Roaming\.minecraft-lampas".into(),
+                game_dir: initial_game_dir.clone(),
+                is_configured: initial_game_dir_configured,
+                default_game_dir: initial_game_dir,
                 default_is_app_storage: false,
                 exists: true,
                 has_installation: true,
