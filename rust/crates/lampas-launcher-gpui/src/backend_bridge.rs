@@ -35,10 +35,14 @@ pub struct LiveTickSnapshot {
     pub logs: Vec<GameLogEntry>,
     pub dropped_logs: u64,
     pub game_running: bool,
+    pub is_operation_busy: bool,
+    pub game_started_at_ms: Option<u64>,
+    pub last_game_exit: Option<(u64, Option<i32>)>,
 }
 
 pub trait LauncherBackend: Send + Sync + 'static {
     fn load_initial(&self) -> BoxFuture<'_, InitialSnapshot>;
+    fn get_settings_sync(&self) -> RendererSettingsDto;
     fn poll_live_state(&self) -> BoxFuture<'_, LiveTickSnapshot>;
     fn poll_server_status(&self) -> BoxFuture<'_, ServerStatus>;
     fn start_sync(&self, force_repair: bool) -> BoxFuture<'_, SyncResult>;
@@ -616,6 +620,10 @@ impl LauncherBackend for MockBackend {
         Box::pin(async move { Ok(()) })
     }
 
+    fn get_settings_sync(&self) -> RendererSettingsDto {
+        self.state.lock().unwrap().settings.clone()
+    }
+
     fn poll_live_state(&self) -> BoxFuture<'_, LiveTickSnapshot> {
         let s = self.state.lock().unwrap().clone();
         Box::pin(async move {
@@ -625,6 +633,9 @@ impl LauncherBackend for MockBackend {
                 logs: s.logs,
                 dropped_logs: s.dropped_logs,
                 game_running: s.game_running,
+                is_operation_busy: false,
+                game_started_at_ms: None,
+                last_game_exit: None,
             })
         })
     }
@@ -687,6 +698,10 @@ impl LauncherBackend for LiveBackend {
         })
     }
 
+    fn get_settings_sync(&self) -> RendererSettingsDto {
+        self.service.get_settings()
+    }
+
     fn poll_live_state(&self) -> BoxFuture<'_, LiveTickSnapshot> {
         let svc = Arc::clone(&self.service);
         Box::pin(async move {
@@ -696,6 +711,9 @@ impl LauncherBackend for LiveBackend {
                 logs: svc.logs.lock().unwrap().clone(),
                 dropped_logs: *svc.dropped_logs.lock().unwrap(),
                 game_running: svc.game_runner.is_game_running(),
+                is_operation_busy: svc.is_operation_busy(),
+                game_started_at_ms: svc.game_started_at_ms(),
+                last_game_exit: svc.last_game_exit(),
             })
         })
     }

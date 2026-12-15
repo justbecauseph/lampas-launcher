@@ -40,6 +40,7 @@ image = "0.25"
 keyring = "3"
 anyhow = "1"
 thiserror = "2"
+raw-window-handle = "0.6"
 windows = { version = "0.62", features = [
     "Win32_Security_Cryptography",
     "Win32_Storage_Packaging_Appx",
@@ -51,4 +52,5 @@ windows = { version = "0.62", features = [
     "Win32_UI_Shell",
     "Win32_System_Console",
     "Win32_Security",
+    "Win32_System_LibraryLoader",
 ] }

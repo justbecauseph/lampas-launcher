@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext, ClipboardItem, Context, Entity, Image, PathPromptOptions, ScrollHandle, Task,
-    UniformListScrollHandle,
+    AppContext, ClipboardItem, Context, Entity, Image, PathPromptOptions, ScrollHandle,
+    Subscription, Task, UniformListScrollHandle,
 };
 use lampas_launcher_core::types::*;
 
@@ -111,10 +111,12 @@ pub struct LauncherApp {
     pub resource_packs: ResourcePackListing,
     pub sync_progress: SyncProgress,
     pub game_running: bool,
+    pub is_operation_busy: bool,
     pub signing_in: bool,
     pub stopping_game: bool,
     pub launch_error: Option<String>,
     pub launch_error_can_repair: bool,
+    pub _visibility_sub: Option<Subscription>,
 
     // Images & toasts
     pub avatar_image: Option<Arc<Image>>,
@@ -277,10 +279,12 @@ impl LauncherApp {
                 total_bytes: 0,
             },
             game_running: false,
+            is_operation_busy: false,
             signing_in: false,
             stopping_game: false,
             launch_error: None,
             launch_error_can_repair: false,
+            _visibility_sub: None,
             avatar_image: None,
             mod_icons: HashMap::new(),
             mod_icons_in_flight: HashSet::new(),
@@ -383,11 +387,12 @@ impl LauncherApp {
                                 cx.notify();
                             }
                         }
-                        if log_len_changed || sync_changed || run_changed {
+                        if log_len_changed || sync_changed || run_changed || this.is_operation_busy != snap.is_operation_busy {
                             this.sync_progress = snap.sync_progress;
                             this.all_logs = Arc::new(snap.logs);
                             this.dropped_logs = snap.dropped_logs;
                             this.game_running = snap.game_running;
+                            this.is_operation_busy = snap.is_operation_busy;
                             if this.autoscroll && log_len_changed && !this.all_logs.is_empty() {
                                 let last = this.all_logs.len().saturating_sub(1);
                                 this.console_scroll_handle

@@ -3025,6 +3025,7 @@ dependencies = [
  "gpui_platform",
  "image",
  "lampas-launcher-core",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "tokio",

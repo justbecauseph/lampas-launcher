@@ -34,62 +34,83 @@ pub fn decode_gpui_image(mime: &str, bytes: &[u8]) -> Option<Arc<Image>> {
 }
 
 #[cfg(windows)]
-pub fn apply_windows_window_icon(_window: &Window) {
-    use std::ffi::c_void;
-    use windows::Win32::Foundation::{HWND, LPARAM};
+pub fn hwnd_from_window(window: &Window) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let handle = HasWindowHandle::window_handle(window).ok()?;
+    match handle.as_raw() {
+        RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+        _ => None,
+    }
+}
+
+#[cfg(not(windows))]
+pub fn hwnd_from_window(_window: &Window) -> Option<isize> {
+    None
+}
+
+#[cfg(windows)]
+pub fn is_window_iconic(hwnd: isize) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::IsIconic;
+    unsafe { IsIconic(HWND(hwnd as *mut _)).as_bool() }
+}
+
+#[cfg(not(windows))]
+pub fn is_window_iconic(_hwnd: isize) -> bool {
+    false
+}
+
+#[cfg(windows)]
+pub fn show_or_hide_hwnd(hwnd: isize, show: bool) {
+    use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowThreadProcessId, IsWindowVisible,
+        SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
     };
-    use windows::core::BOOL;
+    let h = HWND(hwnd as *mut _);
+    unsafe {
+        if show {
+            let _ = ShowWindow(h, SW_SHOW);
+            let _ = ShowWindow(h, SW_RESTORE);
+            let _ = SetForegroundWindow(h);
+        } else {
+            let _ = ShowWindow(h, SW_HIDE);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn show_or_hide_hwnd(_hwnd: isize, _show: bool) {}
+
+#[cfg(windows)]
+pub fn apply_windows_window_icon(window: &Window) {
+    use std::ffi::c_void;
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::LoadIconW;
+    use windows::core::PCWSTR;
 
     const WM_SETICON: u32 = 0x0080;
     const ICON_SMALL: usize = 0;
     const ICON_BIG: usize = 1;
 
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetModuleHandleW(lp_module_name: *const u16) -> *mut c_void;
-    }
-
     #[link(name = "user32")]
     unsafe extern "system" {
-        fn LoadIconW(h_instance: *mut c_void, lp_icon_name: *const u16) -> *mut c_void;
         fn SendMessageW(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
     }
 
-    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        unsafe {
-            if !IsWindowVisible(hwnd).as_bool() {
-                return BOOL(1);
-            }
-            let mut pid = 0u32;
-            GetWindowThreadProcessId(hwnd, Some(&mut pid));
-            if pid == std::process::id() {
-                let target = &mut *(lparam.0 as *mut Option<HWND>);
-                if target.is_none() {
-                    *target = Some(hwnd);
-                    return BOOL(0);
-                }
-            }
-            BOOL(1)
-        }
-    }
-
-    let mut found: Option<HWND> = None;
-    unsafe {
-        let _ = EnumWindows(Some(enum_proc), LPARAM(&mut found as *mut _ as isize));
-    }
-    let Some(hwnd) = found else {
+    let Some(hwnd) = hwnd_from_window(window) else {
         return;
     };
 
     unsafe {
-        let h_inst = GetModuleHandleW(std::ptr::null());
-        let h_icon = LoadIconW(h_inst, 1usize as *const u16);
-        if !h_icon.is_null() {
-            let hwnd_ptr = hwnd.0;
-            SendMessageW(hwnd_ptr, WM_SETICON, ICON_BIG, h_icon as isize);
-            SendMessageW(hwnd_ptr, WM_SETICON, ICON_SMALL, h_icon as isize);
+        let Ok(h_inst) = GetModuleHandleW(None) else {
+            return;
+        };
+        if let Ok(h_icon) = LoadIconW(Some(h_inst.into()), PCWSTR(1usize as *const u16))
+            && !h_icon.is_invalid()
+        {
+            let hwnd_ptr = hwnd as *mut c_void;
+            SendMessageW(hwnd_ptr, WM_SETICON, ICON_BIG, h_icon.0 as isize);
+            SendMessageW(hwnd_ptr, WM_SETICON, ICON_SMALL, h_icon.0 as isize);
         }
     }
 }

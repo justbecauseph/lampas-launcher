@@ -4,6 +4,7 @@ pub mod bench;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -26,6 +27,7 @@ use crate::mc_runtime::game_runner::{
     GameLaunchRequest, GameRunner, launch_sign_in_message, resolve_launch_identity,
 };
 use crate::mc_runtime::game_session::SystemProcessProbe;
+use crate::mc_runtime::game_start_watcher::GameStartWatcher;
 use crate::mc_runtime::internal::current_unix_ms;
 use crate::platform_win;
 use crate::policy_config::{
@@ -80,6 +82,9 @@ pub struct LauncherService {
     pub dropped_logs: Arc<Mutex<u64>>,
     pub last_sync_progress: Arc<Mutex<SyncProgress>>,
     pub last_move_progress: Arc<Mutex<Option<DirectoryMoveProgress>>>,
+    pub game_started_at_ms: Arc<Mutex<Option<u64>>>,
+    pub last_game_exit: Arc<Mutex<Option<(u64, Option<i32>)>>>,
+    game_exit_seq: Arc<AtomicU64>,
     pub cached_manifest: Arc<Mutex<Option<ClientManifest>>>,
     cached_mod_catalog: Arc<Mutex<Option<CachedModCatalog>>>,
     pub http_client: reqwest::Client,
@@ -120,10 +125,16 @@ impl LauncherService {
         let game_runner = Arc::new(GameRunner::new(Arc::new(SystemProcessProbe)));
         let logs = Arc::new(Mutex::new(Vec::new()));
         let dropped_logs = Arc::new(Mutex::new(0u64));
+        let game_started_at_ms = Arc::new(Mutex::new(None));
+        let last_game_exit = Arc::new(Mutex::new(None));
+        let game_exit_seq = Arc::new(AtomicU64::new(0));
 
         // 5. Adopt any detached running Minecraft 26.2 process
         let game_dir = PathBuf::from(&cfg.game_dir);
         let logs_ref = Arc::clone(&logs);
+        let started_adopt = Arc::clone(&game_started_at_ms);
+        let exit_adopt = Arc::clone(&last_game_exit);
+        let seq_adopt = Arc::clone(&game_exit_seq);
         let _ = game_runner
             .adopt_running_game(
                 &user_data_dir,
@@ -136,8 +147,11 @@ impl LauncherService {
                         guard.push(entry);
                     }
                 },
-                |_code| {
+                move |code| {
                     OperationCoordinator::set_game_running(false);
+                    *started_adopt.lock().unwrap() = None;
+                    let seq = seq_adopt.fetch_add(1, Ordering::SeqCst) + 1;
+                    *exit_adopt.lock().unwrap() = Some((seq, code));
                 },
             )
             .await;
@@ -174,6 +188,9 @@ impl LauncherService {
                 total_bytes: 0,
             })),
             last_move_progress: Arc::new(Mutex::new(None)),
+            game_started_at_ms,
+            last_game_exit,
+            game_exit_seq,
             cached_manifest: Arc::new(Mutex::new(None)),
             cached_mod_catalog: Arc::new(Mutex::new(None)),
             http_client,
@@ -944,6 +961,15 @@ impl LauncherService {
             std::fs::read_to_string(Path::new(&cfg.game_dir).join(".lampas").join("release.json"))?;
         let release: crate::types::ReleaseDescriptor = serde_json::from_str(&release_raw)?;
 
+        *self.game_started_at_ms.lock().unwrap() = None;
+        let started_ref = Arc::clone(&self.game_started_at_ms);
+        let watcher = Arc::new(GameStartWatcher::new(move || {
+            *started_ref.lock().unwrap() = Some(current_unix_ms());
+        }));
+        let started_exit_ref = Arc::clone(&self.game_started_at_ms);
+        let exit_ref = Arc::clone(&self.last_game_exit);
+        let seq_ref = Arc::clone(&self.game_exit_seq);
+
         let logs_ref = Arc::clone(&self.logs);
         let req = GameLaunchRequest {
             user_data_dir: self.user_data_dir.clone(),
@@ -962,6 +988,7 @@ impl LauncherService {
             .launch_game(
                 req,
                 move |entry| {
+                    watcher.on_entry(&entry);
                     if let Ok(mut g) = logs_ref.lock() {
                         if g.len() >= 1000 {
                             g.remove(0);
@@ -969,8 +996,11 @@ impl LauncherService {
                         g.push(entry);
                     }
                 },
-                |_code| {
+                move |code| {
                     OperationCoordinator::set_game_running(false);
+                    *started_exit_ref.lock().unwrap() = None;
+                    let seq = seq_ref.fetch_add(1, Ordering::SeqCst) + 1;
+                    *exit_ref.lock().unwrap() = Some((seq, code));
                 },
             )
             .await
@@ -979,6 +1009,18 @@ impl LauncherService {
             return Err(err.into());
         }
         Ok(LaunchReadiness::ready())
+    }
+
+    pub fn is_operation_busy(&self) -> bool {
+        OperationCoordinator::is_busy()
+    }
+
+    pub fn game_started_at_ms(&self) -> Option<u64> {
+        *self.game_started_at_ms.lock().unwrap()
+    }
+
+    pub fn last_game_exit(&self) -> Option<(u64, Option<i32>)> {
+        *self.last_game_exit.lock().unwrap()
     }
 
     pub async fn stop_game(&self) -> Result<()> {
@@ -1057,5 +1099,30 @@ impl LauncherService {
             let _ = std::process::Command::new("xdg-open").arg(&ext).spawn();
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::GameLogLevel;
+
+    #[test]
+    fn game_start_watcher_sets_and_clears_started_timestamp() {
+        let started_at: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
+        let started_ref = Arc::clone(&started_at);
+        let watcher = GameStartWatcher::new(move || {
+            *started_ref.lock().unwrap() = Some(current_unix_ms());
+        });
+
+        watcher.on_entry(&GameLogEntry {
+            timestamp: "12:00:00".to_string(),
+            level: GameLogLevel::Info,
+            message: "[12:00:00] [Render thread/INFO]: Sound engine started".to_string(),
+        });
+        assert!(started_at.lock().unwrap().is_some());
+
+        *started_at.lock().unwrap() = None;
+        assert!(started_at.lock().unwrap().is_none());
     }
 }
