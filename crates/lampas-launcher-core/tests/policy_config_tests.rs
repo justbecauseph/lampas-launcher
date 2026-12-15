@@ -345,6 +345,7 @@ fn privacy_redacts_oauth_and_client_secret_vectors() {
 
 #[test]
 fn discord_presence_defaults_off_and_updates_while_game_runs() {
+    let _g = TEST_ENV_LOCK.lock().unwrap();
     let dir = tempfile::tempdir().unwrap();
     unsafe {
         std::env::set_var("LAMPAS_USER_DATA_DIR", dir.path());
