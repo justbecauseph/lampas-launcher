@@ -1,0 +1,995 @@
+{
+  "generatedAt": "2026-12-15T04:19:02.535Z",
+  "adapterVectors": [
+    {
+      "id": "json-basic-set",
+      "adapter": "json",
+      "source": "{\n  \"volume\": 0.42,\n  \"chatTabs\": true,\n  \"hypixelOnlyChatTabs\": true,\n  \"someUserThing\": \"banana\"\n}",
+      "operations": [
+        {
+          "op": "set",
+          "path": [
+            "hypixelOnlyChatTabs"
+          ],
+          "value": false
+        }
+      ],
+      "expectError": false,
+      "expectedChanged": true,
+      "expectedOutput": "{\n  \"volume\": 0.42,\n  \"chatTabs\": true,\n  \"hypixelOnlyChatTabs\": false,\n  \"someUserThing\": \"banana\"\n}"
+    },
+    {
+      "id": "jsonc-comments-preserved",
+      "adapter": "jsonc",
+      "source": "// Top-level configuration header\n{\n  // Audio volume preference\n  \"volume\": 0.42,\n\n  /* Chat settings section */\n  \"chatTabs\": true,\n  /* Only show tabs on Hypixel server */\n  \"hypixelOnlyChatTabs\": true,\n\n  // Custom user setting\n  \"someUserThing\": \"banana\"\n}\n",
+      "operations": [
+        {
+          "op": "set",
+          "path": [
+            "hypixelOnlyChatTabs"
+          ],
+          "value": false
+        }
+      ],
+      "expectError": false,
+      "expectedChanged": true,
+      "expectedOutput": "// Top-level configuration header\n{\n  // Audio volume preference\n  \"volume\": 0.42,\n\n  /* Chat settings section */\n  \"chatTabs\": true,\n  /* Only show tabs on Hypixel server */\n  \"hypixelOnlyChatTabs\": false,\n\n  // Custom user setting\n  \"someUserThing\": \"banana\"\n}\n"
+    },
+    {
+      "id": "jsonc-trailing-comma-and-nested",
+      "adapter": "jsonc",
+      "source": "{\n  // nested section\n  \"hud\": {\n    \"scale\": 1.0,\n  },\n}\n",
+      "operations": [
+        {
+          "op": "set",
+          "path": [
+            "hud",
+            "scale"
+          ],
+          "value": 1.5
+        },
+        {
+          "op": "set",
+          "path": [
+            "hud",
+            "showFps"
+          ],
+          "value": true
+        }
+      ],
+      "expectError": true,
+      "expectedErrorSubstring": "JSON parse error: PropertyNameExpected at offset 53"
+    },
+    {
+      "id": "json-idempotent",
+      "adapter": "json",
+      "source": "{\n  \"volume\": 0.42,\n  \"hypixelOnlyChatTabs\": false\n}",
+      "operations": [
+        {
+          "op": "set",
+          "path": [
+            "hypixelOnlyChatTabs"
+          ],
+          "value": false
+        }
+      ],
+      "expectError": false,
+      "expectedChanged": false,
+      "expectedOutput": "{\n  \"volume\": 0.42,\n  \"hypixelOnlyChatTabs\": false\n}"
+    },
+    {
+      "id": "json-remove-key",
+      "adapter": "json",
+      "source": "{\n  \"keepMe\": 123,\n  // delete this\n  \"removeMe\": \"bye\"\n}",
+      "operations": [
+        {
+          "op": "remove",
+          "path": [
+            "removeMe"
+          ]
+        }
+      ],
+      "expectError": false,
+      "expectedChanged": true,
+      "expectedOutput": "{\n  \"keepMe\": 123\n}"
+    },
+    {
+      "id": "json-create-from-empty",
+      "adapter": "json",
+      "source": "",
+      "operations": [
+        {
+          "op": "set",
+          "path": [
+            "a",
+            "b"
+          ],
+          "value": [
+            1,
+            2,
+            3
+          ]
+        }
+      ],
+      "expectError": false,
+      "expectedChanged": true,
+      "expectedOutput": "{\n  \"a\": {\n    \"b\": [\n      1,\n      2,\n      3\n    ]\n  }\n}"
+    },
+    {
+      "id": "json-invalid-syntax-error",
+      "adapter": "json",
+      "source": "{\"broken\": ",
+      "operations": [
+        {
+          "op": "set",
+          "path": [
+            "a"
+          ],
+          "value": 1
+        }
+      ],
+      "expectError": true,
+      "expectedErrorSubstring": "JSON parse error: ValueExpected at offset 11"
+    },
+    {
+      "id": "json5-unsupported-error",
+      "adapter": "json5",
+      "source": "{\"a\": 1}",
+      "operations": [
+        {
+          "op": "set",
+          "path": [
+            "a"
+          ],
+          "value": 2
+        }
+      ],
+      "expectError": true,
+      "expectedErrorSubstring": "Adapter 'json5' is currently unsupported: safe comment/formatting preservation cannot be guaranteed."
+    },
+    {
+      "id": "toml-comments-and-tables",
+      "adapter": "toml",
+      "source": "# Global Pack TOML Header\nversion = 1 # file version\n\n# Chat module configuration\n[chat.tabs]\n# Whether chat tabs are enabled\nenabled = true\n# Hypixel-only chat tabs toggle\nhypixelOnly = true # inline comment here\nmaxTabs = 8\n\n# Another table that must be completely untouched\n[audio.effects]\nvolume = 0.8\nspatial = true\n",
+      "operations": [
+        {
+          "op": "set",
+          "path": [
+            "chat",
+            "tabs",
+            "hypixelOnly"
+          ],
+          "value": false
+        }
+      ],
+      "expectError": false,
+      "expectedChanged": true,
+      "expectedOutput": "# Global Pack TOML Header\nversion = 1 # file version\n\n# Chat module configuration\n[chat.tabs]\n# Whether chat tabs are enabled\nenabled = true\n# Hypixel-only chat tabs toggle\nhypixelOnly = false # inline comment here\nmaxTabs = 8\n\n# Another table that must be completely untouched\n[audio.effects]\nvolume = 0.8\nspatial = true\n"
+    },
+    {
+      "id": "toml-idempotent",
+      "adapter": "toml",
+      "source": "[chat.tabs]\nhypixelOnly = false # inline comment here\n",
+      "operations": [
+        {
+          "op": "set",
+          "path": [
+            "chat",
+            "tabs",
+            "hypixelOnly"
+          ],
+          "value": false
+        }
+      ],
+      "expectError": false,
+      "expectedChanged": false,
+      "expectedOutput": "[chat.tabs]\nhypixelOnly = false # inline comment here\n"
+    },
+    {
+      "id": "toml-remove-key",
+      "adapter": "toml",
+      "source": "[mod.settings]\nkeepMe = true\nremoveMe = \"obsolete\" # to be removed\nalsoKeepMe = 100\n",
+      "operations": [
+        {
+          "op": "remove",
+          "path": [
+            "mod",
+            "settings",
+            "removeMe"
+          ]
+        }
+      ],
+      "expectError": false,
+      "expectedChanged": true,
+      "expectedOutput": "[mod.settings]\nkeepMe = true\nalsoKeepMe = 100\n"
+    },
+    {
+      "id": "toml-crlf-set",
+      "adapter": "toml",
+      "source": "[general]\r\ndebug = true\r\nlevel = 5\r\n",
+      "operations": [
+        {
+          "op": "set",
+          "path": [
+            "general",
+            "debug"
+          ],
+          "value": false
+        }
+      ],
+      "expectError": false,
+      "expectedChanged": true,
+      "expectedOutput": "[general]\r\ndebug = false\r\nlevel = 5\r\n"
+    },
+    {
+      "id": "toml-crlf-remove",
+      "adapter": "toml",
+      "source": "[general]\r\ndebug = true\r\nlevel = 5\r\n",
+      "operations": [
+        {
+          "op": "remove",
+          "path": [
+            "general",
+            "level"
+          ]
+        }
+      ],
+      "expectError": false,
+      "expectedChanged": true,
+      "expectedOutput": "[general]\r\ndebug = true\r\n"
+    },
+    {
+      "id": "toml-crlf-new-section",
+      "adapter": "toml",
+      "source": "[general]\r\ndebug = true\r\nlevel = 5\r\n",
+      "operations": [
+        {
+          "op": "set",
+          "path": [
+            "audio",
+            "volume"
+          ],
+          "value": 0.5
+        }
+      ],
+      "expectError": false,
+      "expectedChanged": true,
+      "expectedOutput": "[general]\r\ndebug = true\r\nlevel = 5\r\n\r\n[audio]\r\nvolume = 0.5\r\n"
+    },
+    {
+      "id": "toml-invalid-syntax-error",
+      "adapter": "toml",
+      "source": "[general\ndebug = true",
+      "operations": [
+        {
+          "op": "set",
+          "path": [
+            "general",
+            "debug"
+          ],
+          "value": false
+        }
+      ],
+      "expectError": true,
+      "expectedErrorSubstring": "TOML parse error: Invalid TOML document: illegal character in key\n\n1:  [general\n            ^\n2:  debug = true\n"
+    },
+    {
+      "id": "yaml-comments-and-lists",
+      "adapter": "yaml",
+      "source": "# Server Configuration Header\nserver:\n  # Network port\n  port: 8080 # default port\n\n  # Enable debug mode\n  debug: false\n\n# User chat preferences\nchat:\n  tabs:\n    # Hypixel chat tabs flag\n    hypixelOnly: true\n    maxTabs: 5\n\nunrelated:\n  customUserList:\n    - alpha\n    - beta\n",
+      "operations": [
+        {
+          "op": "set",
+          "path": [
+            "chat",
+            "tabs",
+            "hypixelOnly"
+          ],
+          "value": false
+        }
+      ],
+      "expectError": false,
+      "expectedChanged": true,
+      "expectedOutput": "# Server Configuration Header\nserver:\n  # Network port\n  port: 8080 # default port\n\n  # Enable debug mode\n  debug: false\n\n# User chat preferences\nchat:\n  tabs:\n    # Hypixel chat tabs flag\n    hypixelOnly: false\n    maxTabs: 5\n\nunrelated:\n  customUserList:\n    - alpha\n    - beta\n"
+    },
+    {
+      "id": "yaml-idempotent",
+      "adapter": "yaml",
+      "source": "chat:\n  tabs:\n    # Hypixel chat tabs flag\n    hypixelOnly: false\n",
+      "operations": [
+        {
+          "op": "set",
+          "path": [
+            "chat",
+            "tabs",
+            "hypixelOnly"
+          ],
+          "value": false
+        }
+      ],
+      "expectError": false,
+      "expectedChanged": false,
+      "expectedOutput": "chat:\n  tabs:\n    # Hypixel chat tabs flag\n    hypixelOnly: false\n"
+    },
+    {
+      "id": "yaml-add-nested-key",
+      "adapter": "yaml",
+      "source": "# Header comment\nserver:\n  port: 25565\n",
+      "operations": [
+        {
+          "op": "set",
+          "path": [
+            "server",
+            "motd"
+          ],
+          "value": "Maraha"
+        }
+      ],
+      "expectError": false,
+      "expectedChanged": true,
+      "expectedOutput": "# Header comment\nserver:\n  port: 25565\n  motd: Maraha\n"
+    },
+    {
+      "id": "yaml-remove-key",
+      "adapter": "yaml",
+      "source": "server:\n  port: 25565\n  # remove below\n  oldFlag: true\n  keep: yes\n",
+      "operations": [
+        {
+          "op": "remove",
+          "path": [
+            "server",
+            "oldFlag"
+          ]
+        }
+      ],
+      "expectError": false,
+      "expectedChanged": true,
+      "expectedOutput": "server:\n  port: 25565\n  keep: yes\n"
+    },
+    {
+      "id": "yaml-create-from-empty",
+      "adapter": "yaml",
+      "source": "",
+      "operations": [
+        {
+          "op": "set",
+          "path": [
+            "a",
+            "b"
+          ],
+          "value": 42
+        }
+      ],
+      "expectError": false,
+      "expectedChanged": true,
+      "expectedOutput": "a:\n  b: 42\n"
+    },
+    {
+      "id": "yaml-crlf-preserve",
+      "adapter": "yaml",
+      "source": "# comment\r\nserver:\r\n  port: 8080\r\n",
+      "operations": [
+        {
+          "op": "set",
+          "path": [
+            "server",
+            "port"
+          ],
+          "value": 9090
+        }
+      ],
+      "expectError": false,
+      "expectedChanged": true,
+      "expectedOutput": "# comment\nserver:\n  port: 9090\n"
+    },
+    {
+      "id": "yaml-invalid-syntax-error",
+      "adapter": "yaml",
+      "source": "a: [unclosed",
+      "operations": [
+        {
+          "op": "set",
+          "path": [
+            "a"
+          ],
+          "value": 1
+        }
+      ],
+      "expectError": true,
+      "expectedErrorSubstring": "YAML parse error: Flow sequence in block collection must be sufficiently indented and end with a ] at line 1, column 13:\n\na: [unclosed\n            ^\n"
+    },
+    {
+      "id": "ini-comments-case-insensitive",
+      "adapter": "ini",
+      "source": "; Header comment\n[General]\n# keep this comment\nDebug = true\nVolume: 0.8\n\n[Other]\nfoo = bar\n",
+      "operations": [
+        {
+          "op": "set",
+          "path": [
+            "general",
+            "debug"
+          ],
+          "value": false
+        }
+      ],
+      "expectError": false,
+      "expectedChanged": true,
+      "expectedOutput": "; Header comment\n[General]\n# keep this comment\nDebug = false\nVolume: 0.8\n\n[Other]\nfoo = bar\n"
+    },
+    {
+      "id": "ini-append-existing-section",
+      "adapter": "ini",
+      "source": "[General]\ndebug=true\n\n[Other]\nfoo=bar\n",
+      "operations": [
+        {
+          "op": "set",
+          "path": [
+            "General",
+            "maxFps"
+          ],
+          "value": 144
+        }
+      ],
+      "expectError": false,
+      "expectedChanged": true,
+      "expectedOutput": "[General]\ndebug=true\n\nmaxFps=144\n[Other]\nfoo=bar\n"
+    },
+    {
+      "id": "ini-append-new-section-crlf",
+      "adapter": "ini",
+      "source": "[General]\r\ndebug=true\r\n",
+      "operations": [
+        {
+          "op": "set",
+          "path": [
+            "Audio",
+            "volume"
+          ],
+          "value": 0.5
+        }
+      ],
+      "expectError": false,
+      "expectedChanged": true,
+      "expectedOutput": "[General]\r\ndebug=true\r\n\r\n[Audio]\r\nvolume=0.5"
+    },
+    {
+      "id": "ini-remove-key",
+      "adapter": "ini",
+      "source": "[General]\ndebug=true\nobsolete=1\nkeep=2\n",
+      "operations": [
+        {
+          "op": "remove",
+          "path": [
+            "General",
+            "obsolete"
+          ]
+        }
+      ],
+      "expectError": false,
+      "expectedChanged": true,
+      "expectedOutput": "[General]\ndebug=true\nkeep=2\n"
+    },
+    {
+      "id": "ini-idempotent",
+      "adapter": "ini",
+      "source": "[General]\ndebug = false\n",
+      "operations": [
+        {
+          "op": "set",
+          "path": [
+            "General",
+            "debug"
+          ],
+          "value": false
+        }
+      ],
+      "expectError": false,
+      "expectedChanged": false,
+      "expectedOutput": "[General]\ndebug = false\n"
+    },
+    {
+      "id": "ini-null-byte-error",
+      "adapter": "ini",
+      "source": "a=1\u0000b=2",
+      "operations": [
+        {
+          "op": "set",
+          "path": [
+            "a"
+          ],
+          "value": 2
+        }
+      ],
+      "expectError": true,
+      "expectedErrorSubstring": "Invalid INI file: null bytes detected"
+    },
+    {
+      "id": "props-comments-and-delimiters",
+      "adapter": "properties",
+      "source": "# Minecraft Server Properties\n# Generated automatically\n\nserver-port = 25565\nenable-rcon: false\nhypixelOnlyChatTabs=true\n\n# End\n",
+      "operations": [
+        {
+          "op": "set",
+          "path": [
+            "hypixelOnlyChatTabs"
+          ],
+          "value": false
+        }
+      ],
+      "expectError": false,
+      "expectedChanged": true,
+      "expectedOutput": "# Minecraft Server Properties\n# Generated automatically\n\nserver-port = 25565\nenable-rcon: false\nhypixelOnlyChatTabs=false\n\n# End\n"
+    },
+    {
+      "id": "props-continuation-set",
+      "adapter": "properties",
+      "source": "a=1\nkey=a,\\\n    b\nother=2\n",
+      "operations": [
+        {
+          "op": "set",
+          "path": [
+            "key"
+          ],
+          "value": "x"
+        }
+      ],
+      "expectError": false,
+      "expectedChanged": true,
+      "expectedOutput": "a=1\nkey=x\nother=2\n"
+    },
+    {
+      "id": "props-continuation-remove",
+      "adapter": "properties",
+      "source": "a=1\nkey=a,\\\n    b\nother=2\n",
+      "operations": [
+        {
+          "op": "remove",
+          "path": [
+            "key"
+          ]
+        }
+      ],
+      "expectError": false,
+      "expectedChanged": true,
+      "expectedOutput": "a=1\nother=2\n"
+    },
+    {
+      "id": "props-continuation-shadow-key",
+      "adapter": "properties",
+      "source": "key=a,\\\n    other=9\nother=2\n",
+      "operations": [
+        {
+          "op": "set",
+          "path": [
+            "other"
+          ],
+          "value": "5"
+        }
+      ],
+      "expectError": false,
+      "expectedChanged": true,
+      "expectedOutput": "key=a,\\\n    other=9\nother=5\n"
+    },
+    {
+      "id": "props-append-colon-space-style",
+      "adapter": "properties",
+      "source": "# header\nfirst: 1\n",
+      "operations": [
+        {
+          "op": "set",
+          "path": [
+            "second"
+          ],
+          "value": "2"
+        }
+      ],
+      "expectError": false,
+      "expectedChanged": true,
+      "expectedOutput": "# header\nfirst: 1\n\nsecond: 2"
+    },
+    {
+      "id": "props-append-after-trailing-continuation",
+      "adapter": "properties",
+      "source": "first=a,\\\n    b",
+      "operations": [
+        {
+          "op": "set",
+          "path": [
+            "second"
+          ],
+          "value": "2"
+        }
+      ],
+      "expectError": false,
+      "expectedChanged": true,
+      "expectedOutput": "first=a,\\\n    b\nsecond=2"
+    },
+    {
+      "id": "props-reject-odd-backslash-value",
+      "adapter": "properties",
+      "source": "a=1\n",
+      "operations": [
+        {
+          "op": "set",
+          "path": [
+            "a"
+          ],
+          "value": "bad\\"
+        }
+      ],
+      "expectError": true,
+      "expectedErrorSubstring": "Properties value for 'a' contains a line break or ends in an odd number of backslashes"
+    },
+    {
+      "id": "props-null-byte-error",
+      "adapter": "properties",
+      "source": "a=1\u0000",
+      "operations": [
+        {
+          "op": "set",
+          "path": [
+            "a"
+          ],
+          "value": "2"
+        }
+      ],
+      "expectError": true,
+      "expectedErrorSubstring": "Invalid properties file: null bytes detected"
+    },
+    {
+      "id": "text-replace-literal",
+      "adapter": "text",
+      "source": "line1\nfoo=old\nline3\n",
+      "operations": [
+        {
+          "op": "replaceLiteral",
+          "search": "foo=old",
+          "replacement": "foo=new",
+          "expectedMatches": 1
+        }
+      ],
+      "expectError": false,
+      "expectedChanged": true,
+      "expectedOutput": "line1\nfoo=new\nline3\n"
+    },
+    {
+      "id": "text-idempotent-already-replaced",
+      "adapter": "text",
+      "source": "line1\nfoo=new\nline3\n",
+      "operations": [
+        {
+          "op": "replaceLiteral",
+          "search": "foo=old",
+          "replacement": "foo=new",
+          "expectedMatches": 1
+        }
+      ],
+      "expectError": false,
+      "expectedChanged": false,
+      "expectedOutput": "line1\nfoo=new\nline3\n"
+    },
+    {
+      "id": "text-idempotent-empty-replacement",
+      "adapter": "text",
+      "source": "line1\nline3\n",
+      "operations": [
+        {
+          "op": "replaceLiteral",
+          "search": "remove-me\n",
+          "replacement": "",
+          "expectedMatches": 1
+        }
+      ],
+      "expectError": false,
+      "expectedChanged": false,
+      "expectedOutput": "line1\nline3\n"
+    },
+    {
+      "id": "text-mismatch-count-error",
+      "adapter": "text",
+      "source": "foo\nfoo\n",
+      "operations": [
+        {
+          "op": "replaceLiteral",
+          "search": "foo",
+          "replacement": "bar",
+          "expectedMatches": 1
+        }
+      ],
+      "expectError": true,
+      "expectedErrorSubstring": "replaceLiteral expected 1 matches for 'foo', but found 2"
+    },
+    {
+      "id": "text-set-op-unsupported-error",
+      "adapter": "text",
+      "source": "hello",
+      "operations": [
+        {
+          "op": "set",
+          "path": [
+            "a"
+          ],
+          "value": "b"
+        }
+      ],
+      "expectError": true,
+      "expectedErrorSubstring": "Text adapter only supports 'replaceLiteral' operations, got 'set'"
+    }
+  ],
+  "keybindVectors": [
+    {
+      "id": "kb-append-1344",
+      "source": "version:1344\n",
+      "updates": [
+        {
+          "key": "key_a",
+          "value": "key.keyboard.x"
+        }
+      ],
+      "expectedChanged": true,
+      "expectedOutput": "version:1344\nkey_a:key.keyboard.x\n"
+    },
+    {
+      "id": "kb-defer-space-version",
+      "source": "version: 4903\nguiScale:2\n",
+      "updates": [
+        {
+          "key": "key_a",
+          "value": "key.keyboard.x"
+        }
+      ],
+      "expectedChanged": false,
+      "expectedOutput": "version: 4903\nguiScale:2\n",
+      "expectedMissingVersionForAppend": "key_a"
+    },
+    {
+      "id": "kb-defer-low-version",
+      "source": "version:1343\nguiScale:2\n",
+      "updates": [
+        {
+          "key": "key_a",
+          "value": "key.keyboard.x"
+        }
+      ],
+      "expectedChanged": false,
+      "expectedOutput": "version:1343\nguiScale:2\n",
+      "expectedMissingVersionForAppend": "key_a"
+    },
+    {
+      "id": "kb-rewrite-without-version",
+      "source": "key_a:key.keyboard.y\n",
+      "updates": [
+        {
+          "key": "key_a",
+          "value": "key.keyboard.x"
+        }
+      ],
+      "expectedChanged": true,
+      "expectedOutput": "key_a:key.keyboard.x\n"
+    },
+    {
+      "id": "kb-duplicate-updates-last-wins",
+      "source": "version:4903\nkey_a:key.keyboard.q\n",
+      "updates": [
+        {
+          "key": "key_a",
+          "value": "key.keyboard.x"
+        },
+        {
+          "key": "key_a",
+          "value": "key.keyboard.y"
+        }
+      ],
+      "expectedChanged": true,
+      "expectedOutput": "version:4903\nkey_a:key.keyboard.y\n"
+    },
+    {
+      "id": "kb-malformed-cr-defers",
+      "source": "version:4903\nkey_a:key.keyboard.a\nkey_a:key.keyboard.b\rjunk\n",
+      "updates": [
+        {
+          "key": "key_a",
+          "value": "key.keyboard.x"
+        }
+      ],
+      "expectedChanged": false,
+      "expectedOutput": "version:4903\nkey_a:key.keyboard.a\nkey_a:key.keyboard.b\rjunk\n",
+      "expectedMalformedKey": "key_a"
+    },
+    {
+      "id": "kb-crlf-preserve-no-trailing-nl",
+      "source": "version:4903\r\nguiScale:2",
+      "updates": [
+        {
+          "key": "key_a",
+          "value": "key.keyboard.x"
+        }
+      ],
+      "expectedChanged": true,
+      "expectedOutput": "version:4903\r\nguiScale:2\r\nkey_a:key.keyboard.x"
+    }
+  ],
+  "reconcilerVectors": [
+    {
+      "id": "rec-mod-disabled-defers-before-once",
+      "initialFiles": {
+        "config/mod.json": "{\"a\": true}\n"
+      },
+      "patches": [
+        {
+          "id": "mod-patch",
+          "revision": 1,
+          "path": "config/mod.json",
+          "adapter": "json",
+          "mode": "once",
+          "missingFile": "defer",
+          "modId": "disabled-mod",
+          "operations": [
+            {
+              "op": "set",
+              "path": [
+                "a"
+              ],
+              "value": false
+            }
+          ]
+        }
+      ],
+      "disabledModIds": [
+        "disabled-mod"
+      ],
+      "prevApplied": {},
+      "expectError": false,
+      "expectedAppliedCount": 0,
+      "expectedUnchangedCount": 0,
+      "expectedDeferredCount": 1,
+      "expectedFiles": {
+        "config/mod.json": "{\"a\": true}\n"
+      },
+      "expectedAppliedIds": []
+    },
+    {
+      "id": "rec-once-skips-when-already-applied",
+      "initialFiles": {
+        "config/once.json": "{\"a\": true}\n"
+      },
+      "patches": [
+        {
+          "id": "once-patch",
+          "revision": 2,
+          "path": "config/once.json",
+          "adapter": "json",
+          "mode": "once",
+          "missingFile": "defer",
+          "operations": [
+            {
+              "op": "set",
+              "path": [
+                "a"
+              ],
+              "value": false
+            }
+          ]
+        }
+      ],
+      "disabledModIds": [],
+      "prevApplied": {
+        "once-patch": {
+          "revision": 2,
+          "appliedAt": "2026-01-01T00:00:00.000Z"
+        }
+      },
+      "expectError": false,
+      "expectedAppliedCount": 0,
+      "expectedUnchangedCount": 1,
+      "expectedDeferredCount": 0,
+      "expectedFiles": {
+        "config/once.json": "{\"a\": true}\n"
+      },
+      "expectedAppliedIds": [
+        "once-patch"
+      ]
+    },
+    {
+      "id": "rec-missing-create-toml",
+      "initialFiles": {},
+      "patches": [
+        {
+          "id": "create-toml",
+          "revision": 1,
+          "path": "config/new.toml",
+          "adapter": "toml",
+          "mode": "once",
+          "missingFile": "create",
+          "operations": [
+            {
+              "op": "set",
+              "path": [
+                "general",
+                "enabled"
+              ],
+              "value": true
+            }
+          ]
+        }
+      ],
+      "disabledModIds": [],
+      "prevApplied": {},
+      "expectError": false,
+      "expectedAppliedCount": 1,
+      "expectedUnchangedCount": 0,
+      "expectedDeferredCount": 0,
+      "expectedFiles": {
+        "config/new.toml": "\n\n[general]\nenabled = true\n"
+      },
+      "expectedAppliedIds": [
+        "create-toml"
+      ]
+    },
+    {
+      "id": "rec-protected-path-rejected",
+      "initialFiles": {
+        "saves/world/level.dat": "x"
+      },
+      "patches": [
+        {
+          "id": "bad-path",
+          "revision": 1,
+          "path": "saves/world/level.dat",
+          "adapter": "text",
+          "mode": "enforce",
+          "missingFile": "defer",
+          "operations": [
+            {
+              "op": "replaceLiteral",
+              "search": "x",
+              "replacement": "y",
+              "expectedMatches": 1
+            }
+          ]
+        }
+      ],
+      "disabledModIds": [],
+      "prevApplied": {},
+      "expectError": true,
+      "expectedErrorSubstring": "[Config Patch] ✗ bad-path: unsafe target path 'saves/world/level.dat'"
+    },
+    {
+      "id": "rec-options-keybind-allowed",
+      "initialFiles": {
+        "options.txt": "version:4903\nkey_key.jump:key.keyboard.space\n"
+      },
+      "patches": [
+        {
+          "id": "kb-jump",
+          "revision": 1,
+          "path": "options.txt",
+          "adapter": "properties",
+          "mode": "once",
+          "missingFile": "defer",
+          "operations": [
+            {
+              "op": "set",
+              "path": [
+                "key_key.jump"
+              ],
+              "value": "key.keyboard.w"
+            }
+          ]
+        }
+      ],
+      "disabledModIds": [],
+      "prevApplied": {},
+      "expectError": false,
+      "expectedAppliedCount": 1,
+      "expectedUnchangedCount": 0,
+      "expectedDeferredCount": 0,
+      "expectedFiles": {
+        "options.txt": "version:4903\nkey_key.jump:key.keyboard.w\n"
+      },
+      "expectedAppliedIds": [
+        "kb-jump"
+      ]
+    }
+  ]
+}
