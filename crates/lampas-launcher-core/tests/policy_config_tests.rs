@@ -325,3 +325,20 @@ fn config_manager_and_operations_enforce_invariants() {
         std::env::remove_var("LAMPAS_USER_DATA_DIR");
     }
 }
+
+#[test]
+fn privacy_redacts_oauth_and_client_secret_vectors() {
+    let raw = "GET https://alice:s3cr3t@portal.lampas.town/cb?code=abc123&state=xyz \
+               Authorization: Bearer my-bearer-tok \
+               client_secret=supersecret access_token=tok1 refresh_token=ref1 \
+               --client-secret cli_sec --accessToken mc_tok";
+    let clean = sanitize_log_text(raw);
+    assert!(!clean.contains("s3cr3t"));
+    assert!(!clean.contains("abc123"));
+    assert!(!clean.contains("my-bearer-tok"));
+    assert!(!clean.contains("supersecret"));
+    assert!(!clean.contains("tok1"));
+    assert!(!clean.contains("ref1"));
+    assert!(!clean.contains("cli_sec"));
+    assert!(!clean.contains("mc_tok"));
+}

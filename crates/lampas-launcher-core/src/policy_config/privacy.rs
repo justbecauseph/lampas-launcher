@@ -35,14 +35,14 @@ static JSON_FIELD_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 static CLI_FLAG_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?i)(--(?:access[-_]?token|refresh[-_]?token|minecraft[-_]?access[-_]?token|auth[-_]?token|api[-_]?key|x[-_]?api[-_]?key|password|secret|token|code[-_]?verifier))(?:=|\s+)(?:"[^"]*"|'[^']*'|\S+)"#,
+        r#"(?i)(--(?:access[-_]?token|refresh[-_]?token|minecraft[-_]?access[-_]?token|auth[-_]?token|api[-_]?key|x[-_]?api[-_]?key|client[-_]?secret|password|secret|token|code[-_]?verifier))(?:=|\s+)(?:"[^"]*"|'[^']*'|\S+)"#,
     )
     .expect("valid cli flag regex")
 });
 
 static KV_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)\b(access_token|refresh_token|code_verifier|code|authorization|auth|api[-_]?key|x[-_]?api[-_]?key|password|secret|token)=([^&\s]+)",
+        r"(?i)\b(access_token|refresh_token|client[-_]?secret|code_verifier|code|authorization|auth|api[-_]?key|x[-_]?api[-_]?key|password|secret|token)=([^&\s]+)",
     )
     .expect("valid kv regex")
 });

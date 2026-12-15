@@ -1,4 +1,144 @@
+use std::path::Path;
+
 use lampas_launcher_core::types::DirectoryStatus;
+
+const APPROVED_STORE_URL: &str = "ms-windows-store://pdp/?ProductId=9P9WWSV7L7RS";
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn to_nul_safe_wide(s: &str) -> Vec<u16> {
+    let sanitized = s.replace('\0', " ");
+    sanitized.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+pub fn is_allowed_external_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 2048
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return false;
+    }
+    if trimmed == APPROVED_STORE_URL {
+        return true;
+    }
+    let Some(rest) = trimmed.strip_prefix("https://") else {
+        return false;
+    };
+    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..auth_end];
+    let path_and_rest = &rest[auth_end..];
+    if authority.is_empty() || authority.contains('@') || authority.contains(':') {
+        return false;
+    }
+    let host = authority.to_ascii_lowercase();
+    if !host
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
+        || host.contains("..")
+    {
+        return false;
+    }
+    if host == "lampas.town"
+        || (host.ends_with(".lampas.town") && host.len() > ".lampas.town".len())
+    {
+        return true;
+    }
+    if host == "github.com" {
+        let prefix = "/justbecauseph/lampas-launcher";
+        if let Some(after) = path_and_rest.strip_prefix(prefix) {
+            return after.is_empty()
+                || after.starts_with('/')
+                || after.starts_with('?')
+                || after.starts_with('#');
+        }
+    }
+    false
+}
+
+pub fn is_safe_open_target(path: &Path, is_log_file: bool) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() {
+        return false;
+    }
+    if is_log_file {
+        if !meta.is_file() {
+            return false;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase);
+        matches!(ext.as_deref(), Some("log" | "txt" | "gz"))
+    } else {
+        meta.is_dir()
+    }
+}
+
+pub fn sanitize_ui_error(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(256));
+    let single_line = raw
+        .split("stack backtrace:")
+        .next()
+        .unwrap_or(raw)
+        .replace(['\r', '\n', '\t', '\0'], " ");
+
+    let mut tokens = single_line.split_whitespace().peekable();
+    while let Some(tok) = tokens.next() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        let lower = tok.to_ascii_lowercase();
+        if lower == "bearer" || lower == "--accesstoken" {
+            out.push_str(tok);
+            if tokens.next().is_some() {
+                out.push_str(" [REDACTED]");
+            }
+            continue;
+        }
+        if let Some(eq_idx) = tok.find('=') {
+            let key = tok[..eq_idx].to_ascii_lowercase();
+            if matches!(
+                key.as_str(),
+                "access_token" | "refresh_token" | "client_secret" | "code" | "state" | "token"
+            ) {
+                out.push_str(&tok[..=eq_idx]);
+                out.push_str("[REDACTED]");
+                continue;
+            }
+        }
+        if lower.starts_with("http://") || lower.starts_with("https://") {
+            let scheme_end = tok.find("://").unwrap() + 3;
+            let rest = &tok[scheme_end..];
+            let without_query = rest.split(['?', '#']).next().unwrap_or(rest);
+            let auth_end = without_query.find('/').unwrap_or(without_query.len());
+            let authority = &without_query[..auth_end];
+            let path = &without_query[auth_end..];
+            out.push_str(&tok[..scheme_end]);
+            if let Some(at_idx) = authority.rfind('@') {
+                out.push_str("[REDACTED]@");
+                out.push_str(&authority[at_idx + 1..]);
+            } else {
+                out.push_str(authority);
+            }
+            out.push_str(path);
+            if rest.len() > without_query.len() {
+                out.push_str("?[REDACTED]");
+            }
+            continue;
+        }
+        out.push_str(tok);
+    }
+
+    const MAX_LEN: usize = 240;
+    if out.chars().count() > MAX_LEN {
+        let truncated: String = out.chars().take(MAX_LEN - 1).collect();
+        format!("{truncated}…")
+    } else {
+        out
+    }
+}
 
 pub fn strip_error_prefixes(raw: &str) -> String {
     let mut s = raw.trim();
@@ -80,11 +220,13 @@ pub fn format_friendly_error(raw: &str) -> String {
     if first_line.is_empty() {
         return fallback.to_string();
     }
-    let sanitized = first_line
-        .strip_prefix("IPC_ERROR:")
-        .or_else(|| first_line.strip_prefix("Uncaught"))
-        .unwrap_or(first_line)
-        .trim();
+    let sanitized = sanitize_ui_error(
+        first_line
+            .strip_prefix("IPC_ERROR:")
+            .or_else(|| first_line.strip_prefix("Uncaught"))
+            .unwrap_or(first_line)
+            .trim(),
+    );
     if sanitized.is_empty() {
         return fallback.to_string();
     }
@@ -194,5 +336,56 @@ mod tests {
         let status = status_with(r"C:\Users\player\AppData\Roaming\.minecraft-lampas", false);
         assert!(!is_store_app_storage_dir(&status, long_path));
         assert_eq!(display_game_dir(&status, long_path), long_path);
+    }
+
+    #[test]
+    fn external_url_allowlist_enforces_strict_hosts_and_schemes() {
+        assert!(is_allowed_external_url("https://wiki.lampas.town/"));
+        assert!(is_allowed_external_url("https://dev.lampas.town/privacy"));
+        assert!(is_allowed_external_url("https://lampas.town/docs"));
+        assert!(is_allowed_external_url(
+            "https://github.com/justbecauseph/lampas-launcher/releases/tag/v1.13.0"
+        ));
+        assert!(is_allowed_external_url(
+            "ms-windows-store://pdp/?ProductId=9P9WWSV7L7RS"
+        ));
+
+        assert!(!is_allowed_external_url("http://wiki.lampas.town/"));
+        assert!(!is_allowed_external_url(
+            "file:///C:/Windows/System32/calc.exe"
+        ));
+        assert!(!is_allowed_external_url("javascript:alert(1)"));
+        assert!(!is_allowed_external_url(
+            "ms-windows-store://pdp/?ProductId=OTHER"
+        ));
+        assert!(!is_allowed_external_url("https://evil.com/lampas.town"));
+        assert!(!is_allowed_external_url(
+            "https://user:pass@wiki.lampas.town/"
+        ));
+        assert!(!is_allowed_external_url("https://github.com/other/repo"));
+        assert!(!is_allowed_external_url("https://wiki.lampas.town/\ncalc"));
+    }
+
+    #[test]
+    fn nul_safe_wide_replaces_interior_nuls() {
+        let wide = to_nul_safe_wide("abc\0def");
+        assert_eq!(wide.last().copied(), Some(0));
+        let interior = &wide[..wide.len() - 1];
+        assert!(!interior.contains(&0));
+        assert_eq!(String::from_utf16_lossy(interior), "abc def");
+    }
+
+    #[test]
+    fn sanitize_ui_error_redacts_secrets_and_truncates() {
+        let raw = "Bearer tok123 --accessToken secret.jwt.val https://u:p@portal.lampas.town/cb?code=abc&state=xyz\nstack backtrace:\n0: foo";
+        let clean = sanitize_ui_error(raw);
+        assert!(!clean.contains("tok123"));
+        assert!(!clean.contains("secret.jwt.val"));
+        assert!(!clean.contains("u:p"));
+        assert!(!clean.contains("abc"));
+        assert!(!clean.contains("stack backtrace"));
+
+        let long = "x".repeat(400);
+        assert!(sanitize_ui_error(&long).chars().count() <= 240);
     }
 }

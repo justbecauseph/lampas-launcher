@@ -18,11 +18,12 @@ mod imp {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-        GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, HICON, IMAGE_ICON, LR_SHARED, LoadIconW,
-        LoadImageW, MF_SEPARATOR, MF_STRING, PostMessageW, RegisterClassW, RegisterWindowMessageW,
-        SM_CXSMICON, SM_CYSMICON, SetForegroundWindow, SetWindowLongPtrW, TPM_NONOTIFY,
-        TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CONTEXTMENU, WM_LBUTTONDBLCLK,
-        WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+        GWLP_USERDATA, GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, HICON, IMAGE_ICON,
+        LR_SHARED, LoadIconW, LoadImageW, MF_SEPARATOR, MF_STRING, PostMessageW, RegisterClassW,
+        RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SetForegroundWindow, SetWindowLongPtrW,
+        TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CONTEXTMENU,
+        WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCDESTROY, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
+        WS_EX_TOOLWINDOW, WS_POPUP,
     };
     use windows::core::{PCWSTR, w};
 
@@ -112,7 +113,7 @@ mod imp {
             unsafe {
                 SetWindowLongPtrW(
                     hwnd,
-                    windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA,
+                    GWLP_USERDATA,
                     (&mut *state as *mut TrayWindowState) as isize,
                 );
             }
@@ -177,11 +178,7 @@ mod imp {
         fn drop(&mut self) {
             self.hide();
             unsafe {
-                SetWindowLongPtrW(
-                    self.hwnd,
-                    windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA,
-                    0,
-                );
+                SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
                 let _ = DestroyWindow(self.hwnd);
             }
         }
@@ -194,7 +191,7 @@ mod imp {
         } else {
             "Lampas Launcher"
         };
-        for (dst, src) in tip.iter_mut().zip(text.encode_utf16()) {
+        for (dst, src) in tip.iter_mut().take(127).zip(text.encode_utf16()) {
             *dst = src;
         }
         NOTIFYICONDATAW {
@@ -254,9 +251,14 @@ mod imp {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        let ptr = unsafe {
-            GetWindowLongPtrW(hwnd, windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA)
-        } as *const TrayWindowState;
+        if msg == WM_NCDESTROY {
+            unsafe {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            }
+            return LRESULT(0);
+        }
+
+        let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const TrayWindowState;
 
         if !ptr.is_null() {
             let state = unsafe { &*ptr };
@@ -268,7 +270,9 @@ mod imp {
                 return LRESULT(0);
             }
 
-            if msg == crate::single_instance::activate_message_id() {
+            if msg == crate::single_instance::activate_message_id()
+                && wparam.0 == crate::single_instance::ACTIVATE_MAGIC_WPARAM
+            {
                 let _ = state.sender.try_send(TrayEvent::Restore);
                 return LRESULT(0);
             }

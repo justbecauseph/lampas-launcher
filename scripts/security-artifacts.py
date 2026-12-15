@@ -120,6 +120,8 @@ def main() -> int:
 
     lines = []
     for name in [*dist_files, sbom_name]:
+        if any(ord(ch) < 32 or ch in "\\/\n\r" for ch in name):
+            raise RuntimeError(f"Unsafe artifact filename: {name!r}")
         if ARTIFACT_RE.search(name) and f"-{version}-" not in name and name != f"LampasLauncher-Setup-{version}.exe":
             raise RuntimeError(f"Unexpected artifact version: {name}")
         lines.append(f"{sha256_file(artifact_dir / name)}  {name}")

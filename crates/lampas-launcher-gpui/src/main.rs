@@ -545,7 +545,7 @@ fn attach_parent_console() {}
 fn show_fatal_error_dialog(message: &str) {
     use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
     use windows::core::{PCWSTR, w};
-    let wide: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
+    let wide = crate::utils::to_nul_safe_wide(message);
     unsafe {
         let _ = MessageBoxW(
             None,

@@ -11,6 +11,8 @@ mod imp {
     };
     use windows::core::{PCWSTR, w};
 
+    pub const ACTIVATE_MAGIC_WPARAM: usize = 0x4C41_4D50; // "LAMP"
+
     static ACTIVATE_MSG: OnceLock<u32> = OnceLock::new();
 
     pub fn activate_message_id() -> u32 {
@@ -60,7 +62,12 @@ mod imp {
             {
                 unsafe {
                     let _ = AllowSetForegroundWindow(ASFW_ANY);
-                    let _ = SendNotifyMessageW(hwnd, activate_message_id(), WPARAM(0), LPARAM(0));
+                    let _ = SendNotifyMessageW(
+                        hwnd,
+                        activate_message_id(),
+                        WPARAM(ACTIVATE_MAGIC_WPARAM),
+                        LPARAM(0),
+                    );
                 }
             }
             return SingleInstanceOutcome::ActivatedExisting;
@@ -97,24 +104,71 @@ mod imp {
         0
     }
 
+    #[cfg(target_os = "linux")]
+    const O_NOFOLLOW_FLAG: i32 = 0o400000;
+    #[cfg(target_os = "macos")]
+    const O_NOFOLLOW_FLAG: i32 = 0x0100;
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+    const O_NOFOLLOW_FLAG: i32 = 0;
+
     fn lock_file_path() -> PathBuf {
-        if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR")
-            && !dir.is_empty()
+        let dir = if let Some(xdg) = std::env::var_os("XDG_RUNTIME_DIR")
+            && !xdg.is_empty()
         {
-            return PathBuf::from(dir).join("lampas-launcher.lock");
+            Some(PathBuf::from(xdg).join("lampas-launcher"))
+        } else if let Some(home) = std::env::var_os("HOME")
+            && !home.is_empty()
+        {
+            Some(
+                PathBuf::from(home)
+                    .join(".local")
+                    .join("share")
+                    .join("lampas-launcher"),
+            )
+        } else {
+            None
+        };
+
+        if let Some(private_dir) = dir {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                let _ = std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(&private_dir);
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = std::fs::create_dir_all(&private_dir);
+            }
+            return private_dir.join("instance.lock");
         }
+
         std::env::temp_dir().join(format!("lampas-launcher-{}.lock", current_uid()))
     }
 
     pub fn acquire_or_activate() -> SingleInstanceOutcome {
         let path = lock_file_path();
-        let Ok(file) = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .open(&path)
-        else {
+        if let Ok(meta) = std::fs::symlink_metadata(&path)
+            && meta.file_type().is_symlink()
+        {
+            eprintln!("Refusing symlinked instance lock path.");
+            return SingleInstanceOutcome::ActivatedExisting;
+        }
+
+        let mut opts = OpenOptions::new();
+        opts.create(true).read(true).write(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+            if O_NOFOLLOW_FLAG != 0 {
+                opts.custom_flags(O_NOFOLLOW_FLAG);
+            }
+        }
+
+        let Ok(file) = opts.open(&path) else {
             return SingleInstanceOutcome::Primary(SingleInstanceGuard { _file: None });
         };
 
@@ -132,6 +186,6 @@ mod imp {
 }
 
 #[cfg(windows)]
-pub use imp::activate_message_id;
+pub use imp::{ACTIVATE_MAGIC_WPARAM, activate_message_id};
 #[allow(unused_imports)]
 pub use imp::{SingleInstanceGuard, SingleInstanceOutcome, acquire_or_activate};

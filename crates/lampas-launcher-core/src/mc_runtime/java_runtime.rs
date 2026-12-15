@@ -238,7 +238,7 @@ impl JavaRuntimeManager {
 
     pub async fn check_java_version(java_path: &str) -> Option<u32> {
         let trimmed = java_path.trim();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() || trimmed.chars().any(|c| c == '\0' || c.is_control()) {
             return None;
         }
 

@@ -22,7 +22,7 @@ const LAST_PRE_MINOR_VERSION: i64 = 64;
 const MAX_PACK_MCMETA_BYTES: u64 = 1024 * 1024;
 
 pub fn is_valid_server_address(server: &str) -> bool {
-    if server.is_empty() || server.trim() != server {
+    if server.is_empty() || server.trim() != server || server.starts_with('-') {
         return false;
     }
     if server.contains("://")
@@ -223,6 +223,14 @@ pub fn list_zip_entry_names(archive_path: &Path) -> Result<Vec<String>> {
                 .unwrap_or("")
         ))
     })?;
+    const MAX_ZIP_ENTRIES: usize = 100_000;
+    if archive.len() > MAX_ZIP_ENTRIES {
+        return Err(RuntimeError::TransferLimit {
+            label: "zip central directory entries".to_string(),
+            limit: MAX_ZIP_ENTRIES as u64,
+            actual: archive.len() as u64,
+        });
+    }
     let mut names = Vec::with_capacity(archive.len());
     for i in 0..archive.len() {
         let entry = archive.by_index_raw(i).map_err(|_| {
@@ -240,9 +248,17 @@ pub fn list_zip_entry_names(archive_path: &Path) -> Result<Vec<String>> {
 }
 
 pub fn read_zip_entry(archive_path: &Path, name: &str, max_bytes: u64) -> Option<Vec<u8>> {
+    if name.contains("..") || name.starts_with('/') || name.starts_with('\\') {
+        return None;
+    }
     let file = fs::File::open(archive_path).ok()?;
     let mut archive = ZipArchive::new(file).ok()?;
     let entry = archive.by_name(name).ok()?;
+    if let Some(mode) = entry.unix_mode()
+        && (mode & 0o170000) == 0o120000
+    {
+        return None;
+    }
     if entry.size() > max_bytes {
         return None;
     }

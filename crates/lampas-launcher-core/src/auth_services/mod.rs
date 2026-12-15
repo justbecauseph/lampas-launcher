@@ -61,7 +61,14 @@ pub fn normalize_portal_url(raw: &str) -> Result<String> {
 }
 
 pub fn validate_external_web_url(raw: &str) -> Result<String> {
-    let parsed = Url::parse(raw.trim()).map_err(|e| anyhow!("Invalid URL: {e}"))?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        bail!("External URL contains empty, whitespace, or control characters");
+    }
+    let parsed = Url::parse(trimmed).map_err(|e| anyhow!("Invalid URL: {e}"))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        bail!("External URL must not include embedded credentials");
+    }
     let host = parsed
         .host_str()
         .ok_or_else(|| anyhow!("URL missing host"))?

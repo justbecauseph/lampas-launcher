@@ -4,11 +4,19 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
+use crate::policy_config::path_policy::{
+    PathOwnershipCategory, PhysicalAncestryOptions, check_physical_ancestry_sync,
+};
+use crate::sync_storage::file_transfer::is_reparse_or_symlink;
+use crate::sync_storage::write_atomic_file;
+
 use super::keybind_lines::{KeybindUpdate, plan_keybind_rewrite};
 use super::registry::AdapterRegistry;
 use super::types::{
     AppliedConfigPatchState, ConfigOperation, ConfigPatch, ConfigPatchMode, MissingFilePolicy,
 };
+
+const MAX_CONFIG_PATCH_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
 const PROTECTED_ROOT_DIRS: &[&str] = &["saves", "screenshots", "logs", "crash-reports"];
 const PROTECTED_ROOT_FILES: &[&str] = &[
@@ -117,20 +125,26 @@ fn resolve_contained_path(game_dir: &Path, rel: &str) -> Result<PathBuf> {
 }
 
 fn atomic_write_config(dest: &Path, content: &str) -> Result<()> {
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent)?;
+    write_atomic_file(dest, content.as_bytes()).map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+fn read_bounded_config_text(path: &Path) -> Result<String> {
+    let meta = fs::symlink_metadata(path)?;
+    if is_reparse_or_symlink(&meta) || !meta.is_file() {
+        bail!(
+            "Refusing symlink or non-regular config file '{}'",
+            path.display()
+        );
     }
-    let file_name = dest
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("config");
-    let tmp_path = dest.with_file_name(format!(".{file_name}.tmp.{}", std::process::id()));
-    fs::write(&tmp_path, content.as_bytes())?;
-    if dest.exists() {
-        fs::remove_file(dest)?;
+    if meta.len() > MAX_CONFIG_PATCH_FILE_BYTES {
+        bail!(
+            "Config file '{}' exceeds {} byte limit ({} bytes)",
+            path.display(),
+            MAX_CONFIG_PATCH_FILE_BYTES,
+            meta.len()
+        );
     }
-    fs::rename(&tmp_path, dest)?;
-    Ok(())
+    Ok(fs::read_to_string(path)?)
 }
 
 fn now_iso_stub() -> String {
@@ -184,6 +198,29 @@ pub fn reconcile_config_patches(opts: ReconcileOptions<'_>) -> Result<ReconcileR
 
         let target_full_path = resolve_contained_path(opts.game_dir, &patch.path)?;
 
+        let ancestry_opts = if keybind {
+            PhysicalAncestryOptions {
+                enforce_ownership: false,
+                expected_category: Some(PathOwnershipCategory::ProtectedPlayerData),
+                disallow_symlinks: true,
+            }
+        } else {
+            PhysicalAncestryOptions {
+                enforce_ownership: true,
+                expected_category: None,
+                disallow_symlinks: true,
+            }
+        };
+        if let Err(ancestry_err) =
+            check_physical_ancestry_sync(opts.game_dir, &target_full_path, &ancestry_opts)
+        {
+            if keybind {
+                deferred_count += 1;
+                continue;
+            }
+            return Err(ancestry_err.into());
+        }
+
         if !target_full_path.exists() {
             if patch.missing_file == MissingFilePolicy::Defer {
                 deferred_count += 1;
@@ -214,7 +251,7 @@ pub fn reconcile_config_patches(opts: ReconcileOptions<'_>) -> Result<ReconcileR
         }
 
         if keybind {
-            let Ok(source) = fs::read_to_string(&target_full_path) else {
+            let Ok(source) = read_bounded_config_text(&target_full_path) else {
                 deferred_count += 1;
                 continue;
             };
@@ -268,7 +305,7 @@ pub fn reconcile_config_patches(opts: ReconcileOptions<'_>) -> Result<ReconcileR
         }
 
         let adapter = AdapterRegistry::get(&patch.adapter)?;
-        let source = fs::read_to_string(&target_full_path)
+        let source = read_bounded_config_text(&target_full_path)
             .with_context(|| format!("failed to read target '{}'", patch.path))?;
         adapter.validate(&source)?;
         let res = adapter.apply(&source, &patch.operations)?;

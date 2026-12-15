@@ -393,9 +393,10 @@ impl CredentialStore {
         {
             let res = (|| -> Result<()> {
                 fs::create_dir_all(&self.user_data_dir)?;
-                let key = ensure_windows_os_crypt_key(&self.user_data_dir)?;
-                let cipher =
-                    Aes256Gcm::new_from_slice(&key).map_err(|e| anyhow!("AES key error: {e}"))?;
+                let mut key = ensure_windows_os_crypt_key(&self.user_data_dir)?;
+                let cipher_res = Aes256Gcm::new_from_slice(&key);
+                key.zeroize();
+                let cipher = cipher_res.map_err(|e| anyhow!("AES key error: {e}"))?;
                 let mut nonce_bytes = [0u8; 12];
                 rand::rng().fill_bytes(&mut nonce_bytes);
                 let nonce = Nonce::from_slice(&nonce_bytes);

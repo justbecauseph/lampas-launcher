@@ -322,11 +322,13 @@ impl LauncherApp {
     ) {
         let id = self.next_toast_id;
         self.next_toast_id += 1;
-        self.toasts.push(ToastItem {
-            id,
-            message: message.into(),
-            kind,
-        });
+        let raw = message.into();
+        let message = if kind == ToastKind::Error {
+            crate::utils::sanitize_ui_error(&raw)
+        } else {
+            raw
+        };
+        self.toasts.push(ToastItem { id, message, kind });
         cx.notify();
 
         cx.spawn(async move |this, cx| {
@@ -1089,9 +1091,13 @@ impl LauncherApp {
         .detach();
     }
 
-    pub fn open_external_url(&self, url: impl Into<String>, cx: &mut Context<Self>) {
-        let backend = Arc::clone(&self.backend);
+    pub fn open_external_url(&mut self, url: impl Into<String>, cx: &mut Context<Self>) {
         let url = url.into();
+        if !crate::utils::is_allowed_external_url(&url) {
+            self.push_toast("Blocked unapproved external URL.", ToastKind::Error, cx);
+            return;
+        }
+        let backend = Arc::clone(&self.backend);
         cx.spawn(async move |_, cx| {
             let _ = Tokio::spawn(cx, async move { backend.open_external_url(url).await }).await;
         })

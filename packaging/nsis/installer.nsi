@@ -27,6 +27,14 @@ SilentInstall silent
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
+Function .onInit
+  System::Call 'kernel32::SetDefaultDllDirectories(i 0x00000800)'
+FunctionEnd
+
+Function un.onInit
+  System::Call 'kernel32::SetDefaultDllDirectories(i 0x00000800)'
+FunctionEnd
+
 Section "Install"
   SetOutPath "$INSTDIR"
   File "/oname=Lampas Launcher.exe" "${EXE_SOURCE}"
@@ -44,7 +52,7 @@ Section "Install"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\LampasLauncher" "DisplayName" "Lampas Launcher"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\LampasLauncher" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\LampasLauncher" "Publisher" "Lampas Tech Team"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\LampasLauncher" "DisplayIcon" "$INSTDIR\Lampas Launcher.exe"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\LampasLauncher" "DisplayIcon" '"$INSTDIR\Lampas Launcher.exe"'
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\LampasLauncher" "NoModify" 1
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\LampasLauncher" "NoRepair" 1
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\LampasLauncher" "UninstallString" '"$INSTDIR\Uninstall Lampas Launcher.exe"'

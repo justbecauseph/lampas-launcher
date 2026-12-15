@@ -991,7 +991,26 @@ impl LauncherBackend for LiveBackend {
 
     fn open_location(&self, loc: KnownLocationId) -> BoxFuture<'_, ()> {
         let svc = Arc::clone(&self.service);
-        Box::pin(async move { svc.open_known_location(loc) })
+        Box::pin(async move {
+            let settings = svc.get_settings();
+            let game_dir = std::path::PathBuf::from(&settings.game_dir);
+            let (target_path, is_log) = match loc {
+                KnownLocationId::GameDir => (game_dir, false),
+                KnownLocationId::ModsDir => (game_dir.join("mods"), false),
+                KnownLocationId::ResourcePacksDir => (game_dir.join("resourcepacks"), false),
+                KnownLocationId::LogsDir => (game_dir.join("logs"), false),
+                KnownLocationId::MinecraftLog => (game_dir.join("logs").join("latest.log"), true),
+                KnownLocationId::LauncherLog => {
+                    return svc.open_known_location(loc);
+                }
+            };
+            if !crate::utils::is_safe_open_target(&target_path, is_log) {
+                return Err(anyhow::anyhow!(
+                    "Refused to open unsafe or symlinked location"
+                ));
+            }
+            svc.open_known_location(loc)
+        })
     }
 
     fn get_avatar_image(&self) -> BoxFuture<'_, Option<Arc<gpui::Image>>> {
@@ -1016,7 +1035,12 @@ impl LauncherBackend for LiveBackend {
 
     fn open_external_url(&self, url: String) -> BoxFuture<'_, ()> {
         let svc = Arc::clone(&self.service);
-        Box::pin(async move { svc.open_external_url(&url) })
+        Box::pin(async move {
+            if !crate::utils::is_allowed_external_url(&url) {
+                return Err(anyhow::anyhow!("Blocked unapproved external URL"));
+            }
+            svc.open_external_url(&url)
+        })
     }
 
     fn open_store_listing(&self) -> BoxFuture<'_, ()> {

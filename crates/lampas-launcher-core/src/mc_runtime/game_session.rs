@@ -19,6 +19,10 @@ pub struct GameSessionRecord {
     pub session_id: String,
     pub started_at: String,
     pub game_dir: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process_start_time_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executable_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,6 +129,24 @@ pub trait ProcessProbe: Send + Sync {
     fn is_alive(&self, pid: u32) -> bool;
     fn read_command_line(&self, pid: u32) -> Option<String>;
     fn terminate(&self, pid: u32, force: bool);
+    fn read_process_start_time_ms(&self, _pid: u32) -> Option<u64> {
+        None
+    }
+    fn read_executable_name(&self, _pid: u32) -> Option<String> {
+        None
+    }
+}
+
+#[cfg(windows)]
+pub(crate) struct OwnedHandle(pub(crate) windows::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -137,17 +159,17 @@ impl ProcessProbe for SystemProcessProbe {
         }
         #[cfg(windows)]
         {
-            use windows::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+            use windows::Win32::Foundation::STILL_ACTIVE;
             use windows::Win32::System::Threading::{
                 GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
             };
             unsafe {
-                let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+                let Ok(raw) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
                     return false;
                 };
+                let handle = OwnedHandle(raw);
                 let mut exit_code: u32 = 0;
-                let ok = GetExitCodeProcess(handle, &mut exit_code).is_ok();
-                let _ = CloseHandle(handle);
+                let ok = GetExitCodeProcess(handle.0, &mut exit_code).is_ok();
                 ok && exit_code == STILL_ACTIVE.0 as u32
             }
         }
@@ -206,14 +228,13 @@ impl ProcessProbe for SystemProcessProbe {
         #[cfg(windows)]
         {
             let _ = force;
-            use windows::Win32::Foundation::CloseHandle;
             use windows::Win32::System::Threading::{
                 OpenProcess, PROCESS_TERMINATE, TerminateProcess,
             };
             unsafe {
-                if let Ok(handle) = OpenProcess(PROCESS_TERMINATE, false, pid) {
-                    let _ = TerminateProcess(handle, 1);
-                    let _ = CloseHandle(handle);
+                if let Ok(raw) = OpenProcess(PROCESS_TERMINATE, false, pid) {
+                    let handle = OwnedHandle(raw);
+                    let _ = TerminateProcess(handle.0, 1);
                 }
             }
         }
@@ -228,12 +249,111 @@ impl ProcessProbe for SystemProcessProbe {
             }
         }
     }
+
+    fn read_process_start_time_ms(&self, pid: u32) -> Option<u64> {
+        if pid == 0 {
+            return None;
+        }
+        #[cfg(windows)]
+        {
+            use windows::Win32::Foundation::FILETIME;
+            use windows::Win32::System::Threading::{
+                GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+            };
+            unsafe {
+                let raw = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+                let handle = OwnedHandle(raw);
+                let mut creation = FILETIME::default();
+                let mut exit = FILETIME::default();
+                let mut kernel = FILETIME::default();
+                let mut user = FILETIME::default();
+                GetProcessTimes(handle.0, &mut creation, &mut exit, &mut kernel, &mut user).ok()?;
+                let ticks =
+                    ((creation.dwHighDateTime as u64) << 32) | (creation.dwLowDateTime as u64);
+                const WINDOWS_TO_UNIX_EPOCH_100NS: u64 = 116_444_736_000_000_000;
+                ticks
+                    .checked_sub(WINDOWS_TO_UNIX_EPOCH_100NS)
+                    .map(|t| t / 10_000)
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+            let rparen = stat.rfind(')')?;
+            let fields: Vec<&str> = stat[rparen + 2..].split_whitespace().collect();
+            let start_ticks: u64 = fields.get(19)?.parse().ok()?;
+            let proc_stat = fs::read_to_string("/proc/stat").ok()?;
+            let btime_secs: u64 = proc_stat
+                .lines()
+                .find_map(|l| l.strip_prefix("btime ")?.trim().parse().ok())?;
+            Some(btime_secs * 1000 + start_ticks * 10)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = pid;
+            None
+        }
+    }
+
+    fn read_executable_name(&self, pid: u32) -> Option<String> {
+        if pid == 0 {
+            return None;
+        }
+        #[cfg(windows)]
+        {
+            use windows::Win32::System::Threading::{
+                OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+                QueryFullProcessImageNameW,
+            };
+            use windows::core::PWSTR;
+            unsafe {
+                let raw = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+                let handle = OwnedHandle(raw);
+                let mut buf = vec![0u16; 1024];
+                let mut len = buf.len() as u32;
+                QueryFullProcessImageNameW(
+                    handle.0,
+                    PROCESS_NAME_WIN32,
+                    PWSTR(buf.as_mut_ptr()),
+                    &mut len,
+                )
+                .ok()?;
+                let full = String::from_utf16_lossy(&buf[..len as usize]);
+                Path::new(&full)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|s| s.to_ascii_lowercase())
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let exe = fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+            exe.file_name()
+                .and_then(|n| n.to_str())
+                .map(|s| s.to_ascii_lowercase())
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let out = std::process::Command::new("ps")
+                .args(["-o", "comm=", "-p", &pid.to_string()])
+                .output()
+                .ok()?;
+            if !out.status.success() {
+                return None;
+            }
+            let full = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            Path::new(&full)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|s| s.to_ascii_lowercase())
+        }
+    }
 }
 
 #[cfg(windows)]
 fn read_windows_command_line(pid: u32) -> Option<String> {
     use std::ffi::c_void;
-    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
     use windows::core::PCWSTR;
 
@@ -272,32 +392,31 @@ fn read_windows_command_line(pid: u32) -> Option<String> {
         }
         let nt_query: NtQueryInfoFn = std::mem::transmute(proc_ptr);
 
-        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+        let Ok(raw) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
             return None;
         };
+        let handle = OwnedHandle(raw);
 
         let mut needed: u32 = 0;
         let _ = nt_query(
-            handle,
+            handle.0,
             PROCESS_COMMAND_LINE_INFORMATION,
             std::ptr::null_mut(),
             0,
             &mut needed,
         );
         if needed < std::mem::size_of::<UnicodeString>() as u32 || needed > 1024 * 1024 {
-            let _ = CloseHandle(handle);
             return None;
         }
 
         let mut buf = vec![0u8; needed as usize];
         let status = nt_query(
-            handle,
+            handle.0,
             PROCESS_COMMAND_LINE_INFORMATION,
             buf.as_mut_ptr() as *mut c_void,
             needed,
             &mut needed,
         );
-        let _ = CloseHandle(handle);
         if status < 0 {
             return None;
         }
@@ -313,12 +432,40 @@ fn read_windows_command_line(pid: u32) -> Option<String> {
     }
 }
 
+const START_TIME_TOLERANCE_MS: u64 = 15_000;
+
+fn is_java_image_name(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "java" | "java.exe" | "javaw" | "javaw.exe"
+    )
+}
+
 pub fn classify_game_session(
     record: &GameSessionRecord,
     probe: &dyn ProcessProbe,
 ) -> GameSessionVerdict {
     if !probe.is_alive(record.pid) {
         return GameSessionVerdict::Dead;
+    }
+    if let Some(actual_exe) = probe.read_executable_name(record.pid) {
+        let exe_ok = match record.executable_name.as_deref() {
+            Some(expected) => actual_exe.eq_ignore_ascii_case(expected),
+            None => is_java_image_name(&actual_exe),
+        };
+        if !exe_ok {
+            return GameSessionVerdict::Mismatch;
+        }
+    }
+    if let Some(actual_start_ms) = probe.read_process_start_time_ms(record.pid) {
+        let recorded_ms = record
+            .process_start_time_ms
+            .or_else(|| record.started_at.parse::<u64>().ok().map(|s| s * 1000));
+        if let Some(rec_ms) = recorded_ms
+            && actual_start_ms.abs_diff(rec_ms) > START_TIME_TOLERANCE_MS
+        {
+            return GameSessionVerdict::Mismatch;
+        }
     }
     let Some(cmd) = probe.read_command_line(record.pid) else {
         return GameSessionVerdict::Unknown;

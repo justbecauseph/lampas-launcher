@@ -121,8 +121,12 @@ mod win32 {
         if output.pbData.is_null() {
             bail!("CryptUnprotectData returned null output buffer");
         }
-        let bytes =
-            unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) }.to_vec();
+        let bytes = unsafe {
+            let slice = std::slice::from_raw_parts_mut(output.pbData, output.cbData as usize);
+            let out = slice.to_vec();
+            zeroize::Zeroize::zeroize(slice);
+            out
+        };
         unsafe {
             let _ = LocalFree(Some(HLOCAL(output.pbData as *mut _)));
         }
@@ -407,6 +411,10 @@ pub fn shell_open_windows(target: &str) -> Result<()> {
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     use windows::core::PCWSTR;
+
+    if target.trim().is_empty() || target.chars().any(|c| c.is_control()) {
+        bail!("Refusing to open empty or control-character target");
+    }
 
     let wide: Vec<u16> = std::ffi::OsStr::new(target)
         .encode_wide()

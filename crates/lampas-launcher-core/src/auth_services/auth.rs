@@ -337,7 +337,9 @@ impl LauncherAuth {
 
                     let got_state = params.get("state").map(String::as_str).unwrap_or("");
                     let code = params.get("code").map(String::as_str).unwrap_or("");
-                    if got_state != state_conn || code.is_empty() {
+                    if !constant_time_eq(got_state.as_bytes(), state_conn.as_bytes())
+                        || code.is_empty()
+                    {
                         let _ = write_http_response(
                             &mut stream,
                             400,
@@ -558,6 +560,17 @@ async fn exchange_code(
     Ok(parsed)
 }
 
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 async fn write_http_response(
     stream: &mut tokio::net::TcpStream,
     code: u16,
@@ -565,7 +578,16 @@ async fn write_http_response(
     body: &str,
 ) -> Result<()> {
     let header = format!(
-        "HTTP/1.1 {code} {reason}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n",
+        "HTTP/1.1 {code} {reason}\r\n\
+         Content-Type: text/html; charset=utf-8\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\
+         Cache-Control: no-store\r\n\
+         X-Frame-Options: DENY\r\n\
+         X-Content-Type-Options: nosniff\r\n\
+         Referrer-Policy: no-referrer\r\n\
+         Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n\
+         \r\n",
         body.len()
     );
     stream.write_all(header.as_bytes()).await?;

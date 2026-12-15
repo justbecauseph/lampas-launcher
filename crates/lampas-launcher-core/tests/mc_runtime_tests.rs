@@ -464,6 +464,9 @@ async fn test_detached_spawn_session_adoption_and_kill() {
     };
 
     let pid = child.id().expect("spawned child must have PID");
+    let sys_probe = SystemProcessProbe;
+    let start_ms = sys_probe.read_process_start_time_ms(pid);
+    let exe_name = sys_probe.read_executable_name(pid);
     write_game_session(
         &user_data,
         &GameSessionRecord {
@@ -472,6 +475,8 @@ async fn test_detached_spawn_session_adoption_and_kill() {
             session_id: session_id.clone(),
             started_at: "1700000000".to_string(),
             game_dir: game_dir.to_string_lossy().into_owned(),
+            process_start_time_ms: start_ms,
+            executable_name: exe_name,
         },
     )
     .unwrap();
@@ -541,4 +546,151 @@ fn test_client_content_managers_and_server_address() {
     let removed = ClientModManager::remove(&mut cfg, "cool-mod.jar").unwrap();
     assert!(removed.is_empty());
     assert!(!game_dir.join("mods").join("cool-mod.jar.disabled").exists());
+}
+
+struct MockPidReuseProbe {
+    alive: bool,
+    cmdline: Option<String>,
+    start_ms: Option<u64>,
+    exe_name: Option<String>,
+    terminated: AtomicBool,
+}
+
+impl ProcessProbe for MockPidReuseProbe {
+    fn is_alive(&self, _pid: u32) -> bool {
+        self.alive
+    }
+    fn read_command_line(&self, _pid: u32) -> Option<String> {
+        self.cmdline.clone()
+    }
+    fn terminate(&self, _pid: u32, _force: bool) {
+        self.terminated.store(true, Ordering::SeqCst);
+    }
+    fn read_process_start_time_ms(&self, _pid: u32) -> Option<u64> {
+        self.start_ms
+    }
+    fn read_executable_name(&self, _pid: u32) -> Option<String> {
+        self.exe_name.clone()
+    }
+}
+
+#[test]
+fn test_pid_reuse_mismatch_rejects_adoption() {
+    let sid = "0123456789abcdef0123456789abcdef".to_string();
+    let rec = GameSessionRecord {
+        version: 1,
+        pid: 4242,
+        session_id: sid.clone(),
+        started_at: "1700000000".to_string(),
+        game_dir: "/tmp/game".to_string(),
+        process_start_time_ms: Some(1_700_000_000_000),
+        executable_name: Some("javaw.exe".to_string()),
+    };
+    let marker = session_marker_arg(&sid);
+
+    // 1. Wrong executable name -> Mismatch
+    let wrong_exe = MockPidReuseProbe {
+        alive: true,
+        cmdline: Some(format!("notepad.exe {marker}")),
+        start_ms: Some(1_700_000_000_500),
+        exe_name: Some("notepad.exe".to_string()),
+        terminated: AtomicBool::new(false),
+    };
+    assert_eq!(
+        classify_game_session(&rec, &wrong_exe),
+        GameSessionVerdict::Mismatch
+    );
+
+    // 2. Start time drifted beyond tolerance (PID reused later) -> Mismatch
+    let wrong_start = MockPidReuseProbe {
+        alive: true,
+        cmdline: Some(format!("javaw.exe {marker}")),
+        start_ms: Some(1_700_000_060_000),
+        exe_name: Some("javaw.exe".to_string()),
+        terminated: AtomicBool::new(false),
+    };
+    assert_eq!(
+        classify_game_session(&rec, &wrong_start),
+        GameSessionVerdict::Mismatch
+    );
+
+    // 3. Matching exe, start time, and marker -> Adoptable
+    let ok_probe = MockPidReuseProbe {
+        alive: true,
+        cmdline: Some(format!("javaw.exe {marker}")),
+        start_ms: Some(1_700_000_001_000),
+        exe_name: Some("javaw.exe".to_string()),
+        terminated: AtomicBool::new(false),
+    };
+    assert_eq!(
+        classify_game_session(&rec, &ok_probe),
+        GameSessionVerdict::Adoptable
+    );
+}
+
+#[test]
+fn test_jvm_arg_injection_and_server_address_validation() {
+    let dangerous = [
+        "-javaagent:evil.jar",
+        "-agentpath:evil.dll",
+        "-agentlib:jdwp",
+        "-XX:OnError=calc.exe",
+        "-Xbootclasspath/a:evil.jar",
+        "--patch-module=java.base=evil",
+        "-cp",
+        "-jar",
+        "@/tmp/evil",
+        "-Dfoo=@/tmp/evil",
+        "-Dlampas.launcher.session=fake",
+        "-Dfoo=bar\0baz",
+    ];
+    for arg in dangerous {
+        let res = classify_java_args(&[arg.to_string()]);
+        assert!(
+            res.has_launch_target_override,
+            "expected '{arg}' to be rejected"
+        );
+    }
+
+    let safe = classify_java_args(&[
+        "-XX:+UseZGC".to_string(),
+        "-Xms2G".to_string(),
+        "-Dfile.encoding=UTF-8".to_string(),
+    ]);
+    assert!(!safe.has_launch_target_override);
+
+    assert!(!is_valid_server_address("-quickPlayMultiplayer"));
+    assert!(!is_valid_server_address("play.lampas.town\n--evil"));
+}
+
+#[test]
+fn test_runtime_url_allowlist_and_ssrf_guard() {
+    use lampas_launcher_core::mc_runtime::internal::validate_runtime_url;
+
+    assert!(
+        validate_runtime_url("https://meta.fabricmc.net/v2/versions/loader/26.2/0.19.3").is_ok()
+    );
+    assert!(validate_runtime_url("https://libraries.minecraft.net/com/mojang/test.jar").is_ok());
+    assert!(validate_runtime_url("http://127.0.0.1:8080/v2/versions").is_ok());
+
+    assert!(validate_runtime_url("http://meta.fabricmc.net/v2/versions").is_err());
+    assert!(validate_runtime_url("https://169.254.169.254/latest/meta-data").is_err());
+    assert!(validate_runtime_url("https://10.0.0.1/secret").is_err());
+    assert!(validate_runtime_url("https://evil.example.com/payload.jar").is_err());
+}
+
+#[test]
+fn test_zip_entry_read_rejects_traversal_and_oversized() {
+    use lampas_launcher_core::mc_runtime::client_content::read_zip_entry;
+
+    let tmp = TempDir::new().unwrap();
+    let zip_path = tmp.path().join("pack.zip");
+    write_zip(&zip_path, &[("pack.mcmeta", b"0123456789abcdef")]);
+
+    assert!(read_zip_entry(&zip_path, "../pack.mcmeta", 1024).is_none());
+    assert!(read_zip_entry(&zip_path, "pack.mcmeta", 8).is_none());
+    assert_eq!(
+        read_zip_entry(&zip_path, "pack.mcmeta", 16).unwrap(),
+        b"0123456789abcdef"
+    );
 }

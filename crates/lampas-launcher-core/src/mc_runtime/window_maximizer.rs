@@ -54,7 +54,8 @@ where
 
 #[cfg(windows)]
 fn run_win32_maximize_loop(pid: u32, cancel: &AtomicBool) -> MaximizeExit {
-    use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, STILL_ACTIVE};
+    use super::game_session::OwnedHandle;
+    use windows::Win32::Foundation::{HWND, LPARAM, STILL_ACTIVE};
     use windows::Win32::System::Threading::{
         GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     };
@@ -92,12 +93,12 @@ fn run_win32_maximize_loop(pid: u32, cancel: &AtomicBool) -> MaximizeExit {
 
     let is_pid_alive = || -> bool {
         unsafe {
-            let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            let Ok(raw) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
                 return false;
             };
+            let handle = OwnedHandle(raw);
             let mut exit_code: u32 = 0;
-            let ok = GetExitCodeProcess(handle, &mut exit_code).is_ok();
-            let _ = CloseHandle(handle);
+            let ok = GetExitCodeProcess(handle.0, &mut exit_code).is_ok();
             ok && exit_code == STILL_ACTIVE.0 as u32
         }
     };

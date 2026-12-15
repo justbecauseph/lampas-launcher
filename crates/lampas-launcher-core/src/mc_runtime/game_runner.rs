@@ -293,6 +293,7 @@ struct RunnerState {
     running_pid: Option<u32>,
     adopted_pid: Option<u32>,
     adopted_session_id: Option<String>,
+    adopted_record: Option<GameSessionRecord>,
     released_for_shutdown: bool,
     pending_argfile: Option<LaunchArgfile>,
     maximizer: Option<WindowMaximizerHandle>,
@@ -308,6 +309,7 @@ impl Default for RunnerState {
             running_pid: None,
             adopted_pid: None,
             adopted_session_id: None,
+            adopted_record: None,
             released_for_shutdown: false,
             pending_argfile: None,
             maximizer: None,
@@ -430,6 +432,7 @@ impl GameRunner {
             }
             st.adopted_pid = Some(record.pid);
             st.adopted_session_id = Some(record.session_id.clone());
+            st.adopted_record = Some(record.clone());
             st.stop_adoption
                 .store(false, std::sync::atomic::Ordering::Release);
         }
@@ -461,6 +464,7 @@ impl GameRunner {
                     let mut st = state_arc.lock().unwrap();
                     st.adopted_pid = None;
                     st.adopted_session_id = None;
+                    st.adopted_record = None;
                     drop(st);
                     clear_game_session(&user_data, Some(&session_id));
                     let _ = scrub_jvm_crash_files(&resolve_store_game_dir(&rec_game_dir));
@@ -520,7 +524,19 @@ impl GameRunner {
         FLog: Fn(GameLogEntry) + Send + Sync + 'static,
         FExit: FnOnce(Option<i32>) + Send + 'static,
     {
-        let log_arc: Arc<dyn Fn(GameLogEntry) + Send + Sync> = Arc::new(on_log);
+        let live_token: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let live_token_cb = Arc::clone(&live_token);
+        let raw_on_log: Arc<dyn Fn(GameLogEntry) + Send + Sync> = Arc::new(on_log);
+        let log_arc: Arc<dyn Fn(GameLogEntry) + Send + Sync> =
+            Arc::new(move |mut entry: GameLogEntry| {
+                if let Some(ref tok) = *live_token_cb.lock().unwrap()
+                    && tok.len() >= 8
+                    && entry.message.contains(tok.as_str())
+                {
+                    entry.message = entry.message.replace(tok.as_str(), "[REDACTED]");
+                }
+                raw_on_log(entry);
+            });
         let emit_log = |level: GameLogLevel, msg: &str| {
             log_arc(GameLogEntry {
                 timestamp: current_time_hms(),
@@ -535,6 +551,7 @@ impl GameRunner {
                 reason,
                 message: launch_sign_in_message(reason).to_string(),
             })?;
+        *live_token.lock().unwrap() = Some(identity.token.clone());
 
         let release = if let Some(rel) = req.release_override {
             rel
@@ -728,6 +745,13 @@ impl GameRunner {
         }
 
         if pid > 0 {
+            let exe_name = self.probe.read_executable_name(pid).or_else(|| {
+                java_exe
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|s| s.to_ascii_lowercase())
+            });
+            let start_ms = self.probe.read_process_start_time_ms(pid);
             let _ = write_game_session(
                 &req.user_data_dir,
                 &GameSessionRecord {
@@ -736,6 +760,8 @@ impl GameRunner {
                     session_id: session_id.clone(),
                     started_at: current_iso8601_utc(),
                     game_dir: req.game_dir.to_string_lossy().into_owned(),
+                    process_start_time_ms: start_ms,
+                    executable_name: exe_name,
                 },
             );
         }
@@ -867,13 +893,28 @@ impl GameRunner {
     }
 
     pub async fn kill_game(&self, timeout_ms: u64) {
-        let (pid, notify) = {
+        let (pid, adopted_rec, notify) = {
             let st = self.state.lock().unwrap();
-            (st.running_pid.or(st.adopted_pid), st.exit_notify.clone())
+            (
+                st.running_pid.or(st.adopted_pid),
+                if st.running_pid.is_none() {
+                    st.adopted_record.clone()
+                } else {
+                    None
+                },
+                st.exit_notify.clone(),
+            )
         };
         let Some(pid) = pid else {
             return;
         };
+
+        // Re-verify adopted session identity right before terminating to guard against PID reuse.
+        if let Some(ref rec) = adopted_rec
+            && classify_game_session(rec, self.probe.as_ref()) != GameSessionVerdict::Adoptable
+        {
+            return;
+        }
 
         self.probe.terminate(pid, false);
         let first_wait = Duration::from_millis(timeout_ms.min(2500));
@@ -885,6 +926,11 @@ impl GameRunner {
         }
 
         if self.probe.is_alive(pid) {
+            if let Some(ref rec) = adopted_rec
+                && classify_game_session(rec, self.probe.as_ref()) != GameSessionVerdict::Adoptable
+            {
+                return;
+            }
             self.probe.terminate(pid, true);
             let second_wait = Duration::from_millis(timeout_ms.saturating_sub(2500).max(1000));
             if let Some(ref n) = notify {
@@ -908,6 +954,7 @@ impl GameRunner {
             .store(true, std::sync::atomic::Ordering::Release);
         st.adopted_pid = None;
         st.adopted_session_id = None;
+        st.adopted_record = None;
     }
 }
 

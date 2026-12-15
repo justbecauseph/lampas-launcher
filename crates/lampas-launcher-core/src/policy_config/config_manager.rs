@@ -278,18 +278,51 @@ impl ConfigManager {
     }
 
     fn save_unlocked(cfg: &LauncherConfig) -> Result<(), ConfigError> {
+        use std::io::Write;
         let path = Self::config_path();
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
+        }
+        if let Ok(meta) = fs::symlink_metadata(&path)
+            && (meta.file_type().is_symlink() || !meta.is_file())
+        {
+            return Err(ConfigError::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Refusing to overwrite symlink or non-file config.json",
+            )));
         }
         let mut value = serde_json::to_value(cfg)?;
         if let Some(obj) = value.as_object_mut() {
             strip_secrets(obj);
         }
         let json = serde_json::to_string_pretty(&value)?;
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, json.as_bytes())?;
-        fs::rename(&tmp, &path)?;
+        let suffix: u64 = rand::random();
+        let tmp = path.with_file_name(format!(
+            "config.json.tmp.{}.{suffix:016x}",
+            std::process::id()
+        ));
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp)?;
+        let write_res = (|| -> std::io::Result<()> {
+            file.write_all(json.as_bytes())?;
+            file.sync_all()?;
+            Ok(())
+        })();
+        drop(file);
+        if let Err(e) = write_res {
+            let _ = fs::remove_file(&tmp);
+            return Err(ConfigError::Io(e));
+        }
+        if let Err(e) = fs::rename(&tmp, &path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(ConfigError::Io(e));
+        }
         Ok(())
     }
 }

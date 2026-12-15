@@ -229,6 +229,36 @@ async fn auth_loopback_pkce_guards_and_exchange() {
                 .await
                 .unwrap();
             assert_eq!(r_ok.status().as_u16(), 200);
+            assert_eq!(
+                r_ok.headers()
+                    .get("x-frame-options")
+                    .and_then(|v| v.to_str().ok()),
+                Some("DENY")
+            );
+            assert_eq!(
+                r_ok.headers()
+                    .get("x-content-type-options")
+                    .and_then(|v| v.to_str().ok()),
+                Some("nosniff")
+            );
+            assert_eq!(
+                r_ok.headers()
+                    .get("referrer-policy")
+                    .and_then(|v| v.to_str().ok()),
+                Some("no-referrer")
+            );
+            assert_eq!(
+                r_ok.headers()
+                    .get("cache-control")
+                    .and_then(|v| v.to_str().ok()),
+                Some("no-store")
+            );
+            let csp = r_ok
+                .headers()
+                .get("content-security-policy")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            assert!(csp.contains("default-src 'none'"));
 
             // 4. Replay -> 409
             let r_dup = client
@@ -461,4 +491,20 @@ fn update_check_interprets_store_and_github_payloads() {
     );
 
     let _checker = LauncherUpdateChecker::new("1.12.0");
+}
+
+#[test]
+fn external_web_url_validation_blocks_dangerous_schemes_and_control_chars() {
+    use lampas_launcher_core::auth_services::validate_external_web_url;
+
+    assert!(validate_external_web_url("https://portal.lampas.town/auth/launcher").is_ok());
+    assert!(validate_external_web_url("http://127.0.0.1:8080/callback").is_ok());
+    assert!(validate_external_web_url("http://localhost:3000").is_ok());
+
+    assert!(validate_external_web_url("file:///C:/Windows/System32/cmd.exe").is_err());
+    assert!(validate_external_web_url("javascript:alert(1)").is_err());
+    assert!(validate_external_web_url("ms-msdt:id").is_err());
+    assert!(validate_external_web_url("http://example.com/login").is_err());
+    assert!(validate_external_web_url("https://user:pass@portal.lampas.town/").is_err());
+    assert!(validate_external_web_url("https://portal.lampas.town/\ncmd").is_err());
 }

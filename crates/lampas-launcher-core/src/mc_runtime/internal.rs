@@ -539,9 +539,94 @@ fn replace_file_sync(temp: &Path, dest: &Path) -> Result<()> {
     }
 }
 
+const ALLOWED_RUNTIME_HOSTS: &[&str] = &[
+    "meta.fabricmc.net",
+    "maven.fabricmc.net",
+    "piston-meta.mojang.com",
+    "piston-data.mojang.com",
+    "libraries.minecraft.net",
+    "resources.download.minecraft.net",
+    "launchermeta.mojang.com",
+];
+
+fn is_loopback_host(host: &str) -> bool {
+    let h = host.trim_start_matches('[').trim_end_matches(']');
+    h.eq_ignore_ascii_case("localhost") || h == "127.0.0.1" || h == "::1"
+}
+
+fn is_forbidden_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+        }
+        std::net::IpAddr::V6(v6) => {
+            v6.is_unspecified()
+                || v6.is_multicast()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+pub fn validate_runtime_url(raw_url: &str) -> Result<url::Url> {
+    let parsed = url::Url::parse(raw_url)
+        .map_err(|e| RuntimeError::InvalidInput(format!("Invalid runtime URL '{raw_url}': {e}")))?;
+    let host = parsed.host_str().ok_or_else(|| {
+        RuntimeError::InvalidInput(format!("Runtime URL missing host: '{raw_url}'"))
+    })?;
+    let loopback = is_loopback_host(host);
+    match parsed.scheme() {
+        "https" => {}
+        "http" if loopback => {}
+        other => {
+            return Err(RuntimeError::InvalidInput(format!(
+                "Runtime URL scheme '{other}' is not permitted: '{raw_url}'"
+            )));
+        }
+    }
+    if !loopback {
+        let stripped = host.trim_start_matches('[').trim_end_matches(']');
+        if let Ok(ip) = stripped.parse::<std::net::IpAddr>()
+            && (is_forbidden_ip(ip) || ip.is_loopback())
+        {
+            return Err(RuntimeError::InvalidInput(format!(
+                "Runtime URL IP '{host}' is not permitted."
+            )));
+        }
+        let lower = host.to_ascii_lowercase();
+        if !ALLOWED_RUNTIME_HOSTS
+            .iter()
+            .any(|&allowed| lower == allowed)
+        {
+            return Err(RuntimeError::InvalidInput(format!(
+                "Runtime URL host '{host}' is not on the runtime allowlist."
+            )));
+        }
+    }
+    Ok(parsed)
+}
+
+fn runtime_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 4 {
+            return attempt.error("Too many redirects");
+        }
+        let next_url = attempt.url().as_str();
+        if let Err(e) = validate_runtime_url(next_url) {
+            return attempt.error(e);
+        }
+        attempt.follow()
+    })
+}
+
 static RUNTIME_HTTP_CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(60))
+        .redirect(runtime_redirect_policy())
         .user_agent(format!(
             "Lampas-Launcher/{}",
             crate::types::LAUNCHER_VERSION
@@ -553,6 +638,7 @@ static RUNTIME_HTTP_CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::La
 pub fn build_http_client(timeout: Duration) -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .timeout(timeout)
+        .redirect(runtime_redirect_policy())
         .user_agent(format!(
             "Lampas-Launcher/{}",
             crate::types::LAUNCHER_VERSION
@@ -566,6 +652,7 @@ pub async fn fetch_bounded_bytes(
     url: &str,
     max_bytes: usize,
 ) -> Result<(u16, String, Vec<u8>)> {
+    validate_runtime_url(url)?;
     let resp = client.get(url).send().await?;
     let status = resp.status().as_u16();
     let status_text = resp.status().canonical_reason().unwrap_or("").to_string();
@@ -633,6 +720,7 @@ pub async fn download_verified(
     expected_size: Option<u64>,
     max_bytes: u64,
 ) -> Result<()> {
+    validate_runtime_url(url)?;
     let expected_hash = validate_digest_string(expected_hash, algorithm)?;
     let parent = dest.parent().ok_or_else(|| {
         RuntimeError::InvalidInput(format!("Destination has no parent: {}", dest.display()))
@@ -979,7 +1067,15 @@ pub fn classify_java_args(tokens: &[String]) -> JavaArgClassification {
             continue;
         }
         let lower = tok.to_ascii_lowercase();
-        if tok.starts_with('@') || !tok.starts_with('-') {
+        if tok
+            .chars()
+            .any(|c| c == '\0' || (c.is_control() && !c.is_whitespace()))
+            || tok.starts_with('@')
+            || tok.contains("=@")
+            || tok.contains(";@")
+            || tok.contains(":@")
+            || !tok.starts_with('-')
+        {
             record(tok);
         } else if matches!(
             lower.as_str(),
