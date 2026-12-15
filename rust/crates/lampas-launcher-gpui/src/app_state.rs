@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext, ClipboardItem, Context, Entity, Image, PathPromptOptions, Task,
+    AppContext, ClipboardItem, Context, Entity, Image, PathPromptOptions, ScrollHandle, Task,
     UniformListScrollHandle,
 };
 use lampas_launcher_core::types::*;
@@ -137,7 +137,9 @@ pub struct LauncherApp {
     pub autoscroll: bool,
     pub console_scroll_handle: UniformListScrollHandle,
 
-    // Settings view state
+    // Settings & Resource Packs scroll handles
+    pub settings_scroll_handle: ScrollHandle,
+    pub rp_scroll_handle: ScrollHandle,
     pub ram_slider: Entity<RamSlider>,
     pub settings_advanced_open: bool,
     pub portal_url_input: Entity<MarahaTextInput>,
@@ -294,6 +296,8 @@ impl LauncherApp {
             dropped_logs: 0,
             autoscroll: true,
             console_scroll_handle: UniformListScrollHandle::new(),
+            settings_scroll_handle: ScrollHandle::new(),
+            rp_scroll_handle: ScrollHandle::new(),
             ram_slider,
             settings_advanced_open: false,
             portal_url_input,

@@ -3,8 +3,8 @@ use lampas_launcher_core::types::{GameLogLevel, KnownLocationId, SyncStatus};
 
 use crate::app_state::LauncherApp;
 use crate::theme::{
-    ASH, BONE, DUSK_RAISED, EMBER, FONT_CONSOLE, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT,
-    HAIRLINE, MIASMA, VAULT, VAULT_DEEP,
+    ASH, BONE, DUSK_RAISED, FONT_CONSOLE, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, HAIRLINE,
+    MIASMA, VAULT, VAULT_DEEP,
 };
 
 pub fn render_console_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl IntoElement {
@@ -45,6 +45,8 @@ pub fn render_console_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> 
     div()
         .flex_1()
         .min_w_0()
+        .min_h_0()
+        .overflow_hidden()
         .h_full()
         .bg(rgb(VAULT))
         .px(px(36.0))
@@ -127,6 +129,9 @@ pub fn render_console_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> 
         .child(
             div()
                 .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .overflow_hidden()
                 .w_full()
                 .bg(rgb(VAULT_DEEP))
                 .border_1()
@@ -223,6 +228,9 @@ pub fn render_console_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> 
                 .child(if total_lines == 0 {
                     div()
                         .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .overflow_hidden()
                         .p_4()
                         .font_family(FONT_CONSOLE)
                         .text_size(px(12.0))
@@ -232,6 +240,9 @@ pub fn render_console_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> 
                 } else {
                     div()
                         .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .overflow_hidden()
                         .p_2()
                         .child(
                             uniform_list(
@@ -242,25 +253,42 @@ pub fn render_console_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> 
                                         .filter_map(|ix| this.all_logs.get(ix))
                                         .enumerate()
                                         .map(|(i, entry)| {
-                                            let color = match entry.level {
-                                                GameLogLevel::Error => EMBER,
-                                                GameLogLevel::Warn => GILT,
-                                                GameLogLevel::Chat => MIASMA,
-                                                GameLogLevel::Info => BONE,
+                                            let (color, bold) = match entry.level {
+                                                GameLogLevel::Error => (MIASMA, true),
+                                                GameLogLevel::Warn => (MIASMA, false),
+                                                GameLogLevel::Chat => (BONE, false),
+                                                GameLogLevel::Info => (0xece6da, false),
                                             };
-                                            div()
+                                            let row = div()
                                                 .id(("log-line", i))
+                                                .w_full()
+                                                .min_w_0()
                                                 .h(px(20.0))
                                                 .px_2()
                                                 .flex()
                                                 .items_center()
                                                 .font_family(FONT_CONSOLE)
                                                 .text_size(px(12.0))
-                                                .text_color(rgb(color))
-                                                .child(format!(
-                                                    "[{}] {}",
-                                                    entry.timestamp, entry.message
-                                                ))
+                                                .text_color(if entry.level == GameLogLevel::Info {
+                                                    rgba(0xece6dacc)
+                                                } else {
+                                                    rgb(color)
+                                                });
+                                            let row = if bold {
+                                                row.font_weight(FontWeight::BOLD)
+                                            } else {
+                                                row
+                                            };
+                                            row.child(
+                                                div()
+                                                    .w_full()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .child(format!(
+                                                        "[{}] {}",
+                                                        entry.timestamp, entry.message
+                                                    )),
+                                            )
                                         })
                                         .collect()
                                 }),

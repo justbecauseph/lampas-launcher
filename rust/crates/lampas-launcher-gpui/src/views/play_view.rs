@@ -78,6 +78,9 @@ pub fn render_play_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
 
     div()
         .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .overflow_hidden()
         .h_full()
         .bg(rgb(VAULT))
         .px(px(36.0))
@@ -89,6 +92,9 @@ pub fn render_play_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
         .child(
             div()
                 .relative()
+                .w_full()
+                .min_w_0()
+                .min_h_0()
                 .flex_1()
                 .overflow_hidden()
                 .border_1()
@@ -179,6 +185,9 @@ pub fn render_play_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                     div()
                         .relative()
                         .size_full()
+                        .w_full()
+                        .min_w_0()
+                        .min_h_0()
                         .px(px(48.0))
                         .py(px(44.0))
                         .flex()
@@ -209,6 +218,8 @@ pub fn render_play_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                 .child(
                                     div()
                                         .id("server-presence")
+                                        .w_full()
+                                        .min_w_0()
                                         .flex()
                                         .flex_col()
                                         .gap_2()
@@ -255,11 +266,14 @@ pub fn render_play_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                             };
                                             box_el.child(
                                                 div()
+                                                    .w_full()
+                                                    .min_w_0()
                                                     .flex()
                                                     .items_center()
                                                     .gap_3()
                                                     .child(
                                                         div()
+                                                            .flex_shrink_0()
                                                             .flex()
                                                             .items_center()
                                                             .children(shown_players.iter().enumerate().map(|(i, p)| {
@@ -288,9 +302,12 @@ pub fn render_play_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                                     )
                                                     .child(
                                                         div()
+                                                            .flex_1()
+                                                            .min_w_0()
                                                             .font_family(FONT_SANS)
                                                             .text_size(px(13.0))
                                                             .text_color(rgb(ASH))
+                                                            .truncate()
                                                             .child(names_line),
                                                     ),
                                             )
@@ -316,6 +333,8 @@ pub fn render_play_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                     el.child(
                                         div()
                                             .id("launch-error")
+                                            .w_full()
+                                            .min_w_0()
                                             .p_4()
                                             .bg(rgb(VAULT_DEEP))
                                             .border_1()
@@ -326,6 +345,8 @@ pub fn render_play_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                             .gap_4()
                                             .child(
                                                 div()
+                                                    .flex_1()
+                                                    .min_w_0()
                                                     .flex()
                                                     .flex_col()
                                                     .gap_1()
@@ -347,6 +368,7 @@ pub fn render_play_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                             )
                                             .child(
                                                 div()
+                                                    .flex_shrink_0()
                                                     .flex()
                                                     .items_center()
                                                     .gap_2()
@@ -394,21 +416,36 @@ pub fn render_play_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                     el.child(
                                         card()
                                             .id("progress-container")
+                                            .w_full()
+                                            .min_w_0()
                                             .p_3p5()
                                             .flex()
                                             .flex_col()
                                             .gap_2()
                                             .child(
                                                 div()
+                                                    .w_full()
+                                                    .min_w_0()
                                                     .flex()
                                                     .justify_between()
+                                                    .gap_3()
                                                     .font_family(FONT_MONO)
                                                     .text_size(px(11.0))
                                                     .text_color(rgb(BONE))
-                                                    .child(app.sync_progress.message.clone())
-                                                    .child(format!(
-                                                        "{mb_done:.1} / {mb_total:.1} MB · {pct:.0}%"
-                                                    )),
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .child(app.sync_progress.message.clone()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex_shrink_0()
+                                                            .child(format!(
+                                                                "{mb_done:.1} / {mb_total:.1} MB · {pct:.0}%"
+                                                            )),
+                                                    ),
                                             )
                                             .child(
                                                 div()
@@ -480,72 +517,82 @@ pub fn render_play_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
         // .play-footer
         .child(
             div()
-                .px_1()
+                .w_full()
+                .min_w_0()
+                .flex_shrink_0()
+                .px_0p5()
                 .flex()
                 .items_center()
-                .justify_between()
+                .gap(px(28.0))
                 .child(
                     div()
+                        .flex_shrink_0()
                         .flex()
                         .items_center()
-                        .gap_8()
+                        .gap_2()
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .font_family(FONT_MONO)
-                                        .text_size(px(10.0))
-                                        .text_color(rgb(ASH))
-                                        .child("MEMORY"),
-                                )
-                                .child(
-                                    div()
-                                        .font_family(FONT_MONO)
-                                        .text_size(px(12.0))
-                                        .text_color(rgb(BONE))
-                                        .child(format!("{ram_gb} GB RAM")),
-                                ),
+                                .font_family(FONT_MONO)
+                                .text_size(px(10.0))
+                                .text_color(rgb(ASH))
+                                .child("MEMORY"),
                         )
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .font_family(FONT_MONO)
-                                        .text_size(px(10.0))
-                                        .text_color(rgb(ASH))
-                                        .child("FOLDER"),
-                                )
-                                .child(
-                                    div()
-                                        .font_family(FONT_MONO)
-                                        .text_size(px(12.0))
-                                        .text_color(rgb(BONE))
-                                        .child(folder_display),
-                                )
-                                .child(
-                                    div()
-                                        .id("btn-play-open-dir")
-                                        .p_1()
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.open_known_location(
-                                                lampas_launcher_core::types::KnownLocationId::GameDir,
-                                                cx,
-                                            );
-                                        }))
-                                        .child(icon_svg(ICON_EXTERNAL_OPEN, 14.0, ASH)),
-                                ),
+                                .font_family(FONT_MONO)
+                                .text_size(px(12.0))
+                                .text_color(rgb(BONE))
+                                .child(format!("{ram_gb} GB RAM")),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .font_family(FONT_MONO)
+                                .text_size(px(10.0))
+                                .text_color(rgb(ASH))
+                                .child("FOLDER"),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .max_w(px(460.0))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis_middle()
+                                .font_family(FONT_MONO)
+                                .text_size(px(12.0))
+                                .text_color(rgb(BONE))
+                                .child(folder_display),
+                        )
+                        .child(
+                            div()
+                                .id("btn-play-open-dir")
+                                .flex_shrink_0()
+                                .p_1()
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_known_location(
+                                        lampas_launcher_core::types::KnownLocationId::GameDir,
+                                        cx,
+                                    );
+                                }))
+                                .child(icon_svg(ICON_EXTERNAL_OPEN, 14.0, ASH)),
                         ),
                 )
                 .child(
                     div()
                         .id("btn-change-in-settings")
+                        .ml_auto()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
                         .font_family(FONT_SANS)
                         .text_size(px(13.0))
                         .text_color(rgb(ASH))

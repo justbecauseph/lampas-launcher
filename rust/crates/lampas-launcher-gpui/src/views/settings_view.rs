@@ -9,11 +9,9 @@ use crate::theme::{
     ASH, BONE, DUSK_RAISED, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, HAIRLINE, MIASMA, VAULT,
     VAULT_DEEP, card, pill,
 };
-use crate::utils::display_game_dir;
 
 pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl IntoElement {
     let ram = app.settings.allocated_ram_gb.round() as i32;
-    let folder_display = display_game_dir(&app.directory_status, &app.settings.game_dir);
 
     let channel_tab = |id: &'static str, label: &'static str, ch: SelectedChannel| {
         let active = app.settings.selected_channel == ch;
@@ -87,6 +85,7 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
             .child(
                 div()
                     .id(id)
+                    .flex_shrink_0()
                     .w(px(28.0))
                     .h(px(16.0))
                     .bg(if value {
@@ -128,21 +127,31 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
         .unwrap_or("—")
         .to_string();
 
+    let scroll_max_y = f32::from(app.settings_scroll_handle.max_offset().y);
+    let scroll_off_y = (-f32::from(app.settings_scroll_handle.offset().y)).clamp(0.0, scroll_max_y.max(0.0));
+
     div()
-        .id("settings-scroll")
         .flex_1()
         .min_w_0()
+        .min_h_0()
+        .overflow_hidden()
         .h_full()
         .bg(rgb(VAULT))
         .px(px(36.0))
-        .py(px(28.0))
-        .overflow_y_scroll()
+        .pt(px(28.0))
+        .pb(px(16.0))
         .flex()
         .flex_col()
-        .gap_5()
-        // .page-header
+        .gap_4()
+        // Pinned .page-header
         .child(
             div()
+                .w_full()
+                .min_w_0()
+                .pb(px(20.0))
+                .border_b_1()
+                .border_color(rgba(HAIRLINE))
+                .flex_shrink_0()
                 .flex()
                 .items_end()
                 .justify_between()
@@ -172,6 +181,7 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                     el.child(
                         div()
                             .id("settings-saved")
+                            .flex_shrink_0()
                             .font_family(FONT_MONO)
                             .text_size(px(11.0))
                             .text_color(rgb(MIASMA))
@@ -179,10 +189,37 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                     )
                 }),
         )
-        // Card 1: Game
+        // Scrollable area + visible 6px --dusk scrollbar thumb
         .child(
-            card()
-                .p_5()
+            div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .w_full()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .id("settings-scroll")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&app.settings_scroll_handle)
+                        .pr(px(12.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .pb(px(24.0))
+                                .flex()
+                                .flex_col()
+                                .gap_4()
+                                // Card 1: Game
+                                .child(
+                                    card()
+                                        .w_full()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .p_5()
                 .flex()
                 .flex_col()
                 .gap_4()
@@ -246,32 +283,46 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                         )
                         .child(
                             div()
+                                .w_full()
+                                .min_w_0()
                                 .flex()
                                 .items_center()
                                 .gap_2()
                                 .child(
                                     div()
                                         .flex_1()
+                                        .min_w_0()
                                         .px_3()
-                                        .py_1p5()
-                                        .bg(rgb(VAULT_DEEP))
+                                        .py_2()
+                                        .bg(rgb(VAULT))
                                         .border_1()
                                         .border_color(rgba(HAIRLINE))
                                         .font_family(FONT_MONO)
                                         .text_size(px(12.0))
-                                        .text_color(rgb(BONE))
-                                        .child(folder_display),
+                                        .text_color(rgb(ASH))
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis_middle()
+                                        .child(app.settings.game_dir.clone()),
                                 )
-                                .child(pill("Open", false).id("btn-settings-open-dir").on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.open_known_location(KnownLocationId::GameDir, cx);
-                                    }),
-                                ))
-                                .child(pill("Move…", false).id("btn-settings-move-dir").on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.prompt_move_directory(cx);
-                                    }),
-                                )),
+                                .child(
+                                    pill("Open", false)
+                                        .id("btn-settings-open-dir")
+                                        .flex_shrink_0()
+                                        .whitespace_nowrap()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.open_known_location(KnownLocationId::GameDir, cx);
+                                        })),
+                                )
+                                .child(
+                                    pill("Move…", false)
+                                        .id("btn-settings-move-dir")
+                                        .flex_shrink_0()
+                                        .whitespace_nowrap()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.prompt_move_directory(cx);
+                                        })),
+                                ),
                         ),
                 )
                 .child(toggle_row(
@@ -353,6 +404,9 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
         // Card 2: Something not working?
         .child(
             card()
+                .w_full()
+                .min_w_0()
+                .overflow_hidden()
                 .p_5()
                 .flex()
                 .items_center()
@@ -383,6 +437,8 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                 .child(
                     pill("Repair game files", false)
                         .id("btn-repair-settings")
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.trigger_sync_check(true, cx);
                         })),
@@ -391,6 +447,9 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
         // Card 3: Remove game files
         .child(
             card()
+                .w_full()
+                .min_w_0()
+                .overflow_hidden()
                 .p_5()
                 .flex()
                 .items_center()
@@ -421,6 +480,8 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                 .child(
                     div()
                         .id("btn-remove-game-files")
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
                         .px_3()
                         .py_1()
                         .border_1()
@@ -439,6 +500,9 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
         // Card 4: Advanced disclosure
         .child(
             card()
+                .w_full()
+                .min_w_0()
+                .overflow_hidden()
                 .p_5()
                 .flex()
                 .flex_col()
@@ -538,11 +602,24 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                             )
                             .child(
                                 div()
+                                    .w_full()
+                                    .min_w_0()
                                     .flex()
                                     .items_center()
                                     .gap_2()
-                                    .child(div().flex_1().child(app.java_args_input.clone()))
-                                    .child(pill("Save", true).id("btn-save-java-args").on_click(
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .child(app.java_args_input.clone()),
+                                    )
+                                    .child(
+                                        pill("Save", true)
+                                            .id("btn-save-java-args")
+                                            .flex_shrink_0()
+                                            .whitespace_nowrap()
+                                            .on_click(
                                         cx.listener(|this, _, _, cx| {
                                             let val =
                                                 this.java_args_input.read(cx).value().to_string();
@@ -607,11 +684,24 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                             )
                             .child(
                                 div()
+                                    .w_full()
+                                    .min_w_0()
                                     .flex()
                                     .items_center()
                                     .gap_2()
-                                    .child(div().flex_1().child(app.portal_url_input.clone()))
-                                    .child(pill("Apply", true).id("btn-apply-portal").on_click(
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .child(app.portal_url_input.clone()),
+                                    )
+                                    .child(
+                                        pill("Apply", true)
+                                            .id("btn-apply-portal")
+                                            .flex_shrink_0()
+                                            .whitespace_nowrap()
+                                            .on_click(
                                         cx.listener(|this, _, _, cx| {
                                             let val =
                                                 this.portal_url_input.read(cx).value().to_string();
@@ -638,6 +728,9 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
         // Card 5: About
         .child(
             card()
+                .w_full()
+                .min_w_0()
+                .overflow_hidden()
                 .p_5()
                 .flex()
                 .flex_col()
@@ -690,6 +783,28 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                                 .child("Terms of service"),
                         ),
                 ),
+        ),
+                        ),
+                )
+                .when(scroll_max_y > 1.0, |wrap| {
+                    let frac_pos = (scroll_off_y / scroll_max_y).clamp(0.0, 1.0);
+                    wrap.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .right_0()
+                            .bottom_0()
+                            .w(px(6.0))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top(gpui::relative(frac_pos * 0.72))
+                                    .w(px(6.0))
+                                    .h(gpui::relative(0.28))
+                                    .bg(rgb(0x3b2a4f)),
+                            ),
+                    )
+                }),
         )
 }
 

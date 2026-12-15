@@ -40,6 +40,8 @@ pub fn render_sidebar(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl 
 
     div()
         .w(px(230.0))
+        .flex_shrink_0()
+        .overflow_hidden()
         .h_full()
         .bg(rgb(VAULT))
         .border_r_1()
@@ -284,10 +286,12 @@ fn render_auth_card(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl In
                                 .child(match app.avatar_image.as_ref() {
                                     Some(image) => img(image.clone())
                                         .size(px(32.0))
+                                        .flex_shrink_0()
                                         .rounded_full()
                                         .into_any_element(),
                                     None => div()
                                         .size(px(32.0))
+                                        .flex_shrink_0()
                                         .rounded_full()
                                         .bg(rgb(VAULT_DEEP))
                                         .border_1()
@@ -303,6 +307,8 @@ fn render_auth_card(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl In
                                 })
                                 .child(
                                     div()
+                                        .flex_1()
+                                        .min_w_0()
                                         .flex()
                                         .flex_col()
                                         .child(
@@ -311,6 +317,7 @@ fn render_auth_card(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl In
                                                 .font_weight(FontWeight::BOLD)
                                                 .text_size(px(13.0))
                                                 .text_color(rgb(BONE))
+                                                .truncate()
                                                 .child(display_name),
                                         )
                                         .child(
@@ -325,6 +332,7 @@ fn render_auth_card(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl In
                         .child(
                             div()
                                 .id("btn-sign-out")
+                                .flex_shrink_0()
                                 .p_1p5()
                                 .border_1()
                                 .border_color(rgba(HAIRLINE))

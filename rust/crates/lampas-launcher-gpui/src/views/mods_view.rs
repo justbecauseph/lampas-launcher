@@ -97,6 +97,8 @@ pub fn render_mods_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
         .id("mods-drop-zone")
         .flex_1()
         .min_w_0()
+        .min_h_0()
+        .overflow_hidden()
         .h_full()
         .bg(rgb(VAULT))
         .px(px(36.0))
@@ -181,6 +183,9 @@ pub fn render_mods_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
         .child(
             div()
                 .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .overflow_hidden()
                 .w_full()
                 .bg(rgb(DUSK_RAISED))
                 .border_1()
@@ -285,6 +290,7 @@ pub fn render_mods_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                 .gap_3()
                                 .child(
                                     div()
+                                        .flex_shrink_0()
                                         .px_2()
                                         .py_1()
                                         .bg(rgb(DUSK_RAISED))
@@ -297,6 +303,8 @@ pub fn render_mods_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                 )
                                 .child(
                                     div()
+                                        .flex_1()
+                                        .min_w_0()
                                         .flex()
                                         .flex_col()
                                         .child(
@@ -317,6 +325,7 @@ pub fn render_mods_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                         )
                         .child(
                             div()
+                                .flex_shrink_0()
                                 .px_2()
                                 .py_0p5()
                                 .border_1()
@@ -329,7 +338,7 @@ pub fn render_mods_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                 )
                 // 2-column virtualized grid
                 .child(
-                    div().flex_1().w_full().child(
+                    div().flex_1().min_w_0().min_h_0().overflow_hidden().w_full().child(
                         uniform_list(
                             "mods-grid-2col",
                             row_count,
@@ -439,6 +448,7 @@ fn render_mod_slot(
         .id(("mod-card", slot_idx))
         .flex_1()
         .min_w_0()
+        .overflow_hidden()
         .bg(rgb(VAULT))
         .p_3()
         .flex()
@@ -451,9 +461,10 @@ fn render_mod_slot(
                 .items_start()
                 .gap_3()
                 .child(match icon_img {
-                    Some(image) => img(image).size(px(36.0)).into_any_element(),
+                    Some(image) => img(image).size(px(36.0)).flex_shrink_0().into_any_element(),
                     None => div()
                         .size(px(36.0))
+                        .flex_shrink_0()
                         .bg(rgb(VAULT_DEEP))
                         .border_1()
                         .border_color(rgba(HAIRLINE))
@@ -481,14 +492,18 @@ fn render_mod_slot(
                                 .gap_2()
                                 .child(
                                     div()
+                                        .flex_1()
+                                        .min_w_0()
                                         .font_family(FONT_SANS)
                                         .font_weight(FontWeight::BOLD)
                                         .text_size(px(14.0))
                                         .text_color(rgb(BONE))
+                                        .truncate()
                                         .child(name),
                                 )
                                 .child(
                                     div()
+                                        .flex_shrink_0()
                                         .flex()
                                         .items_center()
                                         .gap_1p5()
@@ -547,6 +562,7 @@ fn render_mod_slot(
                                 .font_family(FONT_SANS)
                                 .text_size(px(12.0))
                                 .text_color(rgb(ASH))
+                                .line_clamp(2)
                                 .child(m.description.clone().unwrap_or_default()),
                         ),
                 ),
@@ -556,12 +572,14 @@ fn render_mod_slot(
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap_2()
                 .font_family(FONT_MONO)
                 .text_size(px(10.0))
                 .text_color(rgb(ASH))
-                .child(cats)
+                .child(div().min_w_0().truncate().child(cats))
                 .child(
                     div()
+                        .flex_shrink_0()
                         .flex()
                         .items_center()
                         .gap_3()

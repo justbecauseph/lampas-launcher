@@ -700,6 +700,8 @@ impl Render for MarahaTextInput {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .px_3()
             .py_1p5()
             .bg(rgb(VAULT_DEEP))

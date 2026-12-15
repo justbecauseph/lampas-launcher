@@ -219,6 +219,8 @@ impl Render for LauncherApp {
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
+                    .min_h_0()
                     .w_full()
                     .flex()
                     .overflow_hidden()
@@ -309,11 +311,26 @@ fn main() {
             .clone()
             .unwrap_or_else(|| Arc::new(MockBackend::new()));
 
-        let bounds = Bounds::centered(None, size(px(1180.0), px(800.0)), cx);
+        let (win_w, win_h, min_size) = if let Some(display) = cx.primary_display() {
+            let db = display.bounds();
+            let max_w = (f32::from(db.size.width) - 40.0).max(400.0);
+            let max_h = (f32::from(db.size.height) - 40.0).max(300.0);
+            let w = 1180.0_f32.min(max_w);
+            let h = 800.0_f32.min(max_h);
+            let min = if max_w >= 1100.0 && max_h >= 600.0 {
+                Some(size(px(1100.0), px(600.0)))
+            } else {
+                None
+            };
+            (w, h, min)
+        } else {
+            (1180.0, 800.0, Some(size(px(1100.0), px(600.0))))
+        };
+        let bounds = Bounds::centered(None, size(px(win_w), px(win_h)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(1100.0), px(600.0))),
+                window_min_size: min_size,
                 titlebar: Some(TitlebarOptions {
                     title: Some("Lampas Launcher".into()),
                     appears_transparent: true,

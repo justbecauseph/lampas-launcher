@@ -129,8 +129,17 @@ pub fn format_bytes_for_dialog(bytes: u64) -> String {
     }
 }
 
+pub fn is_store_app_storage_dir(status: &DirectoryStatus, dir: &str) -> bool {
+    if status.default_is_app_storage && dir.eq_ignore_ascii_case(&status.default_game_dir) {
+        return true;
+    }
+    let normalized = dir.replace('\\', "/").to_ascii_lowercase();
+    normalized.contains("/appdata/local/packages/59450pupprogguild.lampaslauncher_")
+        && normalized.ends_with("/localcache/.minecraft-lampas")
+}
+
 pub fn display_game_dir(status: &DirectoryStatus, current_dir: &str) -> String {
-    if status.default_is_app_storage && current_dir == status.default_game_dir {
+    if is_store_app_storage_dir(status, current_dir) {
         "Default location".to_string()
     } else {
         current_dir.to_string()
@@ -150,5 +159,42 @@ pub fn clean_mod_display_name(filename: Option<&str>, fallback: &str) -> String 
         fallback.to_string()
     } else {
         s.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status_with(default_dir: &str, is_store: bool) -> DirectoryStatus {
+        DirectoryStatus {
+            game_dir: default_dir.to_string(),
+            is_configured: true,
+            default_game_dir: default_dir.to_string(),
+            default_is_app_storage: is_store,
+            exists: true,
+            has_installation: true,
+        }
+    }
+
+    #[test]
+    fn store_localcache_displays_default_location_even_unpackaged() {
+        let store_path = r"C:\Users\markj\AppData\Local\Packages\59450PUPProgGuild.LampasLauncher_bdagfy06snw12\LocalCache\.minecraft-lampas";
+        let unpackaged_status = status_with(r"C:\Users\markj\AppData\Roaming\.minecraft-lampas", false);
+        assert!(is_store_app_storage_dir(&unpackaged_status, store_path));
+        assert_eq!(display_game_dir(&unpackaged_status, store_path), "Default location");
+
+        let packaged_status = status_with(store_path, true);
+        assert!(is_store_app_storage_dir(&packaged_status, store_path));
+        assert_eq!(display_game_dir(&packaged_status, store_path), "Default location");
+    }
+
+    #[test]
+    fn long_custom_path_is_preserved_verbatim() {
+        let long_path = r"D:\Games\Minecraft\Instances\Lampas-Skyfall-Very-Long-Directory-Name-For-Overflow-Testing\Subfolder-Alpha-Beta-Gamma-Delta-Epsilon-Zeta-Eta-Theta-Iota-Kappa\.minecraft-lampas";
+        assert!(long_path.len() > 160);
+        let status = status_with(r"C:\Users\markj\AppData\Roaming\.minecraft-lampas", false);
+        assert!(!is_store_app_storage_dir(&status, long_path));
+        assert_eq!(display_game_dir(&status, long_path), long_path);
     }
 }

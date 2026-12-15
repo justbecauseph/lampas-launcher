@@ -185,7 +185,7 @@ impl MockBackend {
                 portal_url: "https://portal.lampas.town".into(),
                 selected_channel: SelectedChannel::Stable,
                 allocated_ram_gb: 8.0,
-                game_dir: r"C:\Users\markj\AppData\Roaming\.minecraft-lampas".into(),
+                game_dir: r"C:\Users\markj\AppData\Local\Packages\59450PUPProgGuild.LampasLauncher_bdagfy06snw12\LocalCache\.minecraft-lampas".into(),
                 game_dir_configured: Some(true),
                 java_path: None,
                 java_args: Some("-XX:+UseG1GC -XX:+ParallelRefProcEnabled".into()),
@@ -199,7 +199,7 @@ impl MockBackend {
                 skip_auto_join: false,
             },
             directory_status: DirectoryStatus {
-                game_dir: r"C:\Users\markj\AppData\Roaming\.minecraft-lampas".into(),
+                game_dir: r"C:\Users\markj\AppData\Local\Packages\59450PUPProgGuild.LampasLauncher_bdagfy06snw12\LocalCache\.minecraft-lampas".into(),
                 is_configured: true,
                 default_game_dir: r"C:\Users\markj\AppData\Roaming\.minecraft-lampas".into(),
                 default_is_app_storage: false,

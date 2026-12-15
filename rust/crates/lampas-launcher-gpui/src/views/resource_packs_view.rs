@@ -52,6 +52,8 @@ pub fn render_resource_packs_view(
         .id("rp-drop-zone")
         .flex_1()
         .min_w_0()
+        .min_h_0()
+        .overflow_hidden()
         .h_full()
         .bg(rgb(VAULT))
         .px(px(36.0))
@@ -73,12 +75,20 @@ pub fn render_resource_packs_view(
         // .page-header
         .child(
             div()
+                .w_full()
+                .min_w_0()
+                .pb(px(20.0))
+                .border_b_1()
+                .border_color(rgba(HAIRLINE))
+                .flex_shrink_0()
                 .flex()
                 .items_end()
                 .justify_between()
                 .gap_4()
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .gap_1()
@@ -126,15 +136,22 @@ pub fn render_resource_packs_view(
             div()
                 .id("rp-panel-scroll")
                 .flex_1()
+                .min_w_0()
+                .min_h_0()
                 .w_full()
                 .bg(rgb(DUSK_RAISED))
                 .border_1()
                 .border_color(rgba(HAIRLINE))
                 .p_4()
                 .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap_4()
+                .track_scroll(&app.rp_scroll_handle)
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_4()
                 // Drop zone
                 .child(
                     div()
@@ -274,7 +291,7 @@ pub fn render_resource_packs_view(
                         .into_any_element()
                 } else {
                     render_two_col_packs(&server_packs, 1000, can_toggle, cx).into_any_element()
-                }),
+                })),
         )
 }
 
@@ -323,6 +340,8 @@ fn render_pack_card(
         return card()
             .id(("rp-srv", slot_idx))
             .flex_1()
+            .min_w_0()
+            .overflow_hidden()
             .bg(rgb(VAULT))
             .p_3()
             .flex()
@@ -428,6 +447,8 @@ fn render_pack_card(
     card()
         .id(("rp-cus", slot_idx))
         .flex_1()
+        .min_w_0()
+        .overflow_hidden()
         .bg(rgb(VAULT))
         .p_3()
         .flex()
@@ -467,14 +488,18 @@ fn render_pack_card(
                                 .gap_2()
                                 .child(
                                     div()
+                                        .flex_1()
+                                        .min_w_0()
                                         .font_family(FONT_SANS)
                                         .font_weight(FontWeight::BOLD)
                                         .text_size(px(14.0))
                                         .text_color(rgb(BONE))
+                                        .truncate()
                                         .child(name),
                                 )
                                 .child(
                                     div()
+                                        .flex_shrink_0()
                                         .flex()
                                         .items_center()
                                         .gap_1p5()
