@@ -780,3 +780,262 @@ async fn sync_pack_reconciles_required_resource_packs_into_options_txt_and_state
     server.abort();
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn remove_game_files_cleans_fabric_data_and_minecraft_entries_while_keeping_custom_files() {
+    use lampas_launcher_core::sync_storage::remove_game_files_for_folder;
+
+    // 1. Custom folder with empty preexisting_entries: preserves unrelated user files, removes Fabric `data/`
+    let root = temp_dir("remove-fabric-data");
+    let custom_dir = root.join("custom");
+    fs::create_dir_all(custom_dir.join(".lampas")).unwrap();
+    fs::write(custom_dir.join(".lampas/installation.json"), b"{}").unwrap();
+    fs::create_dir_all(custom_dir.join("data")).unwrap();
+    fs::write(
+        custom_dir.join("data/fabric_default_resource_packs.json"),
+        br#"{"values":["continuity:default"]}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(custom_dir.join(".fabric/remappedJars")).unwrap();
+    fs::create_dir_all(custom_dir.join("downloads")).unwrap();
+    fs::write(custom_dir.join("downloads/temp.bin"), b"1").unwrap();
+    fs::create_dir_all(custom_dir.join("mods")).unwrap();
+    fs::write(custom_dir.join("mods/mod.jar"), b"jar").unwrap();
+    fs::write(custom_dir.join("options.txt"), b"version:4903\n").unwrap();
+    fs::write(custom_dir.join("options.txt.lampas-backup"), b"bak").unwrap();
+    fs::write(custom_dir.join("servers.dat_old"), b"old").unwrap();
+    fs::write(custom_dir.join("my-unrelated-file.txt"), b"keep").unwrap();
+
+    let rem = remove_game_files(&custom_dir, &[]).unwrap();
+    assert!(!rem.folder_removed);
+    assert_eq!(rem.leftover_entries, 1);
+    assert!(!custom_dir.join("data").exists());
+    assert!(!custom_dir.join(".fabric").exists());
+    assert!(!custom_dir.join("downloads").exists());
+    assert!(!custom_dir.join("mods").exists());
+    assert!(!custom_dir.join("options.txt").exists());
+    assert!(!custom_dir.join("options.txt.lampas-backup").exists());
+    assert!(!custom_dir.join("servers.dat_old").exists());
+    assert!(!custom_dir.join(".lampas").exists());
+    assert!(custom_dir.join("my-unrelated-file.txt").exists());
+
+    // 2. Custom folder with non-empty preexisting_entries keeps both preexisting and unknown entries
+    let custom_pre = root.join("custom-pre");
+    fs::create_dir_all(custom_pre.join(".lampas")).unwrap();
+    fs::create_dir_all(custom_pre.join("data")).unwrap();
+    fs::write(
+        custom_pre.join("data/fabric_default_resource_packs.json"),
+        br#"{"values":[]}"#,
+    )
+    .unwrap();
+    fs::write(custom_pre.join("user-note.txt"), b"keep1").unwrap();
+    fs::write(custom_pre.join("other-file.txt"), b"keep2").unwrap();
+    let rem_pre = remove_game_files(&custom_pre, &["user-note.txt".to_string()]).unwrap();
+    assert!(!rem_pre.folder_removed);
+    assert_eq!(rem_pre.leftover_entries, 2);
+    assert!(!custom_pre.join("data").exists());
+    assert!(!custom_pre.join(".lampas").exists());
+    assert!(custom_pre.join("user-note.txt").exists());
+    assert!(custom_pre.join("other-file.txt").exists());
+
+    // 3. Default folder deletes everything and removes the folder itself
+    let default_dir = root.join("default-folder");
+    fs::create_dir_all(default_dir.join(".lampas")).unwrap();
+    fs::create_dir_all(default_dir.join("data")).unwrap();
+    fs::write(
+        default_dir.join("data/fabric_default_resource_packs.json"),
+        br#"{"values":[]}"#,
+    )
+    .unwrap();
+    fs::write(default_dir.join("custom-extra.txt"), b"remove-me").unwrap();
+    let rem_def = remove_game_files_for_folder(&default_dir, true, &[]).unwrap();
+    assert!(rem_def.folder_removed);
+    assert!(!default_dir.exists());
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn sync_pack_clears_stale_fabric_default_pack_tracker_only_when_options_lacks_resource_packs()
+{
+    use lampas_launcher_core::mc_runtime::{
+        read_selected_resource_packs, reconcile_required_resource_packs,
+    };
+    use lampas_launcher_core::types::{ReleaseLaunchConfig, RequiredResourcePack};
+
+    let root = temp_dir("fabric-tracker-reset");
+    let game_dir = root.join("game");
+    fs::create_dir_all(game_dir.join("data")).unwrap();
+
+    let rp_bytes = b"PK-better-leaves-zip-payload".to_vec();
+    let rp_hash = sha256_hex(&rp_bytes);
+    // Minimal seed without `resourcePacks:` line (same shape as pack/client/options.txt)
+    let options_seed = b"version:4903\nonboardAccessibility:false\n".to_vec();
+    let options_hash = sha256_hex(&options_seed);
+
+    let rp_c = rp_bytes.clone();
+    let opt_c = options_seed.clone();
+    let (base_url, server) = spawn_mock_http(move |path| match path.as_str() {
+        "/blobs/rp" => (200, rp_c.clone()),
+        "/blobs/options" => (200, opt_c.clone()),
+        _ => (404, Vec::new()),
+    })
+    .await;
+
+    let rp = RequiredResourcePack {
+        id: "better-leaves".to_string(),
+        filename: "Better-Leaves-9.6.zip".to_string(),
+        path: "resourcepacks/Better-Leaves-9.6.zip".to_string(),
+        sha256: rp_hash.clone(),
+        sha1: None,
+    };
+    let release = ReleaseDescriptor {
+        minecraft: "26.2".to_string(),
+        loader: LoaderSpec {
+            loader_type: "fabric".to_string(),
+            version: "0.20.1".to_string(),
+        },
+        schema_version: 1,
+        pack: "Lampas 2".to_string(),
+        version: "2.7.13".to_string(),
+        minimum_launcher_version: "1.9.0".to_string(),
+        protocol: 3,
+        git_commit: None,
+        created: "2026-12-15T00:00:00.000Z".to_string(),
+        client_manifest: "/api/v1/releases/2.7.13/client-manifest".to_string(),
+        server_manifest: "/api/v1/releases/2.7.13/server-manifest".to_string(),
+        total_mods: Some(0),
+        total_files: Some(2),
+        sync_generation: None,
+        launch: Some(ReleaseLaunchConfig {
+            auto_connect: Some(true),
+            server: Some("play.lampas.town:25576".to_string()),
+            required_resource_packs: Some(vec![rp.clone()]),
+        }),
+    };
+    let manifest = ClientManifest {
+        schema_version: Some(2),
+        pack: "Lampas 2".to_string(),
+        version: "2.7.13".to_string(),
+        minecraft: Some("26.2".to_string()),
+        loader: None,
+        mods: vec![],
+        files: vec![
+            ManifestFileEntry {
+                path: rp.path.clone(),
+                hashes: ManifestFileHashes {
+                    sha256: rp_hash,
+                    sha1: None,
+                },
+                size: rp_bytes.len() as u64,
+                policy: "MANAGED".to_string(),
+                side: None,
+                download: ManifestDownloadInfo {
+                    url: "/blobs/rp".to_string(),
+                    provider: Some("lampas".to_string()),
+                },
+            },
+            ManifestFileEntry {
+                path: "options.txt".to_string(),
+                hashes: ManifestFileHashes {
+                    sha256: options_hash,
+                    sha1: None,
+                },
+                size: options_seed.len() as u64,
+                policy: "PRESERVE".to_string(),
+                side: None,
+                download: ManifestDownloadInfo {
+                    url: "/blobs/options".to_string(),
+                    provider: Some("lampas".to_string()),
+                },
+            },
+        ],
+        config_patches: vec![],
+    };
+
+    // Case 1: Fresh/reset options.txt seed (no `resourcePacks:` line) + stale tracker -> cleared
+    let tracker_json = game_dir.join("data/fabric_default_resource_packs.json");
+    let tracker_dat = game_dir.join("data/fabricDefaultResourcePacks.dat");
+    fs::write(&tracker_json, br#"{"values":["continuity:default","punchy:punchy"]}"#).unwrap();
+    fs::write(&tracker_dat, b"legacy").unwrap();
+
+    let custom_mods = HashSet::new();
+    let disabled = HashSet::new();
+    let client = reqwest::Client::new();
+
+    LauncherSync::sync_pack(
+        &client,
+        SyncOptions {
+            game_dir: &game_dir,
+            release: &release,
+            manifest: &manifest,
+            base_url: &base_url,
+            full_repair: false,
+            disabled_mod_ids: &disabled,
+            custom_mod_filenames: &custom_mods,
+            progress_cb: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        !tracker_json.exists(),
+        "stale fabric_default_resource_packs.json should be cleared when options.txt lacked resourcePacks:"
+    );
+    assert!(
+        !tracker_dat.exists(),
+        "stale fabricDefaultResourcePacks.dat should be cleared when options.txt lacked resourcePacks:"
+    );
+    assert_eq!(
+        read_selected_resource_packs(&game_dir).unwrap(),
+        Some(vec![
+            "vanilla".to_string(),
+            "file/Better-Leaves-9.6.zip".to_string(),
+        ])
+    );
+
+    // Case 2: Subsequent sync where options.txt already has valid `resourcePacks:` -> tracker preserved
+    fs::write(&tracker_json, br#"{"values":["continuity:default","punchy:punchy"]}"#).unwrap();
+    LauncherSync::sync_pack(
+        &client,
+        SyncOptions {
+            game_dir: &game_dir,
+            release: &release,
+            manifest: &manifest,
+            base_url: &base_url,
+            full_repair: false,
+            disabled_mod_ids: &disabled,
+            custom_mod_filenames: &custom_mods,
+            progress_cb: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        tracker_json.exists(),
+        "fabric_default_resource_packs.json must be preserved when options.txt already has resourcePacks:"
+    );
+
+    // Case 3: Malformed `resourcePacks:` reconstruction -> backup written, line reconstructed, tracker cleared
+    fs::write(
+        game_dir.join("options.txt"),
+        "version:4903\nresourcePacks:[MALFORMED{{\n",
+    )
+    .unwrap();
+    reconcile_required_resource_packs(&game_dir, &[rp], &[])
+        .await
+        .unwrap();
+    assert!(game_dir.join("options.txt.lampas-backup").exists());
+    assert!(!tracker_json.exists());
+    assert_eq!(
+        read_selected_resource_packs(&game_dir).unwrap(),
+        Some(vec![
+            "vanilla".to_string(),
+            "file/Better-Leaves-9.6.zip".to_string(),
+        ])
+    );
+
+    server.abort();
+    let _ = fs::remove_dir_all(&root);
+}

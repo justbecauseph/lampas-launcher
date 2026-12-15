@@ -597,6 +597,26 @@ pub async fn verify_required_resource_packs(
     Ok(())
 }
 
+fn clear_stale_fabric_default_pack_tracker(game_dir: &Path) {
+    for rel in [
+        "data/fabric_default_resource_packs.json",
+        "data/fabricDefaultResourcePacks.dat",
+    ] {
+        let Ok(tracker_path) = resolve_and_contain_path(game_dir, rel) else {
+            continue;
+        };
+        if check_physical_ancestry(game_dir, &tracker_path, true).is_err() {
+            continue;
+        }
+        if let Ok(meta) = fs::symlink_metadata(&tracker_path)
+            && meta.is_file()
+            && !is_special_file(&meta)
+        {
+            let _ = fs::remove_file(&tracker_path);
+        }
+    }
+}
+
 pub async fn reconcile_required_resource_packs(
     game_dir: &Path,
     required: &[RequiredResourcePack],
@@ -605,6 +625,19 @@ pub async fn reconcile_required_resource_packs(
     if !required.is_empty() {
         verify_required_resource_packs(game_dir, required).await?;
     }
+
+    let options_path = safe_options_path(game_dir)?;
+    let existing_content = if !options_path.exists() {
+        clear_stale_fabric_default_pack_tracker(game_dir);
+        None
+    } else {
+        let content = fs::read_to_string(&options_path)?;
+        if !content.lines().any(|l| l.starts_with("resourcePacks:")) {
+            clear_stale_fabric_default_pack_tracker(game_dir);
+        }
+        Some(content)
+    };
+
     if required.is_empty() && previous_managed.is_empty() {
         return Ok(Vec::new());
     }
@@ -622,8 +655,7 @@ pub async fn reconcile_required_resource_packs(
     }
     let current_filenames: Vec<String> = required.iter().map(|p| p.filename.clone()).collect();
 
-    let options_path = safe_options_path(game_dir)?;
-    if !options_path.exists() {
+    let Some(content) = existing_content else {
         if !required.is_empty() {
             let mut packs = vec!["vanilla".to_string()];
             for id in &current_ids {
@@ -635,9 +667,7 @@ pub async fn reconcile_required_resource_packs(
             write_atomic_file_sync(&options_path, content.as_bytes())?;
         }
         return Ok(current_filenames);
-    }
-
-    let content = fs::read_to_string(&options_path)?;
+    };
     let eol = if content.contains("\r\n") { "\r\n" } else { "\n" };
     let mut lines: Vec<String> = if content.contains("\r\n") {
         content.split("\r\n").map(str::to_string).collect()
@@ -658,6 +688,7 @@ pub async fn reconcile_required_resource_packs(
             let backup_path = resolve_and_contain_path(game_dir, "options.txt.lampas-backup")?;
             check_physical_ancestry(game_dir, &backup_path, true)?;
             write_atomic_file_sync(&backup_path, content.as_bytes())?;
+            clear_stale_fabric_default_pack_tracker(game_dir);
             let mut reconstructed = vec!["vanilla".to_string()];
             for id in &current_ids {
                 if !reconstructed.contains(id) {

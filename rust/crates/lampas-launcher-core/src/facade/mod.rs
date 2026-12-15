@@ -38,7 +38,9 @@ use crate::policy_config::{
 use crate::sync_storage::{
     ClientManifest, GameDirectoryManager, LauncherSync, SyncOptions, build_mod_catalog,
     get_installed_runtime,
-    game_files_removal::{measure_entry_bytes, plan_game_files_removal, remove_game_files},
+    game_files_removal::{
+        measure_entry_bytes, plan_game_files_removal_for_folder, remove_game_files_for_folder,
+    },
 };
 use crate::types::{
     AuthStorageStatusDto, CosmeticImageResult, CustomShaderPack, DirectoryMoveProgress,
@@ -458,11 +460,24 @@ impl LauncherService {
         Ok(res)
     }
 
+    fn is_default_game_dir(configured_game_dir: &str) -> bool {
+        let cur_norm = configured_game_dir.replace('\\', "/");
+        let cur_trim = cur_norm.trim_end_matches('/');
+        let def_str = default_game_dir().to_string_lossy().replace('\\', "/");
+        let def_trim = def_str.trim_end_matches('/');
+        if cfg!(windows) {
+            cur_trim.eq_ignore_ascii_case(def_trim)
+        } else {
+            cur_trim == def_trim
+        }
+    }
+
     pub fn plan_remove_game_files(&self) -> Result<GameFilesRemovalPlanDto> {
         let cfg = ConfigManager::get();
         let pre = cfg.game_dir_preexisting_entries.clone().unwrap_or_default();
         let game_dir = Path::new(&cfg.game_dir);
-        let plan = plan_game_files_removal(game_dir, &pre)?;
+        let is_default_folder = Self::is_default_game_dir(&cfg.game_dir);
+        let plan = plan_game_files_removal_for_folder(game_dir, is_default_folder, &pre)?;
 
         let mut total_bytes = 0u64;
         let mut entries: Vec<String> = Vec::with_capacity(plan.entries_to_remove.len());
@@ -473,16 +488,6 @@ impl LauncherService {
             }
         }
         entries.sort();
-
-        let cur_norm = cfg.game_dir.replace('\\', "/");
-        let cur_trim = cur_norm.trim_end_matches('/');
-        let def_str = default_game_dir().to_string_lossy().replace('\\', "/");
-        let def_trim = def_str.trim_end_matches('/');
-        let is_default_folder = if cfg!(windows) {
-            cur_trim.eq_ignore_ascii_case(def_trim)
-        } else {
-            cur_trim == def_trim
-        };
 
         Ok(GameFilesRemovalPlanDto {
             game_dir: cfg.game_dir,
@@ -504,7 +509,8 @@ impl LauncherService {
         let cfg = ConfigManager::get();
         let pre = cfg.game_dir_preexisting_entries.clone().unwrap_or_default();
         let game_dir = PathBuf::from(&cfg.game_dir);
-        let mut res = remove_game_files(&game_dir, &pre)?;
+        let is_default_folder = Self::is_default_game_dir(&cfg.game_dir);
+        let mut res = remove_game_files_for_folder(&game_dir, is_default_folder, &pre)?;
 
         if reset_settings && res.failed_entries.is_empty() {
             if let Err(err) = self.logout().await {

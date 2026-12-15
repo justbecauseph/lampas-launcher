@@ -15,7 +15,10 @@ pub use game_directory::{
     DirectoryMoveJournal, GameDirectoryManager, JournalPhase, MoveReceipt, RecoveryHold,
     StagingMarker,
 };
-pub use game_files_removal::{RemovalPlan, plan_game_files_removal, remove_game_files};
+pub use game_files_removal::{
+    RemovalPlan, plan_game_files_removal, plan_game_files_removal_for_folder, remove_game_files,
+    remove_game_files_for_folder,
+};
 pub use sync_engine::{
     CatalogSearchItem, ClientManifest, LauncherSync, MAX_SUPPORTED_PROTOCOL, ManifestDownloadInfo,
     ManifestFileEntry, ManifestFileHashes, ManifestModEntry, SyncOptions, build_mod_catalog,
