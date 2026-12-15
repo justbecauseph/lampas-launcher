@@ -1,34 +1,25 @@
-<!--VITE PLUS START-->
+# Agent guidelines: lampas-launcher
 
-# Using Vite+, the Unified Toolchain for the Web
+Rust + GPUI desktop launcher for Lampas SMP (`gpui` / `gpui_platform` pinned by commit SHA to `zed-industries/gpui` with upstream Linux `[patch.crates-io]` overrides).
 
-This project is using Vite+, a unified toolchain built on top of Vite, Rolldown, Vitest, tsdown, Oxlint, Oxfmt, and Vite Task. Vite+ wraps runtime management, package management, and frontend tooling in a single global CLI called `vp`. Vite+ is distinct from Vite, and it invokes Vite through `vp dev` and `vp build`. Run `vp help` to print a list of commands and `vp <command> --help` for information about a specific command.
+## Workspace layout
 
-Docs are local at `node_modules/vite-plus/docs` or online at https://viteplus.dev/guide/.
+- `Cargo.toml` — workspace root and `[workspace.package] version` (single source of truth for launcher version, mirrored by `LAUNCHER_VERSION` in `crates/lampas-launcher-core/src/types.rs`).
+- `crates/lampas-launcher-core/` — core library (`policy_config`, `auth_services`, `sync_storage`, `config_patch`, `mc_runtime`, `platform_win`, `facade`, `types`).
+- `crates/lampas-launcher-gpui/` — GPUI `0.3.0` desktop UI (`views/`, `widgets/`, `backend_bridge.rs`, `tray.rs`, `fonts.rs`, `theme.rs`).
+- `crates/lampas-launcher-cli/` — CLI runner for benchmarks, config-patch parity, and Windows platform checks.
+- `packaging/` — Windows NSIS (`installer.nsi`) and MSIX (`msix/AppxManifest.prod.xml`) definitions.
+- `scripts/` — portable packaging and security-artifact scripts (`package-win.ps1`, `package-msix.ps1`, `package-linux.sh`, `security-artifacts.py`).
+- `assets/` — launcher icons and bundled fonts (`assets/fonts/`).
 
-## Built-in Commands vs Scripts
+## Review checklist
 
-`vp <name>` runs a built-in command. `vp run <name>` runs a `package.json` script or a `vite.config.ts` task. Scripts cannot overwrite built-ins, so `vp dev` and `vp run dev` may do different things. Check `package.json` and `vite.config.ts` first, and run `vp run <name>` when the project defines a script or task with that name.
-
-## Running Scripts
-
-Run TypeScript and JavaScript files with `vpx <file>`, for example `vpx ./scripts/seed.ts --dry-run`. It handles enums, decorators, JSX, and tsconfig `paths`, so do not add `tsx` or `ts-node` to run scripts. `vpx --watch <file>` reruns the file when a file it uses changes, in place of `tsx watch`. `vp node <file>` runs plain Node.js.
-
-## Tool Versions
-
-Run `vp toolchain` to show versions and relationships in the active Vite+
-release. Add a tool name to select part of the graph. For example, run
-`vp toolchain vite`. Use `--global` to ignore the local `vite-plus` package. Use
-`vp why <package>` to show the package-manager dependency graph.
-
-## Review Checklist
-
-- [ ] Run `vp install` after pulling remote changes and before getting started.
-- [ ] Run `vp check` and `vp test` to format, lint, type check and test changes.
-- [ ] Check if there are `vite.config.ts` tasks or `package.json` scripts necessary for validation, run via `vp run <script>`.
-- [ ] If setup, runtime, or package-manager behavior looks wrong, run `vp env doctor` and include its output when asking for help.
-
-<!--VITE PLUS END-->
+- Run `cargo fmt --all -- --check` before finishing.
+- Run `cargo clippy --workspace --all-targets --locked -- -D warnings`.
+- Run `cargo test --workspace --locked`.
+- Run `cargo build --release --locked -p lampas-launcher-gpui` when changing UI, packaging, or platform code.
+- Write all text files with UTF-8 (no BOM) and LF (`\n`) line endings.
+- Use conventional commits for commit messages.
 
 ## Lampas knowledgebase (lampas-kb)
 

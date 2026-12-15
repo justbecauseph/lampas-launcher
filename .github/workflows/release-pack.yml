@@ -15,62 +15,125 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-latest
-            script: package:win
-          - os: ubuntu-latest
-            script: package:linux
+        os: [windows-latest, ubuntu-latest]
     steps:
       - name: Checkout exact workflow commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          bun-version: 1.4.2
-      - name: Frozen install
-        run: bun install --frozen-lockfile
-      - name: Install pinned Electron binary
-        run: node node_modules/electron/install.js
-      - name: Typecheck
-        run: bun run typecheck
-      - name: Build
-        run: bun run build
-      - name: Test exact artifact-producing commit
-        run: bun test
-      - name: Audit dependencies
-        run: bun audit
-      - name: Package without publishing
-        timeout-minutes: 20
-        run: bun run ${{ matrix.script }}
-      # Unsigned on purpose: the Microsoft Store signs the package during certification.
-      - name: Package Microsoft Store AppX
-        if: runner.os == 'Windows'
-        timeout-minutes: 20
-        run: bun run package:appx
-      - name: Verify packaged fuses
-        run: node scripts/verify-fuses.cjs
-      - name: Configure Linux sandbox helpers
+          toolchain: stable
+          components: rustfmt, clippy
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+
+      - name: Install Linux system dependencies and appimagetool
         if: runner.os == 'Linux'
         run: |
-          sudo chown root:root node_modules/electron/dist/chrome-sandbox release/linux-unpacked/chrome-sandbox
-          sudo chmod 4755 node_modules/electron/dist/chrome-sandbox release/linux-unpacked/chrome-sandbox
-      - name: Windows packaged smoke
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential pkg-config libfontconfig-dev \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libvulkan-dev libvulkan1 libssl-dev libdbus-1-dev libfuse2
+          curl -fsSL -o /tmp/appimagetool "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"
+          echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  /tmp/appimagetool" | sha256sum --check
+          chmod +x /tmp/appimagetool
+          sudo mv /tmp/appimagetool /usr/local/bin/appimagetool
+
+      - name: Verify release tag matches Cargo.toml version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo_ver=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)
+          tag_ver="${GITHUB_REF_NAME#v}"
+          if [ "$cargo_ver" != "$tag_ver" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match Cargo.toml version $cargo_ver"
+            exit 1
+          fi
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Test exact artifact-producing commit
+        run: cargo test --workspace --locked
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@d5571feaf0c8ff6854640432b6470e113fcd17d1 # cargo-audit
+        with:
+          tool: cargo-audit
+
+      - name: Audit dependencies
+        run: cargo audit
+
+      - name: Install NSIS (Windows)
         if: runner.os == 'Windows'
-        run: bun test/smoke/electron-smoke.ts --strict
-      - name: Linux packaged smoke
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
+            if (Get-Command choco -ErrorAction SilentlyContinue) {
+              choco install nsis --no-progress -y
+            } else {
+              winget install --id NSIS.NSIS --exact --silent --accept-package-agreements --accept-source-agreements
+            }
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Package Windows artifacts without publishing
+        if: runner.os == 'Windows'
+        timeout-minutes: 20
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File scripts/package-win.ps1 -RequireInstaller
+          # Unsigned on purpose: the Microsoft Store signs the package during certification.
+          pwsh -NoProfile -File scripts/package-msix.ps1
+
+      - name: Package Linux artifacts without publishing
         if: runner.os == 'Linux'
-        run: xvfb-run -a bun test/smoke/electron-smoke.ts --strict
+        timeout-minutes: 20
+        run: bash scripts/package-linux.sh
+
+      - name: Verify CLI version and Windows tray smoke
+        shell: bash
+        env:
+          RUNNER_OS: ${{ runner.os }}
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            exe=(./release/LampasLauncher-*-Windows.exe)
+            "${exe[0]}" --version
+            "${exe[0]}" --mock --smoke-tray-test
+          else
+            mkdir -p "$RUNNER_TEMP/smoke-tar"
+            tar -xzf ./release/LampasLauncher-*-Linux.tar.gz -C "$RUNNER_TEMP/smoke-tar"
+            bin=("$RUNNER_TEMP"/smoke-tar/LampasLauncher-*/lampas-launcher)
+            "${bin[0]}" --version
+          fi
+
       - name: Generate SBOM and artifact checksums
-        run: bun run security:artifacts
-      - name: Windows packaged module workflow and repair restart
-        if: runner.os == 'Windows'
-        run: node node_modules/electron/cli.js test/smoke/packaged-workflow.cjs --asar=release/win-unpacked/resources/app.asar "--user-data-dir=$env:RUNNER_TEMP/lampas-packaged-workflow-ci"
-      - name: Linux packaged module workflow and repair restart
-        if: runner.os == 'Linux'
-        run: xvfb-run -a node node_modules/electron/cli.js test/smoke/packaged-workflow.cjs --asar=release/linux-unpacked/resources/app.asar --user-data-dir="$RUNNER_TEMP/lampas-packaged-workflow-ci" --password-store=basic
+        shell: bash
+        env:
+          RUNNER_OS: ${{ runner.os }}
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            python scripts/security-artifacts.py
+          else
+            python3 scripts/security-artifacts.py
+          fi
+
+      - name: Verify checksums
+        working-directory: release
+        shell: bash
+        run: sha256sum --check SHA256SUMS-*.txt
+
       # Windows signing is optional; restore signature verification when certificate custody is ready.
       - name: Upload verified build artifacts
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

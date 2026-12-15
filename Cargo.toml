@@ -1,0 +1,60 @@
+[workspace]
+members = [
+    "crates/lampas-launcher-core",
+    "crates/lampas-launcher-cli",
+    "crates/lampas-launcher-gpui",
+]
+resolver = "2"
+
+[workspace.package]
+edition = "2024"
+version = "1.13.0"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+gpui = { git = "https://github.com/zed-industries/gpui.git", rev = "e7833edc84a99a2f35226d944edb6162c84e1e81" }
+gpui_platform = { git = "https://github.com/zed-industries/gpui.git", rev = "e7833edc84a99a2f35226d944edb6162c84e1e81" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "process"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+toml = "0.8"
+toml_edit = "0.22"
+jsonc-parser = { version = "0.26", features = ["cst"] }
+yaml-rust2 = "0.10"
+regex = "1"
+aes-gcm = "0.10"
+base64 = "0.22"
+sha2 = "0.10"
+sha1 = "0.10"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "native-tls"] }
+futures = "0.3"
+async-channel = "2.5"
+url = "2"
+zip = { version = "9.9", default-features = false, features = ["deflate"] }
+flate2 = "1"
+zeroize = { version = "1", features = ["derive"] }
+rand = "0.9"
+tempfile = "3"
+image = { version = "0.25", default-features = false, features = ["png", "ico", "jpeg", "webp"] }
+keyring = { version = "3", features = ["apple-native", "sync-secret-service", "crypto-rust"] }
+anyhow = "1"
+thiserror = "2"
+raw-window-handle = "0.6"
+windows = { version = "0.62", features = [
+    "Win32_Security_Cryptography",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_Foundation",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Shell",
+    "Win32_System_Console",
+    "Win32_Security",
+    "Win32_System_LibraryLoader",
+] }
+
+[patch.crates-io]
+# Recommended by zed-industries/gpui README for Linux event-loop idle throttling and EGL driver safety:
+calloop = { git = "https://github.com/zed-industries/calloop.git", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
+khronos-egl = { git = "https://github.com/zed-industries/khronos-egl.git", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }
