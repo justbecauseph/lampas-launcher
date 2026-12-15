@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::io::Write;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -12,6 +12,19 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Semaphore;
+
+use crate::policy_config::{
+    PortalPolicy, TransportKind, TransportPolicyError, TransportPolicyOptions,
+    fetch_with_client_and_redirect_policy, is_exact_loopback_host,
+};
+
+static ARTIFACT_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(format!("Lampas-Launcher/{}", crate::types::LAUNCHER_VERSION))
+        .build()
+        .expect("artifact http client")
+});
 
 pub const TRANSFER_LIMITS: TransferLimits = TransferLimits {
     json_bytes: 8 * 1024 * 1024,
@@ -563,7 +576,7 @@ pub fn retry_delay_ms(attempt_index: usize) -> u64 {
 /// Retries ONLY on `TransferError::SizeMismatch`, `Timeout`, retryable HTTP (429/5xx), or transient I/O.
 /// Fails immediately on hash mismatch (`TransferError::Integrity`) when size matches or is unspecified.
 pub async fn download_verified(
-    client: &reqwest::Client,
+    _client: &reqwest::Client,
     url: &str,
     destination: &Path,
     algo: HashAlgorithm,
@@ -575,6 +588,18 @@ pub async fn download_verified(
     let attempts = max_attempts.max(1);
     let mut last_err: Option<TransferError> = None;
 
+    let mut transport_opts = TransportPolicyOptions::new(TransportKind::Artifact);
+    transport_opts.max_redirects = Some(TRANSFER_LIMITS.max_redirects);
+    if !PortalPolicy::is_packaged_production()
+        && let Ok(parsed) = url::Url::parse(url)
+        && (parsed.scheme() == "http" || parsed.scheme() == "https")
+        && is_exact_loopback_host(parsed.host_str().unwrap_or(""))
+    {
+        transport_opts
+            .approved_origins
+            .push(parsed.origin().ascii_serialization());
+    }
+
     for attempt in 0..attempts {
         if attempt > 0 {
             let delay = retry_delay_ms(attempt - 1);
@@ -582,12 +607,30 @@ pub async fn download_verified(
         }
 
         let res = async {
-            let resp = tokio::time::timeout(DEFAULT_IDLE_TIMEOUT, client.get(url).send())
-                .await
-                .map_err(|_| TransferError::Timeout {
+            let resp = tokio::time::timeout(
+                DEFAULT_IDLE_TIMEOUT,
+                fetch_with_client_and_redirect_policy(
+                    &ARTIFACT_HTTP_CLIENT,
+                    url,
+                    None,
+                    &transport_opts,
+                ),
+            )
+            .await
+            .map_err(|_| TransferError::Timeout {
+                url: url.to_string(),
+                timeout_ms: DEFAULT_IDLE_TIMEOUT.as_millis() as u64,
+            })?
+            .map_err(|e| match e {
+                TransportPolicyError::Transport(msg) => TransferError::Io(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionReset,
+                    msg,
+                )),
+                other => TransferError::Policy {
                     url: url.to_string(),
-                    timeout_ms: DEFAULT_IDLE_TIMEOUT.as_millis() as u64,
-                })??;
+                    message: other.to_string(),
+                },
+            })?;
 
             let status = resp.status().as_u16();
             if !resp.status().is_success() {

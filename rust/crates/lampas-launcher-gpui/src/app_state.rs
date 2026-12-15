@@ -661,6 +661,8 @@ impl LauncherApp {
 
     pub fn trigger_sync_check(&mut self, force_repair: bool, cx: &mut Context<Self>) {
         let backend = Arc::clone(&self.backend);
+        self.launch_error = None;
+        self.launch_error_can_repair = false;
         self.sync_progress.status = if force_repair {
             SyncStatus::Repairing
         } else {
@@ -1293,6 +1295,35 @@ impl LauncherApp {
             screenshots.push((running_path.display().to_string(), running_dims));
             let _ = this.update(cx, |this, cx| {
                 this.game_running = false;
+                this.sync_progress = lampas_launcher_core::types::SyncProgress {
+                    status: lampas_launcher_core::types::SyncStatus::Downloading,
+                    message: "Downloading mods…".into(),
+                    current_file: None,
+                    files_completed: 4,
+                    total_files: 12,
+                    percent: 35.0,
+                    bytes_downloaded: 42 * 1024 * 1024,
+                    total_bytes: 120 * 1024 * 1024,
+                };
+                cx.notify();
+            });
+            cx.background_executor()
+                .timer(Duration::from_millis(120))
+                .await;
+            let syncing_path = cfg.screenshot_dir.join("gpui_maraha_play_syncing.png");
+            let syncing_dims = win_metrics::capture_process_window_png(&syncing_path).ok();
+            screenshots.push((syncing_path.display().to_string(), syncing_dims));
+            let _ = this.update(cx, |this, cx| {
+                this.sync_progress = lampas_launcher_core::types::SyncProgress {
+                    status: lampas_launcher_core::types::SyncStatus::Idle,
+                    message: "Ready to play".into(),
+                    current_file: None,
+                    files_completed: 0,
+                    total_files: 0,
+                    percent: 0.0,
+                    bytes_downloaded: 0,
+                    total_bytes: 0,
+                };
                 cx.notify();
             });
 

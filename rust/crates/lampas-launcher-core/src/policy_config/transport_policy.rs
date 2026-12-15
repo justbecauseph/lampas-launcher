@@ -167,6 +167,8 @@ fn is_approved_host(url: &Url, kind: TransportKind) -> bool {
         TransportKind::PublicMetadata => PUBLIC_METADATA_HOSTS.contains(&hostname.as_str()),
         TransportKind::Artifact => {
             ARTIFACT_HOSTS.contains(&hostname.as_str())
+                || host_matches_suffix(&hostname, "t3.storageapi.dev")
+                || host_matches_suffix(&hostname, "storage.railway.app")
                 || host_matches_suffix(&hostname, "modrinth.com")
                 || host_matches_suffix(&hostname, "forgecdn.net")
         }
@@ -188,6 +190,9 @@ fn is_allowed_url(
 ) -> bool {
     let origin = url.origin().ascii_serialization().to_ascii_lowercase();
     let host = url.host_str().unwrap_or("");
+    if approved_origins.contains(&origin) && is_exact_loopback_host(host) {
+        return !PortalPolicy::is_packaged_production();
+    }
     if is_exact_loopback_host(host) {
         return PortalPolicy::is_loopback_allowed();
     }
@@ -249,6 +254,23 @@ pub async fn fetch_with_redirect_policy(
     init_headers: Option<HeaderMap>,
     options: &TransportPolicyOptions,
 ) -> Result<reqwest::Response, TransportPolicyError> {
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(options.timeout_secs.unwrap_or(30)))
+        .build()
+        .map_err(|e| TransportPolicyError::Transport(e.to_string()))?;
+
+    fetch_with_client_and_redirect_policy(&client, raw_url, init_headers, options).await
+}
+
+/// Fetches `raw_url` using a caller-supplied `Policy::none()` `reqwest::Client`,
+/// validating every redirect hop against `options` and stripping sensitive headers.
+pub async fn fetch_with_client_and_redirect_policy(
+    no_redirect_client: &reqwest::Client,
+    raw_url: &str,
+    init_headers: Option<HeaderMap>,
+    options: &TransportPolicyOptions,
+) -> Result<reqwest::Response, TransportPolicyError> {
     let approved_origins: HashSet<String> = options
         .approved_origins
         .iter()
@@ -264,14 +286,8 @@ pub async fn fetch_with_redirect_policy(
     };
     let max_redirects = options.max_redirects.unwrap_or(DEFAULT_MAX_REDIRECTS);
 
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(options.timeout_secs.unwrap_or(30)))
-        .build()
-        .map_err(|e| TransportPolicyError::Transport(e.to_string()))?;
-
     for redirect_count in 0.. {
-        let resp = client
+        let resp = no_redirect_client
             .get(current.as_str())
             .headers(headers.clone())
             .send()

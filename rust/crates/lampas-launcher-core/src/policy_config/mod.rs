@@ -42,5 +42,5 @@ pub use privacy::{
 };
 pub use transport_policy::{
     TransportKind, TransportPolicyError, TransportPolicyOptions,
-    fetch_with_redirect_policy, validate_transport_url,
+    fetch_with_client_and_redirect_policy, fetch_with_redirect_policy, validate_transport_url,
 };

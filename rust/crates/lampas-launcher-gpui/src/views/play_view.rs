@@ -4,20 +4,50 @@ use gpui::{
     Animation, AnimationExt, Context, FontWeight, div, linear_color_stop,
     linear_gradient, prelude::*, px, rgb, rgba, svg,
 };
-use lampas_launcher_core::types::{MinecraftServerState, SyncStatus};
+use lampas_launcher_core::types::{MinecraftServerState, SyncProgress, SyncStatus};
 
 use crate::app_state::{ActiveView, LauncherApp};
 use crate::assets::{ICON_EXTERNAL_OPEN, ICON_HERO_MIST, ICON_HERO_STARS, icon_svg};
 use crate::theme::{
     ASH, BONE, DUSK, DUSK_RAISED, EMBER, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, GILT_BRIGHT,
-    HAIRLINE, MIASMA, MIASMA_DEEP, VAULT, VAULT_DEEP, btn_secondary, card,
+    HAIRLINE, MIASMA, MIASMA_DEEP, VAULT, VAULT_DEEP, btn_secondary,
 };
 use crate::utils::display_game_dir;
 
+fn format_megabytes(bytes: u64) -> String {
+    let mb = (bytes as f64) / (1024.0 * 1024.0);
+    if bytes < 10 * 1024 * 1024 {
+        format!("{mb:.1} MB")
+    } else {
+        format!("{mb:.0} MB")
+    }
+}
+
+fn describe_sync_progress(prog: &SyncProgress) -> String {
+    if prog.status == SyncStatus::Downloading && prog.total_bytes > 0 {
+        return format!(
+            "Downloading {} of {}",
+            format_megabytes(prog.bytes_downloaded),
+            format_megabytes(prog.total_bytes)
+        );
+    }
+    if prog.total_files > 0 && prog.status != SyncStatus::Complete {
+        let base = if prog.message.is_empty() {
+            "Updating"
+        } else {
+            prog.message.as_str()
+        };
+        return format!("{base} ({}/{})", prog.files_completed, prog.total_files);
+    }
+    if !prog.message.is_empty() {
+        prog.message.clone()
+    } else {
+        "Updating…".to_string()
+    }
+}
+
 pub fn render_play_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl IntoElement {
     let pct = app.sync_progress.percent.clamp(0.0, 100.0);
-    let mb_done = (app.sync_progress.bytes_downloaded as f64) / (1024.0 * 1024.0);
-    let mb_total = (app.sync_progress.total_bytes as f64) / (1024.0 * 1024.0);
     let is_syncing = matches!(
         app.sync_progress.status,
         SyncStatus::Checking | SyncStatus::Downloading | SyncStatus::Verifying | SyncStatus::Staging | SyncStatus::Repairing
@@ -375,37 +405,40 @@ pub fn render_play_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                 )
                                 .when(is_syncing, |el| {
                                     el.child(
-                                        card()
+                                        div()
                                             .id("progress-container")
                                             .w_full()
                                             .min_w_0()
-                                            .p_3p5()
                                             .flex()
                                             .flex_col()
-                                            .gap_2()
+                                            .gap(px(8.0))
                                             .child(
                                                 div()
                                                     .w_full()
                                                     .min_w_0()
                                                     .flex()
+                                                    .items_baseline()
                                                     .justify_between()
-                                                    .gap_3()
-                                                    .font_family(FONT_MONO)
-                                                    .text_size(px(11.0))
-                                                    .text_color(rgb(BONE))
+                                                    .gap(px(12.0))
                                                     .child(
                                                         div()
                                                             .flex_1()
                                                             .min_w_0()
                                                             .truncate()
-                                                            .child(app.sync_progress.message.clone()),
+                                                            .font_family(FONT_SANS)
+                                                            .text_size(px(14.0))
+                                                            .text_color(rgb(BONE))
+                                                            .child(describe_sync_progress(
+                                                                &app.sync_progress,
+                                                            )),
                                                     )
                                                     .child(
                                                         div()
                                                             .flex_shrink_0()
-                                                            .child(format!(
-                                                                "{mb_done:.1} / {mb_total:.1} MB · {pct:.0}%"
-                                                            )),
+                                                            .font_family(FONT_MONO)
+                                                            .text_size(px(13.0))
+                                                            .text_color(rgb(ASH))
+                                                            .child(format!("{pct:.0}%")),
                                                     ),
                                             )
                                             .child(
@@ -413,6 +446,7 @@ pub fn render_play_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                                     .w_full()
                                                     .h(px(4.0))
                                                     .bg(rgb(VAULT_DEEP))
+                                                    .overflow_hidden()
                                                     .child(
                                                         div()
                                                             .w(gpui::relative((pct / 100.0) as f32))
@@ -422,75 +456,81 @@ pub fn render_play_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                             ),
                                     )
                                 })
-                                .when_some(app.launch_error.as_ref(), |el, err| {
-                                    el.child(
-                                        div()
-                                            .id("launch-error")
-                                            .w_full()
-                                            .min_w_0()
-                                            .px_4()
-                                            .py_3()
-                                            .bg(rgba(0x14102699))
-                                            .border_l_2()
-                                            .border_color(rgb(MIASMA))
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap_4()
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .gap_0p5()
-                                                    .child(
-                                                        div()
-                                                            .font_family(FONT_SANS)
-                                                            .font_weight(FontWeight::MEDIUM)
-                                                            .text_size(px(14.0))
-                                                            .text_color(rgb(MIASMA))
-                                                            .child("Minecraft didn't start"),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .font_family(FONT_SANS)
-                                                            .text_size(px(14.0))
-                                                            .text_color(rgba(0xece6dae6))
-                                                            .child(err.clone()),
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap_2()
-                                                    .child(
-                                                        btn_secondary("btn-err-logs", "View logs")
+                                .when(!is_syncing, |el| {
+                                    el.when_some(app.launch_error.as_ref(), |el, err| {
+                                        el.child(
+                                            div()
+                                                .id("launch-error")
+                                                .w_full()
+                                                .min_w_0()
+                                                .px_4()
+                                                .py_3()
+                                                .bg(rgba(0x14102699))
+                                                .border_l_2()
+                                                .border_color(rgb(MIASMA))
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap_4()
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .overflow_hidden()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap_0p5()
+                                                        .child(
+                                                            div()
+                                                                .font_family(FONT_SANS)
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_size(px(14.0))
+                                                                .text_color(rgb(MIASMA))
+                                                                .child("Minecraft didn't start"),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .font_family(FONT_SANS)
+                                                                .text_size(px(14.0))
+                                                                .text_color(rgba(0xece6dae6))
+                                                                .child(err.clone()),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap_2()
+                                                        .child(
+                                                            btn_secondary(
+                                                                "btn-err-logs",
+                                                                "View logs",
+                                                            )
                                                             .on_click(cx.listener(|this, _, _, cx| {
                                                                 this.active_view =
                                                                     ActiveView::Console;
                                                                 cx.notify();
                                                             })),
-                                                    )
-                                                    .when(app.launch_error_can_repair, |row| {
-                                                        row.child(
-                                                            btn_secondary(
-                                                                "btn-err-repair",
-                                                                "Repair and try again",
-                                                            )
-                                                            .on_click(cx.listener(
-                                                                |this, _, _, cx| {
-                                                                    this.trigger_sync_check(
-                                                                        true, cx,
-                                                                    );
-                                                                },
-                                                            )),
                                                         )
-                                                    }),
-                                            ),
-                                    )
+                                                        .when(app.launch_error_can_repair, |row| {
+                                                            row.child(
+                                                                btn_secondary(
+                                                                    "btn-err-repair",
+                                                                    "Repair and try again",
+                                                                )
+                                                                .on_click(cx.listener(
+                                                                    |this, _, _, cx| {
+                                                                        this.trigger_launch(
+                                                                            true, cx,
+                                                                        );
+                                                                    },
+                                                                )),
+                                                            )
+                                                        }),
+                                                ),
+                                        )
+                                    })
                                 })
                                 // .launch-wiki
                                 .child(
@@ -644,12 +684,12 @@ fn render_play_button(
 
     if is_syncing {
         let label = match app.sync_progress.status {
-            SyncStatus::Checking => "Checking…",
+            SyncStatus::Checking => "Checking for updates…",
             SyncStatus::Downloading => "Downloading…",
-            SyncStatus::Verifying => "Verifying…",
-            SyncStatus::Staging => "Staging…",
+            SyncStatus::Verifying => "Checking files…",
+            SyncStatus::Staging => "Installing…",
             SyncStatus::Repairing => "Repairing…",
-            _ => "Syncing…",
+            _ => "Updating…",
         };
         return div()
             .id("btn-play")

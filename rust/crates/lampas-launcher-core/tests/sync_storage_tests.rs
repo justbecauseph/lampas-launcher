@@ -150,6 +150,122 @@ async fn download_verified_retries_size_mismatch_but_not_hash_mismatch() {
     let _ = fs::remove_dir_all(&root);
 }
 
+#[tokio::test]
+async fn download_verified_follows_approved_302_and_blocks_unapproved_redirect() {
+    use lampas_launcher_core::policy_config::{
+        TransportKind, TransportPolicyOptions, validate_transport_url,
+    };
+
+    // Portal dev blob URL and t3.storageapi.dev presigned target are both approved artifact URLs
+    assert!(
+        validate_transport_url(
+            "https://dev.lampas.town/api/v1/blobs/ee9b342dfdf0913dae4b8f3d7bd7cf45263243ccf08df993055f1cac729e6ee7",
+            &TransportPolicyOptions::new(TransportKind::Artifact)
+        )
+        .is_ok()
+    );
+    assert!(
+        validate_transport_url(
+            "https://t3.storageapi.dev/lampas-blobs/blobs/ee/ee9b342dfdf0913dae4b8f3d7bd7cf45263243ccf08df993055f1cac729e6ee7",
+            &TransportPolicyOptions::new(TransportKind::Artifact)
+        )
+        .is_ok()
+    );
+
+    let root = temp_dir("dl-redirect");
+    let good_body = b"redirected-blob-payload".to_vec();
+    let good_hash = sha256_hex(&good_body);
+    let evil_attempts = Arc::new(AtomicUsize::new(0));
+    let evil_c = Arc::clone(&evil_attempts);
+    let body_c = good_body.clone();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let body_c = body_c.clone();
+            let evil_c = Arc::clone(&evil_c);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let resp = match path {
+                    "/api/v1/blobs/good" => {
+                        "HTTP/1.1 302 Found\r\nLocation: /storage/good\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_string()
+                    }
+                    "/storage/good" => {
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body_c.len()
+                        );
+                        let _ = socket.write_all(head.as_bytes()).await;
+                        let _ = socket.write_all(&body_c).await;
+                        return;
+                    }
+                    "/api/v1/blobs/evil" => {
+                        evil_c.fetch_add(1, Ordering::SeqCst);
+                        "HTTP/1.1 302 Found\r\nLocation: https://evil.example.com/payload.jar\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_string()
+                    }
+                    _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_string(),
+                };
+                let _ = socket.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let client = reqwest::Client::new();
+    let base_url = format!("http://127.0.0.1:{port}");
+
+    // 1. Approved 302 redirect succeeds and verifies SHA-256
+    let dest_ok = root.join("ok.bin");
+    let (sz, sha) = download_verified(
+        &client,
+        &format!("{base_url}/api/v1/blobs/good"),
+        &dest_ok,
+        HashAlgorithm::Sha256,
+        &good_hash,
+        Some(good_body.len() as u64),
+        1024 * 1024,
+        3,
+    )
+    .await
+    .unwrap();
+    assert_eq!(sz, good_body.len() as u64);
+    assert_eq!(sha, good_hash);
+
+    // 2. Unapproved 302 target fails immediately with TransferError::Policy (0 retries)
+    let dest_evil = root.join("evil.bin");
+    let err = download_verified(
+        &client,
+        &format!("{base_url}/api/v1/blobs/evil"),
+        &dest_evil,
+        HashAlgorithm::Sha256,
+        &good_hash,
+        Some(good_body.len() as u64),
+        1024 * 1024,
+        5,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, TransferError::Policy { .. }), "got {err:?}");
+    assert_eq!(evil_attempts.load(Ordering::SeqCst), 1);
+    assert!(!dest_evil.exists());
+
+    server.abort();
+    let _ = fs::remove_dir_all(&root);
+}
+
 #[test]
 fn seed_file_places_once_and_keeps_existing() {
     let root = temp_dir("seed");
