@@ -640,6 +640,7 @@ impl LauncherApp {
                         this.game_running = true;
                         this.launch_error = None;
                         this.sync_progress.status = SyncStatus::Idle;
+                        this.refresh_content_after_sync(cx);
                     }
                     Ok(Ok(readiness)) => {
                         this.sync_progress.status = SyncStatus::Error;
@@ -706,6 +707,7 @@ impl LauncherApp {
                         this.sync_progress.percent = 100.0;
                         this.launch_error = None;
                         this.launch_error_can_repair = false;
+                        this.refresh_content_after_sync(cx);
                         this.push_toast(
                             r.message.unwrap_or_else(|| "All game files verified.".into()),
                             ToastKind::Success,
@@ -723,6 +725,25 @@ impl LauncherApp {
                 }
                 cx.notify();
             });
+        })
+        .detach();
+    }
+
+    pub fn refresh_content_after_sync(&mut self, cx: &mut Context<Self>) {
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = Tokio::spawn(cx, async move { backend.refresh_local_content().await }).await;
+            if let Ok(Ok((runtime, mods, packs))) = res {
+                let _ = this.update(cx, |this, cx| {
+                    this.installed_runtime = runtime;
+                    this.mod_catalog = mods;
+                    this.resource_packs = packs;
+                    if this.settings.external_images {
+                        this.fetch_mod_icons_async(cx);
+                    }
+                    cx.notify();
+                });
+            }
         })
         .detach();
     }

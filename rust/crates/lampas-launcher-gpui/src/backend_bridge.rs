@@ -45,6 +45,9 @@ pub trait LauncherBackend: Send + Sync + 'static {
     fn get_settings_sync(&self) -> RendererSettingsDto;
     fn poll_live_state(&self) -> BoxFuture<'_, LiveTickSnapshot>;
     fn poll_server_status(&self) -> BoxFuture<'_, ServerStatus>;
+    fn refresh_local_content(
+        &self,
+    ) -> BoxFuture<'_, (Option<InstalledRuntimeInfo>, Vec<ModCatalogEntry>, ResourcePackListing)>;
     fn start_sync(&self, force_repair: bool) -> BoxFuture<'_, SyncResult>;
     fn launch_game(&self, force_repair: bool) -> BoxFuture<'_, LaunchReadiness>;
     fn stop_game(&self) -> BoxFuture<'_, ()>;
@@ -719,6 +722,14 @@ impl LauncherBackend for MockBackend {
         let st = self.state.lock().unwrap().server_status.clone();
         Box::pin(async move { Ok(st) })
     }
+
+    fn refresh_local_content(
+        &self,
+    ) -> BoxFuture<'_, (Option<InstalledRuntimeInfo>, Vec<ModCatalogEntry>, ResourcePackListing)>
+    {
+        let s = self.state.lock().unwrap().clone();
+        Box::pin(async move { Ok((s.installed_runtime, s.mod_catalog, s.resource_packs)) })
+    }
 }
 
 pub struct LiveBackend {
@@ -796,6 +807,20 @@ impl LauncherBackend for LiveBackend {
     fn poll_server_status(&self) -> BoxFuture<'_, ServerStatus> {
         let svc = Arc::clone(&self.service);
         Box::pin(async move { Ok(svc.get_server_status().await) })
+    }
+
+    fn refresh_local_content(
+        &self,
+    ) -> BoxFuture<'_, (Option<InstalledRuntimeInfo>, Vec<ModCatalogEntry>, ResourcePackListing)>
+    {
+        let svc = Arc::clone(&self.service);
+        Box::pin(async move {
+            Ok((
+                svc.get_installed_runtime(),
+                svc.get_mod_catalog(),
+                svc.list_resource_packs(),
+            ))
+        })
     }
 
     fn start_sync(&self, force_repair: bool) -> BoxFuture<'_, SyncResult> {

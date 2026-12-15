@@ -583,3 +583,200 @@ async fn directory_move_cross_drive_and_recovery_cases() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn sync_pack_reconciles_required_resource_packs_into_options_txt_and_state() {
+    use lampas_launcher_core::mc_runtime::read_selected_resource_packs;
+    use lampas_launcher_core::types::{ReleaseLaunchConfig, RequiredResourcePack};
+
+    let root = temp_dir("sync-req-rp");
+    let game_dir = root.join("game");
+    fs::create_dir_all(&game_dir).unwrap();
+
+    let rp1_bytes = b"PK-better-leaves-zip-payload".to_vec();
+    let rp1_hash = sha256_hex(&rp1_bytes);
+    let rp2_bytes = b"PK-vocal-villagers-zip-payload".to_vec();
+    let rp2_hash = sha256_hex(&rp2_bytes);
+    let options_seed = b"version:4903\nresourcePacks:[\"vanilla\",\"punchy:punchy\"]\n".to_vec();
+    let options_hash = sha256_hex(&options_seed);
+
+    let r1_c = rp1_bytes.clone();
+    let r2_c = rp2_bytes.clone();
+    let opt_c = options_seed.clone();
+    let (base_url, server) = spawn_mock_http(move |path| match path.as_str() {
+        "/blobs/rp1" => (200, r1_c.clone()),
+        "/blobs/rp2" => (200, r2_c.clone()),
+        "/blobs/options" => (200, opt_c.clone()),
+        _ => (404, Vec::new()),
+    })
+    .await;
+
+    let rp1 = RequiredResourcePack {
+        id: "better-leaves".to_string(),
+        filename: "Better-Leaves-9.6.zip".to_string(),
+        path: "resourcepacks/Better-Leaves-9.6.zip".to_string(),
+        sha256: rp1_hash.clone(),
+        sha1: None,
+    };
+    let rp2 = RequiredResourcePack {
+        id: "vvi".to_string(),
+        filename: "§a§lVocal Villagers §r§71.5.zip".to_string(),
+        path: "resourcepacks/§a§lVocal Villagers §r§71.5.zip".to_string(),
+        sha256: rp2_hash.clone(),
+        sha1: None,
+    };
+
+    let mut release = ReleaseDescriptor {
+        minecraft: "26.2".to_string(),
+        loader: LoaderSpec {
+            loader_type: "fabric".to_string(),
+            version: "0.20.1".to_string(),
+        },
+        schema_version: 1,
+        pack: "Lampas 2".to_string(),
+        version: "2.7.13".to_string(),
+        minimum_launcher_version: "1.9.0".to_string(),
+        protocol: 3,
+        git_commit: None,
+        created: "2026-12-15T00:00:00.000Z".to_string(),
+        client_manifest: "/api/v1/releases/2.7.13/client-manifest".to_string(),
+        server_manifest: "/api/v1/releases/2.7.13/server-manifest".to_string(),
+        total_mods: Some(0),
+        total_files: Some(3),
+        sync_generation: None,
+        launch: Some(ReleaseLaunchConfig {
+            auto_connect: Some(true),
+            server: Some("play.lampas.town:25576".to_string()),
+            required_resource_packs: Some(vec![rp1.clone(), rp2.clone()]),
+        }),
+    };
+
+    let manifest = ClientManifest {
+        schema_version: Some(2),
+        pack: "Lampas 2".to_string(),
+        version: "2.7.13".to_string(),
+        minecraft: Some("26.2".to_string()),
+        loader: None,
+        mods: vec![],
+        files: vec![
+            ManifestFileEntry {
+                path: rp1.path.clone(),
+                hashes: ManifestFileHashes {
+                    sha256: rp1_hash.clone(),
+                    sha1: None,
+                },
+                size: rp1_bytes.len() as u64,
+                policy: "MANAGED".to_string(),
+                side: None,
+                download: ManifestDownloadInfo {
+                    url: "/blobs/rp1".to_string(),
+                    provider: Some("lampas".to_string()),
+                },
+            },
+            ManifestFileEntry {
+                path: rp2.path.clone(),
+                hashes: ManifestFileHashes {
+                    sha256: rp2_hash.clone(),
+                    sha1: None,
+                },
+                size: rp2_bytes.len() as u64,
+                policy: "MANAGED".to_string(),
+                side: None,
+                download: ManifestDownloadInfo {
+                    url: "/blobs/rp2".to_string(),
+                    provider: Some("lampas".to_string()),
+                },
+            },
+            ManifestFileEntry {
+                path: "options.txt".to_string(),
+                hashes: ManifestFileHashes {
+                    sha256: options_hash,
+                    sha1: None,
+                },
+                size: options_seed.len() as u64,
+                policy: "PRESERVE".to_string(),
+                side: None,
+                download: ManifestDownloadInfo {
+                    url: "/blobs/options".to_string(),
+                    provider: Some("lampas".to_string()),
+                },
+            },
+        ],
+        config_patches: vec![],
+    };
+
+    let custom_mods = HashSet::new();
+    let disabled = HashSet::new();
+    let client = reqwest::Client::new();
+
+    LauncherSync::sync_pack(
+        &client,
+        SyncOptions {
+            game_dir: &game_dir,
+            release: &release,
+            manifest: &manifest,
+            base_url: &base_url,
+            full_repair: false,
+            disabled_mod_ids: &disabled,
+            custom_mod_filenames: &custom_mods,
+            progress_cb: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        read_selected_resource_packs(&game_dir).unwrap(),
+        Some(vec![
+            "vanilla".to_string(),
+            "punchy:punchy".to_string(),
+            "file/Better-Leaves-9.6.zip".to_string(),
+            "file/§a§lVocal Villagers §r§71.5.zip".to_string(),
+        ])
+    );
+
+    let state: InstallationState =
+        serde_json::from_str(&fs::read_to_string(game_dir.join(".lampas/installation.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        state.managed_resource_packs,
+        Some(vec![
+            "Better-Leaves-9.6.zip".to_string(),
+            "§a§lVocal Villagers §r§71.5.zip".to_string(),
+        ])
+    );
+
+    // Second sync removing Better-Leaves removes only the old managed entry while keeping user + remaining pack
+    release.launch = Some(ReleaseLaunchConfig {
+        auto_connect: Some(true),
+        server: Some("play.lampas.town:25576".to_string()),
+        required_resource_packs: Some(vec![rp2.clone()]),
+    });
+    LauncherSync::sync_pack(
+        &client,
+        SyncOptions {
+            game_dir: &game_dir,
+            release: &release,
+            manifest: &manifest,
+            base_url: &base_url,
+            full_repair: false,
+            disabled_mod_ids: &disabled,
+            custom_mod_filenames: &custom_mods,
+            progress_cb: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        read_selected_resource_packs(&game_dir).unwrap(),
+        Some(vec![
+            "vanilla".to_string(),
+            "punchy:punchy".to_string(),
+            "file/§a§lVocal Villagers §r§71.5.zip".to_string(),
+        ])
+    );
+
+    server.abort();
+    let _ = fs::remove_dir_all(&root);
+}

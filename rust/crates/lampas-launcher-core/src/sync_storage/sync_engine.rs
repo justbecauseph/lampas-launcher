@@ -713,6 +713,24 @@ impl LauncherSync {
             }
         }
 
+        // Phase 4b: Reconcile required resource packs into options.txt (fail hard on integrity/IO failure)
+        let current_req_packs: &[crate::types::RequiredResourcePack] = opts
+            .release
+            .launch
+            .as_ref()
+            .and_then(|l| l.required_resource_packs.as_deref())
+            .unwrap_or(&[]);
+        let prev_managed: &[String] = prev_state
+            .managed_resource_packs
+            .as_deref()
+            .unwrap_or(&[]);
+        let updated_managed_packs = crate::mc_runtime::reconcile_required_resource_packs(
+            opts.game_dir,
+            current_req_packs,
+            prev_managed,
+        )
+        .await?;
+
         // Phase 5: Config patch reconciliation
         let prev_applied: BTreeMap<String, AppliedConfigPatchState> = prev_state
             .applied_config_patches
@@ -754,10 +772,10 @@ impl LauncherSync {
         let next_state = InstallationState {
             pack: opts.release.pack.clone(),
             version: opts.release.version.clone(),
-            installed_at: "2026-12-15T00:00:00.000Z".to_string(),
+            installed_at: crate::mc_runtime::internal::current_iso8601_utc(),
             sync_generation: opts.release.sync_generation.clone(),
             release_version: Some(opts.release.version.clone()),
-            managed_resource_packs: prev_state.managed_resource_packs,
+            managed_resource_packs: Some(updated_managed_packs),
             applied_config_patches: Some(applied_patches),
             files: next_files,
             extra: BTreeMap::new(),
