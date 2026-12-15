@@ -1,6 +1,6 @@
 param(
     [string]$ReportPath = "C:\Users\markj\source\repos\lampas-launcher-gpui\rust\reports\gpui-metrics.json",
-    [string]$ScreenshotPath = "C:\Users\markj\.gemini\antigravity\brain\b7dded48-f9c0-42a9-ba00-9bc07e815aea\gpui_maraha_spike.png",
+    [string]$ScreenshotDir = "C:\Users\markj\.gemini\antigravity\brain\b7dded48-f9c0-42a9-ba00-9bc07e815aea",
     [switch]$Clean
 )
 
@@ -39,7 +39,7 @@ if (-not (Test-Path $reportDir)) {
     New-Item -ItemType Directory -Path $reportDir -Force | Out-Null
 }
 
-& $exePath --smoke-benchmark $ReportPath --screenshot $ScreenshotPath
+& $exePath --smoke-benchmark $ReportPath --screenshot-dir $ScreenshotDir
 if ($LASTEXITCODE -ne 0) {
     throw "lampas-launcher-gpui.exe --smoke-benchmark failed with exit code $LASTEXITCODE"
 }

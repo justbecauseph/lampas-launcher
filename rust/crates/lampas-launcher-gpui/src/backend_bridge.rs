@@ -1,0 +1,707 @@
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+
+use anyhow::Result;
+use lampas_launcher_core::types::*;
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
+
+#[derive(Debug, Clone)]
+pub struct InitialSnapshot {
+    pub settings: RendererSettingsDto,
+    pub directory_status: DirectoryStatus,
+    pub user: Option<RendererUserProfile>,
+    pub auth_status: AuthStorageStatusDto,
+    pub server_status: ServerStatus,
+    pub update_info: Option<LauncherUpdateInfo>,
+    pub installed_runtime: Option<InstalledRuntimeInfo>,
+    pub mod_catalog: Vec<ModCatalogEntry>,
+    pub custom_shaders: Vec<CustomShaderPack>,
+    pub resource_packs: ResourcePackListing,
+    pub sync_progress: SyncProgress,
+    pub logs: Vec<GameLogEntry>,
+    pub dropped_logs: u64,
+    pub game_running: bool,
+    pub launch_readiness: LaunchReadiness,
+}
+
+pub trait LauncherBackend: Send + Sync + 'static {
+    fn load_initial(&self) -> BoxFuture<'_, InitialSnapshot>;
+    fn start_sync(&self, force_repair: bool) -> BoxFuture<'_, SyncResult>;
+    fn launch_game(&self, force_repair: bool) -> BoxFuture<'_, LaunchReadiness>;
+    fn stop_game(&self) -> BoxFuture<'_, ()>;
+    fn sign_in(&self) -> BoxFuture<'_, Option<RendererUserProfile>>;
+    fn sign_out(&self) -> BoxFuture<'_, ()>;
+    fn update_settings(&self, patch: UpdateSettingsDto) -> BoxFuture<'_, RendererSettingsDto>;
+    fn toggle_mod(&self, id_or_filename: String, enabled: bool) -> BoxFuture<'_, Vec<ModCatalogEntry>>;
+    fn add_custom_mods(&self, paths: Vec<String>) -> BoxFuture<'_, Vec<ModCatalogEntry>>;
+    fn remove_custom_mod(&self, filename: String) -> BoxFuture<'_, Vec<ModCatalogEntry>>;
+    fn add_custom_shaders(&self, paths: Vec<String>) -> BoxFuture<'_, Vec<CustomShaderPack>>;
+    fn remove_custom_shader(&self, filename: String) -> BoxFuture<'_, Vec<CustomShaderPack>>;
+    fn toggle_resource_pack(&self, filename: String, enabled: bool) -> BoxFuture<'_, ResourcePackListing>;
+    fn add_resource_packs(&self, paths: Vec<String>) -> BoxFuture<'_, ResourcePackListing>;
+    fn remove_resource_pack(&self, filename: String) -> BoxFuture<'_, ResourcePackListing>;
+    fn validate_directory(&self, target: String) -> BoxFuture<'_, DirectoryValidationResult>;
+    fn move_directory(&self, target: String) -> BoxFuture<'_, DirectoryMoveResult>;
+    fn remove_game_files(&self) -> BoxFuture<'_, GameFilesRemovalResultDto>;
+    fn open_location(&self, loc: KnownLocationId) -> BoxFuture<'_, ()>;
+}
+
+pub struct MockBackend {
+    state: Arc<Mutex<InitialSnapshot>>,
+}
+
+impl MockBackend {
+    pub fn new() -> Self {
+        let mut logs = Vec::with_capacity(10_000);
+        for i in 0..10_000usize {
+            let (level, msg) = match i % 29 {
+                0 => (
+                    GameLogLevel::Error,
+                    format!("[Render thread/ERROR]: #{i:05} Shader uniform fallback applied for maraha:mist_pass"),
+                ),
+                5 | 17 => (
+                    GameLogLevel::Warn,
+                    format!("[Worker-Main-4/WARN]: #{i:05} Chunk mesh rebuild exceeded 4.2ms budget near (-128, 192)"),
+                ),
+                11 => (
+                    GameLogLevel::Chat,
+                    format!("[Render thread/INFO]: [CHAT] <Viora> Welcome to Maraha, Sky City of Elandria (#{i:05})"),
+                ),
+                _ => (
+                    GameLogLevel::Info,
+                    format!("[Server thread/INFO]: #{i:05} Loaded Lampas 2 pack asset batch & verified Fabric 0.20.1 registry"),
+                ),
+            };
+            let sec = (i / 100) % 60;
+            let min = (i / 6000) % 60;
+            logs.push(GameLogEntry {
+                timestamp: format!("12:{min:02}:{sec:02}"),
+                level,
+                message: msg,
+            });
+        }
+
+        let mod_catalog = vec![
+            ModCatalogEntry {
+                id: "sodium".into(),
+                name: Some("Sodium".into()),
+                filename: Some("sodium-fabric-0.6.13+mc26.2.jar".into()),
+                description: Some("Modern rendering engine and client-side optimization mod.".into()),
+                side: ModSide::Client,
+                categories: Some(vec!["Performance".into(), "Graphics".into()]),
+                source: ModSource::Official,
+                kind: Some(ModKind::Mod),
+                enabled: true,
+                can_disable: false,
+                size: Some(1_420_000),
+                icon_url: None,
+                source_url: Some("https://modrinth.com/mod/sodium".into()),
+            },
+            ModCatalogEntry {
+                id: "iris".into(),
+                name: Some("Iris Shaders".into()),
+                filename: Some("iris-fabric-1.8.8+mc26.2.jar".into()),
+                description: Some("Modern shaders mod compatible with OptiFine shader packs.".into()),
+                side: ModSide::Client,
+                categories: Some(vec!["Graphics".into(), "Shaders".into()]),
+                source: ModSource::Official,
+                kind: Some(ModKind::Mod),
+                enabled: true,
+                can_disable: true,
+                size: Some(2_850_000),
+                icon_url: None,
+                source_url: Some("https://modrinth.com/mod/iris".into()),
+            },
+            ModCatalogEntry {
+                id: "lampas-yggdrasil".into(),
+                name: Some("Lampas Yggdrasil".into()),
+                filename: Some("lampas-yggdrasil-2.6.92.jar".into()),
+                description: Some("Core Miasma, World Tiers, and combat system for Lampas 2.".into()),
+                side: ModSide::Both,
+                categories: Some(vec!["Gameplay".into(), "Core".into()]),
+                source: ModSource::Official,
+                kind: Some(ModKind::Mod),
+                enabled: true,
+                can_disable: false,
+                size: Some(3_400_000),
+                icon_url: None,
+                source_url: None,
+            },
+            ModCatalogEntry {
+                id: "distant-decorations".into(),
+                name: Some("Distant Decorations".into()),
+                filename: Some("distant-decorations-1.2.0.jar".into()),
+                description: Some("First-party Maraha architectural detail blocks.".into()),
+                side: ModSide::Both,
+                categories: Some(vec!["Building".into()]),
+                source: ModSource::Official,
+                kind: Some(ModKind::Mod),
+                enabled: false,
+                can_disable: true,
+                size: Some(680_000),
+                icon_url: None,
+                source_url: None,
+            },
+            ModCatalogEntry {
+                id: "custom-hud-tweak".into(),
+                name: Some("Custom HUD Tweak".into()),
+                filename: Some("custom-hud-tweak-1.0.0.jar".into()),
+                description: Some("User-added client mod.".into()),
+                side: ModSide::Client,
+                categories: Some(vec!["Custom".into()]),
+                source: ModSource::Custom,
+                kind: Some(ModKind::Mod),
+                enabled: true,
+                can_disable: true,
+                size: Some(145_000),
+                icon_url: None,
+                source_url: None,
+            },
+        ];
+
+        let snapshot = InitialSnapshot {
+            settings: RendererSettingsDto {
+                portal_url: "https://portal.lampas.town".into(),
+                selected_channel: SelectedChannel::Stable,
+                allocated_ram_gb: 8.0,
+                game_dir: r"C:\Users\markj\AppData\Roaming\.minecraft-lampas".into(),
+                game_dir_configured: Some(true),
+                java_path: None,
+                java_args: Some("-XX:+UseG1GC -XX:+ParallelRefProcEnabled".into()),
+                disabled_client_mods: Some(vec!["distant-decorations".into()]),
+                custom_client_mods: None,
+                no_sync: Some(false),
+                external_images: true,
+                close_on_game_start: false,
+                tray_on_game_start: false,
+                minimize_to_tray: false,
+                skip_auto_join: false,
+            },
+            directory_status: DirectoryStatus {
+                game_dir: r"C:\Users\markj\AppData\Roaming\.minecraft-lampas".into(),
+                is_configured: true,
+                default_game_dir: r"C:\Users\markj\AppData\Roaming\.minecraft-lampas".into(),
+                default_is_app_storage: false,
+                exists: true,
+                has_installation: true,
+            },
+            user: Some(RendererUserProfile {
+                id: "usr_mark".into(),
+                name: "Mark".into(),
+                discord_id: Some("123456789".into()),
+                discord_tag: Some("booba".into()),
+                minecraft_uuid: Some("00000000-0000-0000-0000-000000000001".into()),
+                minecraft_username: Some("booba".into()),
+                is_admin: true,
+                is_tech: true,
+                roles: vec!["Admin".into(), "Tech".into()],
+                allowed_channels: vec!["stable".into(), "beta".into(), "dev".into()],
+            }),
+            auth_status: AuthStorageStatusDto {
+                backend: AuthStorageBackend::WindowsDpapi,
+                session_only: false,
+                persistence_available: true,
+                session_persisted: Some(true),
+                last_persistence_error: None,
+                last_cleanup_error: None,
+            },
+            server_status: ServerStatus {
+                server: ServerStateInfo {
+                    state: MinecraftServerState::Online,
+                    management_connected: true,
+                },
+                players: ServerPlayersInfo {
+                    online: Some(11),
+                    list: vec![
+                        OnlineMinecraftPlayer { uuid: "1".into(), username: "Viora".into() },
+                        OnlineMinecraftPlayer { uuid: "2".into(), username: "Amane".into() },
+                        OnlineMinecraftPlayer { uuid: "3".into(), username: "Mark".into() },
+                        OnlineMinecraftPlayer { uuid: "4".into(), username: "Gideon".into() },
+                        OnlineMinecraftPlayer { uuid: "5".into(), username: "Haruhi".into() },
+                        OnlineMinecraftPlayer { uuid: "6".into(), username: "Alina".into() },
+                        OnlineMinecraftPlayer { uuid: "7".into(), username: "Aria".into() },
+                        OnlineMinecraftPlayer { uuid: "8".into(), username: "Yggdrasil".into() },
+                        OnlineMinecraftPlayer { uuid: "9".into(), username: "Elandria".into() },
+                        OnlineMinecraftPlayer { uuid: "10".into(), username: "Maraha".into() },
+                        OnlineMinecraftPlayer { uuid: "11".into(), username: "Skyfall".into() },
+                    ],
+                },
+                presence: ServerPresenceInfo {
+                    freshness: PresenceFreshness::Live,
+                    updated_at: Some("2026-12-15T12:00:00Z".into()),
+                },
+            },
+            update_info: Some(LauncherUpdateInfo {
+                version: "1.13.0".into(),
+                release_url: Some("https://github.com/justbecauseph/lampas-launcher/releases/latest".into()),
+                download_url: None,
+                source: UpdateSource::Store,
+            }),
+            installed_runtime: Some(InstalledRuntimeInfo {
+                version: Some("2.6.92".into()),
+                minecraft: "26.2".into(),
+                loader: LoaderSpec {
+                    loader_type: "fabric".into(),
+                    version: "0.20.1".into(),
+                },
+                launch: None,
+            }),
+            mod_catalog,
+            custom_shaders: vec![CustomShaderPack {
+                filename: "ComplementaryReimagined_r5.4.zip".into(),
+                added_at: "2026-12-10T10:00:00Z".into(),
+                size: 482_000,
+            }],
+            resource_packs: ResourcePackListing {
+                packs: vec![
+                    ResourcePackEntry {
+                        filename: "lampas2-resource-pack-2.6.92.zip".into(),
+                        source: ResourcePackSource::Pack,
+                        id: Some("lampas2-resource-pack".into()),
+                        enabled: true,
+                        installed: true,
+                        size: Some(18_400_000),
+                        compatibility: Some(ResourcePackCompatibility::Compatible),
+                    },
+                    ResourcePackEntry {
+                        filename: "maraha-skybox-custom.zip".into(),
+                        source: ResourcePackSource::Custom,
+                        id: None,
+                        enabled: true,
+                        installed: true,
+                        size: Some(3_120_000),
+                        compatibility: Some(ResourcePackCompatibility::Compatible),
+                    },
+                    ResourcePackEntry {
+                        filename: "legacy-faithful-1.20.zip".into(),
+                        source: ResourcePackSource::Custom,
+                        id: None,
+                        enabled: false,
+                        installed: true,
+                        size: Some(5_400_000),
+                        compatibility: Some(ResourcePackCompatibility::Old),
+                    },
+                ],
+                options_readable: true,
+                game_options_exist: true,
+                message: None,
+            },
+            sync_progress: SyncProgress {
+                status: SyncStatus::Downloading,
+                message: "Syncing pack 2.6.92 · 142 / 220 mods".into(),
+                current_file: Some("lampas-yggdrasil-2.6.92.jar".into()),
+                files_completed: 142,
+                total_files: 220,
+                percent: 64.5,
+                bytes_downloaded: 184 * 1024 * 1024,
+                total_bytes: 285 * 1024 * 1024,
+            },
+            logs,
+            dropped_logs: 0,
+            game_running: false,
+            launch_readiness: LaunchReadiness::ready(),
+        };
+
+        Self {
+            state: Arc::new(Mutex::new(snapshot)),
+        }
+    }
+}
+
+impl LauncherBackend for MockBackend {
+    fn load_initial(&self) -> BoxFuture<'_, InitialSnapshot> {
+        let state = self.state.lock().unwrap().clone();
+        Box::pin(async move { Ok(state) })
+    }
+
+    fn start_sync(&self, _force_repair: bool) -> BoxFuture<'_, SyncResult> {
+        Box::pin(async move {
+            Ok(SyncResult {
+                success: true,
+                version: "2.6.92".into(),
+                pack_name: "lampas2".into(),
+                message: Some("Pack 2.6.92 verified".into()),
+                release: None,
+                runtime: None,
+            })
+        })
+    }
+
+    fn launch_game(&self, _force_repair: bool) -> BoxFuture<'_, LaunchReadiness> {
+        let mut s = self.state.lock().unwrap();
+        s.game_running = true;
+        Box::pin(async move { Ok(LaunchReadiness::ready()) })
+    }
+
+    fn stop_game(&self) -> BoxFuture<'_, ()> {
+        let mut s = self.state.lock().unwrap();
+        s.game_running = false;
+        Box::pin(async move { Ok(()) })
+    }
+
+    fn sign_in(&self) -> BoxFuture<'_, Option<RendererUserProfile>> {
+        let user = self.state.lock().unwrap().user.clone();
+        Box::pin(async move { Ok(user) })
+    }
+
+    fn sign_out(&self) -> BoxFuture<'_, ()> {
+        let mut s = self.state.lock().unwrap();
+        s.user = None;
+        Box::pin(async move { Ok(()) })
+    }
+
+    fn update_settings(&self, patch: UpdateSettingsDto) -> BoxFuture<'_, RendererSettingsDto> {
+        let mut s = self.state.lock().unwrap();
+        if let Some(v) = patch.portal_url {
+            s.settings.portal_url = v;
+        }
+        if let Some(v) = patch.selected_channel {
+            s.settings.selected_channel = v;
+        }
+        if let Some(v) = patch.allocated_ram_gb {
+            s.settings.allocated_ram_gb = v;
+        }
+        if let Some(v) = patch.no_sync {
+            s.settings.no_sync = Some(v);
+        }
+        if let Some(v) = patch.java_path {
+            s.settings.java_path = if v.is_empty() { None } else { Some(v) };
+        }
+        if let Some(v) = patch.java_args {
+            s.settings.java_args = if v.is_empty() { None } else { Some(v) };
+        }
+        if let Some(v) = patch.external_images {
+            s.settings.external_images = v;
+        }
+        if let Some(v) = patch.close_on_game_start {
+            s.settings.close_on_game_start = v;
+        }
+        if let Some(v) = patch.tray_on_game_start {
+            s.settings.tray_on_game_start = v;
+        }
+        if let Some(v) = patch.minimize_to_tray {
+            s.settings.minimize_to_tray = v;
+        }
+        if let Some(v) = patch.skip_auto_join {
+            s.settings.skip_auto_join = v;
+        }
+        let res = s.settings.clone();
+        Box::pin(async move { Ok(res) })
+    }
+
+    fn toggle_mod(&self, id_or_filename: String, enabled: bool) -> BoxFuture<'_, Vec<ModCatalogEntry>> {
+        let mut s = self.state.lock().unwrap();
+        for m in &mut s.mod_catalog {
+            if m.id == id_or_filename || m.filename.as_deref() == Some(&id_or_filename) {
+                m.enabled = enabled;
+            }
+        }
+        let res = s.mod_catalog.clone();
+        Box::pin(async move { Ok(res) })
+    }
+
+    fn add_custom_mods(&self, paths: Vec<String>) -> BoxFuture<'_, Vec<ModCatalogEntry>> {
+        let mut s = self.state.lock().unwrap();
+        for p in paths {
+            let name = std::path::Path::new(&p)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("custom.jar")
+                .to_string();
+            s.mod_catalog.push(ModCatalogEntry {
+                id: name.clone(),
+                name: Some(name.clone()),
+                filename: Some(name),
+                description: Some("Added custom mod".into()),
+                side: ModSide::Client,
+                categories: Some(vec!["Custom".into()]),
+                source: ModSource::Custom,
+                kind: Some(ModKind::Mod),
+                enabled: true,
+                can_disable: true,
+                size: Some(64_000),
+                icon_url: None,
+                source_url: None,
+            });
+        }
+        let res = s.mod_catalog.clone();
+        Box::pin(async move { Ok(res) })
+    }
+
+    fn remove_custom_mod(&self, filename: String) -> BoxFuture<'_, Vec<ModCatalogEntry>> {
+        let mut s = self.state.lock().unwrap();
+        s.mod_catalog
+            .retain(|m| !(m.source == ModSource::Custom && m.filename.as_deref() == Some(&filename)));
+        let res = s.mod_catalog.clone();
+        Box::pin(async move { Ok(res) })
+    }
+
+    fn add_custom_shaders(&self, paths: Vec<String>) -> BoxFuture<'_, Vec<CustomShaderPack>> {
+        let mut s = self.state.lock().unwrap();
+        for p in paths {
+            let name = std::path::Path::new(&p)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("shader.zip")
+                .to_string();
+            s.custom_shaders.push(CustomShaderPack {
+                filename: name,
+                added_at: "2026-12-15T12:00:00Z".into(),
+                size: 512_000,
+            });
+        }
+        let res = s.custom_shaders.clone();
+        Box::pin(async move { Ok(res) })
+    }
+
+    fn remove_custom_shader(&self, filename: String) -> BoxFuture<'_, Vec<CustomShaderPack>> {
+        let mut s = self.state.lock().unwrap();
+        s.custom_shaders.retain(|sh| sh.filename != filename);
+        let res = s.custom_shaders.clone();
+        Box::pin(async move { Ok(res) })
+    }
+
+    fn toggle_resource_pack(&self, filename: String, enabled: bool) -> BoxFuture<'_, ResourcePackListing> {
+        let mut s = self.state.lock().unwrap();
+        for p in &mut s.resource_packs.packs {
+            if p.filename == filename {
+                p.enabled = enabled;
+            }
+        }
+        let res = s.resource_packs.clone();
+        Box::pin(async move { Ok(res) })
+    }
+
+    fn add_resource_packs(&self, paths: Vec<String>) -> BoxFuture<'_, ResourcePackListing> {
+        let mut s = self.state.lock().unwrap();
+        for p in paths {
+            let name = std::path::Path::new(&p)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("pack.zip")
+                .to_string();
+            s.resource_packs.packs.push(ResourcePackEntry {
+                filename: name,
+                source: ResourcePackSource::Custom,
+                id: None,
+                enabled: true,
+                installed: true,
+                size: Some(256_000),
+                compatibility: Some(ResourcePackCompatibility::Compatible),
+            });
+        }
+        let res = s.resource_packs.clone();
+        Box::pin(async move { Ok(res) })
+    }
+
+    fn remove_resource_pack(&self, filename: String) -> BoxFuture<'_, ResourcePackListing> {
+        let mut s = self.state.lock().unwrap();
+        s.resource_packs
+            .packs
+            .retain(|p| !(p.source == ResourcePackSource::Custom && p.filename == filename));
+        let res = s.resource_packs.clone();
+        Box::pin(async move { Ok(res) })
+    }
+
+    fn validate_directory(&self, target: String) -> BoxFuture<'_, DirectoryValidationResult> {
+        let valid = !target.trim().is_empty();
+        Box::pin(async move {
+            Ok(DirectoryValidationResult {
+                valid,
+                reason: if valid { None } else { Some("Directory path cannot be empty".into()) },
+            })
+        })
+    }
+
+    fn move_directory(&self, target: String) -> BoxFuture<'_, DirectoryMoveResult> {
+        let mut s = self.state.lock().unwrap();
+        let prev = s.settings.game_dir.clone();
+        s.settings.game_dir = target.clone();
+        s.directory_status.game_dir = target.clone();
+        Box::pin(async move {
+            Ok(DirectoryMoveResult {
+                success: true,
+                game_dir: target,
+                previous_game_dir: prev,
+                error: None,
+            })
+        })
+    }
+
+    fn remove_game_files(&self) -> BoxFuture<'_, GameFilesRemovalResultDto> {
+        let s = self.state.lock().unwrap();
+        let game_dir = s.settings.game_dir.clone();
+        Box::pin(async move {
+            Ok(GameFilesRemovalResultDto {
+                cancelled: false,
+                game_dir,
+                freed_bytes: 512 * 1024 * 1024,
+                removed_entries: 180,
+                failed_entries: Vec::new(),
+                leftover_entries: 0,
+                folder_removed: false,
+                settings_reset: true,
+                settings_reset_skipped: None,
+                sign_out_warning: None,
+                no_sync_turned_off: Some(true),
+            })
+        })
+    }
+
+    fn open_location(&self, _loc: KnownLocationId) -> BoxFuture<'_, ()> {
+        Box::pin(async move { Ok(()) })
+    }
+}
+
+pub struct LiveBackend {
+    service: Arc<lampas_launcher_core::facade::LauncherService>,
+}
+
+impl LiveBackend {
+    pub async fn initialize() -> Result<Self> {
+        let service = lampas_launcher_core::facade::LauncherService::initialize().await?;
+        Ok(Self { service })
+    }
+}
+
+impl LauncherBackend for LiveBackend {
+    fn load_initial(&self) -> BoxFuture<'_, InitialSnapshot> {
+        let svc = Arc::clone(&self.service);
+        Box::pin(async move {
+            let settings = svc.get_settings();
+            let directory_status = svc.get_directory_status();
+            let user = svc.current_user();
+            let auth_status = svc.get_auth_storage_status();
+            let server_status = svc.get_server_status().await;
+            let update_info = svc.check_for_updates().await;
+            let installed_runtime = svc.get_installed_runtime();
+            let mod_catalog = svc.get_mod_catalog();
+            let custom_shaders = svc.list_custom_shaders();
+            let resource_packs = svc.list_resource_packs();
+            let sync_progress = svc.last_sync_progress.lock().unwrap().clone();
+            let logs = svc.logs.lock().unwrap().clone();
+            let dropped_logs = *svc.dropped_logs.lock().unwrap();
+            let game_running = svc.game_runner.is_game_running();
+            let launch_readiness = svc.check_game_ready().await;
+
+            Ok(InitialSnapshot {
+                settings,
+                directory_status,
+                user,
+                auth_status,
+                server_status,
+                update_info,
+                installed_runtime,
+                mod_catalog,
+                custom_shaders,
+                resource_packs,
+                sync_progress,
+                logs,
+                dropped_logs,
+                game_running,
+                launch_readiness,
+            })
+        })
+    }
+
+    fn start_sync(&self, force_repair: bool) -> BoxFuture<'_, SyncResult> {
+        let svc = Arc::clone(&self.service);
+        Box::pin(async move { svc.sync_pack(force_repair).await })
+    }
+
+    fn launch_game(&self, force_repair: bool) -> BoxFuture<'_, LaunchReadiness> {
+        let svc = Arc::clone(&self.service);
+        Box::pin(async move { svc.launch_game(force_repair).await })
+    }
+
+    fn stop_game(&self) -> BoxFuture<'_, ()> {
+        let svc = Arc::clone(&self.service);
+        Box::pin(async move { svc.stop_game().await })
+    }
+
+    fn sign_in(&self) -> BoxFuture<'_, Option<RendererUserProfile>> {
+        let svc = Arc::clone(&self.service);
+        Box::pin(async move { svc.login().await })
+    }
+
+    fn sign_out(&self) -> BoxFuture<'_, ()> {
+        let svc = Arc::clone(&self.service);
+        Box::pin(async move { svc.logout().await })
+    }
+
+    fn update_settings(&self, patch: UpdateSettingsDto) -> BoxFuture<'_, RendererSettingsDto> {
+        let svc = Arc::clone(&self.service);
+        Box::pin(async move { svc.update_settings(patch) })
+    }
+
+    fn toggle_mod(&self, id_or_filename: String, enabled: bool) -> BoxFuture<'_, Vec<ModCatalogEntry>> {
+        let svc = Arc::clone(&self.service);
+        Box::pin(async move { svc.toggle_mod(&id_or_filename, enabled) })
+    }
+
+    fn add_custom_mods(&self, paths: Vec<String>) -> BoxFuture<'_, Vec<ModCatalogEntry>> {
+        let svc = Arc::clone(&self.service);
+        Box::pin(async move {
+            let bufs: Vec<std::path::PathBuf> = paths.into_iter().map(Into::into).collect();
+            svc.add_custom_mods(&bufs)
+        })
+    }
+
+    fn remove_custom_mod(&self, filename: String) -> BoxFuture<'_, Vec<ModCatalogEntry>> {
+        let svc = Arc::clone(&self.service);
+        Box::pin(async move { svc.remove_custom_mod(&filename) })
+    }
+
+    fn add_custom_shaders(&self, paths: Vec<String>) -> BoxFuture<'_, Vec<CustomShaderPack>> {
+        let svc = Arc::clone(&self.service);
+        Box::pin(async move {
+            let bufs: Vec<std::path::PathBuf> = paths.into_iter().map(Into::into).collect();
+            svc.add_custom_shaders(&bufs)
+        })
+    }
+
+    fn remove_custom_shader(&self, filename: String) -> BoxFuture<'_, Vec<CustomShaderPack>> {
+        let svc = Arc::clone(&self.service);
+        Box::pin(async move { svc.remove_custom_shader(&filename) })
+    }
+
+    fn toggle_resource_pack(&self, filename: String, enabled: bool) -> BoxFuture<'_, ResourcePackListing> {
+        let svc = Arc::clone(&self.service);
+        Box::pin(async move { svc.toggle_resource_pack(&filename, enabled) })
+    }
+
+    fn add_resource_packs(&self, paths: Vec<String>) -> BoxFuture<'_, ResourcePackListing> {
+        let svc = Arc::clone(&self.service);
+        Box::pin(async move {
+            let bufs: Vec<std::path::PathBuf> = paths.into_iter().map(Into::into).collect();
+            svc.add_resource_packs(&bufs)
+        })
+    }
+
+    fn remove_resource_pack(&self, filename: String) -> BoxFuture<'_, ResourcePackListing> {
+        let svc = Arc::clone(&self.service);
+        Box::pin(async move { svc.remove_resource_pack(&filename) })
+    }
+
+    fn validate_directory(&self, target: String) -> BoxFuture<'_, DirectoryValidationResult> {
+        let svc = Arc::clone(&self.service);
+        Box::pin(async move { Ok(svc.validate_directory(&target)) })
+    }
+
+    fn move_directory(&self, target: String) -> BoxFuture<'_, DirectoryMoveResult> {
+        let svc = Arc::clone(&self.service);
+        Box::pin(async move { svc.move_directory(&target).await })
+    }
+
+    fn remove_game_files(&self) -> BoxFuture<'_, GameFilesRemovalResultDto> {
+        let svc = Arc::clone(&self.service);
+        Box::pin(async move { svc.remove_game_files() })
+    }
+
+    fn open_location(&self, loc: KnownLocationId) -> BoxFuture<'_, ()> {
+        let svc = Arc::clone(&self.service);
+        Box::pin(async move { svc.open_known_location(loc) })
+    }
+}

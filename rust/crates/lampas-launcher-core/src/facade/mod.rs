@@ -1,0 +1,711 @@
+//! Unified `LauncherService` facade connecting all core subsystems (Phase 3, Track 1).
+
+pub mod bench;
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{Result, bail};
+
+use crate::auth_services::auth::LauncherAuth;
+use crate::auth_services::cosmetics::{CosmeticImageBroker, create_mod_icon_resolver};
+use crate::auth_services::credential_store::CredentialStore;
+use crate::auth_services::server_status::ServerStatusClient;
+use crate::auth_services::session_manager::SessionManager;
+use crate::auth_services::update_check::LauncherUpdateChecker;
+use crate::mc_runtime::client_content::{
+    ClientModManager, ResourcePackManager, ShaderPackManager,
+};
+use crate::mc_runtime::game_runner::{
+    GameLaunchRequest, GameRunner, launch_sign_in_message, resolve_launch_identity,
+};
+use crate::mc_runtime::game_session::SystemProcessProbe;
+use crate::mc_runtime::internal::current_unix_ms;
+use crate::platform_win;
+use crate::policy_config::{
+    ConfigManager, LauncherLogger, LauncherOperationType, OperationCoordinator, classify_java_args,
+    config_manager::{default_game_dir, to_external_path},
+    get_user_data_dir, parse_java_args,
+};
+use crate::sync_storage::{
+    ClientManifest, GameDirectoryManager, LauncherSync, SyncOptions, build_mod_catalog,
+    get_installed_runtime, remove_game_files,
+};
+use crate::types::{
+    AuthStorageStatusDto, CosmeticImageResult, CustomShaderPack,
+    DirectoryMoveResult, DirectoryStatus, DirectoryValidationResult, GameFilesRemovalResultDto,
+    GameLogEntry, InstalledRuntimeInfo, KnownLocationId, LAUNCHER_VERSION, LaunchBlockReason,
+    LaunchReadiness, LauncherUpdateInfo, MinecraftServerState, ModCatalogEntry,
+    PresenceFreshness, RendererSettingsDto, RendererUserProfile, ResourcePackListing, ServerPlayersInfo,
+    ServerPresenceInfo, ServerStateInfo, ServerStatus, SyncProgress, SyncResult, SyncStatus,
+    UpdateSettingsDto, UserProfile,
+};
+
+pub struct LauncherService {
+    pub user_data_dir: PathBuf,
+    pub credential_store: Arc<CredentialStore>,
+    pub session_manager: Arc<SessionManager>,
+    pub auth: Arc<LauncherAuth>,
+    pub cosmetics: Arc<CosmeticImageBroker>,
+    pub server_status: ServerStatusClient,
+    pub update_checker: LauncherUpdateChecker,
+    pub game_runner: Arc<GameRunner>,
+    pub logs: Arc<Mutex<Vec<GameLogEntry>>>,
+    pub dropped_logs: Arc<Mutex<u64>>,
+    pub last_sync_progress: Arc<Mutex<SyncProgress>>,
+    pub cached_manifest: Arc<Mutex<Option<ClientManifest>>>,
+    pub http_client: reqwest::Client,
+}
+
+impl LauncherService {
+    pub async fn initialize() -> Result<Arc<Self>> {
+        // 1. Resolve userData & initialize logger
+        let user_data_dir = get_user_data_dir();
+        std::fs::create_dir_all(&user_data_dir)?;
+        let logger = LauncherLogger::init(user_data_dir.join("logs"))?;
+        logger.info("[Startup] Initializing Lampas Launcher Rust core");
+
+        // 2. Load config (resolves Store LocalCache via platform_win inside ConfigManager)
+        let cfg = ConfigManager::load();
+
+        // 3. Run startup move recovery BEFORE any mutations
+        if let Err(err) = GameDirectoryManager::recover_interrupted_move(&user_data_dir) {
+            logger.error(&format!("[Startup] Move recovery failed: {err}"));
+            OperationCoordinator::block_mutations(format!("{err}"));
+        }
+
+        // 4. Initialize CredentialStore & SessionManager (scrubs legacy config.json secrets)
+        let credential_store = Arc::new(CredentialStore::new(user_data_dir.clone()));
+        let session_manager = Arc::new(SessionManager::new(
+            Arc::clone(&credential_store),
+            &cfg.portal_url,
+        )?);
+        let config_path = ConfigManager::config_path();
+        if let Err(err) = session_manager.initialize(Some(&config_path)) {
+            logger.warn(&format!("[Startup] Session init warning: {err}"));
+        }
+
+        let auth = Arc::new(LauncherAuth::new());
+        let cosmetics = Arc::new(CosmeticImageBroker::new(cfg.external_images.unwrap_or(true)));
+        let server_status = ServerStatusClient::new(Duration::from_secs(5));
+        let update_checker = LauncherUpdateChecker::new(LAUNCHER_VERSION);
+        let game_runner = Arc::new(GameRunner::new(Arc::new(SystemProcessProbe)));
+        let logs = Arc::new(Mutex::new(Vec::new()));
+        let dropped_logs = Arc::new(Mutex::new(0u64));
+
+        // 5. Adopt any detached running Minecraft 26.2 process
+        let game_dir = PathBuf::from(&cfg.game_dir);
+        let logs_ref = Arc::clone(&logs);
+        let _ = game_runner
+            .adopt_running_game(
+                &user_data_dir,
+                &game_dir,
+                move |entry| {
+                    if let Ok(mut guard) = logs_ref.lock() {
+                        if guard.len() >= 1000 {
+                            guard.remove(0);
+                        }
+                        guard.push(entry);
+                    }
+                },
+                |_code| {
+                    OperationCoordinator::set_game_running(false);
+                },
+            )
+            .await;
+
+        if game_runner.is_game_running() {
+            OperationCoordinator::set_game_running(true);
+        }
+
+        let http_client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .build()?;
+
+        Ok(Arc::new(Self {
+            user_data_dir,
+            credential_store,
+            session_manager,
+            auth,
+            cosmetics,
+            server_status,
+            update_checker,
+            game_runner,
+            logs,
+            dropped_logs,
+            last_sync_progress: Arc::new(Mutex::new(SyncProgress {
+                status: SyncStatus::Idle,
+                message: "Ready to play".to_string(),
+                current_file: None,
+                files_completed: 0,
+                total_files: 0,
+                percent: 0.0,
+                bytes_downloaded: 0,
+                total_bytes: 0,
+            })),
+            cached_manifest: Arc::new(Mutex::new(None)),
+            http_client,
+        }))
+    }
+
+    // --- Auth ---
+
+    pub fn current_user(&self) -> Option<RendererUserProfile> {
+        self.session_manager
+            .active_session()
+            .and_then(|s| s.user)
+            .map(|u| RendererUserProfile::from(&u))
+    }
+
+    pub fn get_auth_storage_status(&self) -> AuthStorageStatusDto {
+        let mut status = self.credential_store.get_storage_status();
+        status.session_persisted = Some(self.session_manager.active_session().is_some());
+        status
+    }
+
+    pub async fn login(&self) -> Result<Option<RendererUserProfile>> {
+        let portal = self.session_manager.active_portal_url();
+        let res = self.auth.login(&portal).await?;
+        self.session_manager.save_login_result(
+            &portal,
+            &res.user,
+            &res.token,
+            res.refresh_token.as_deref(),
+        )?;
+        Ok(Some(RendererUserProfile::from(&res.user)))
+    }
+
+    pub async fn logout(&self) -> Result<()> {
+        let _ = self.session_manager.logout()?;
+        self.cosmetics.clear();
+        Ok(())
+    }
+
+    pub async fn verify_or_refresh_session(&self) -> Result<Option<UserProfile>> {
+        let Some(sess) = self.session_manager.active_session() else {
+            return Ok(None);
+        };
+        match self.auth.verify_session(&sess.portal_url, &sess.token).await {
+            Ok(res) if res.valid => Ok(res.user),
+            Ok(res) if res.cleared => Ok(None),
+            Ok(_) | Err(_) => {
+                let res = self.session_manager.coalesced_refresh(&self.auth).await?;
+                if res.valid {
+                    Ok(res.user)
+                } else {
+                    Ok(None)
+                }
+            }
+        }
+    }
+
+    // --- Cosmetics ---
+
+    pub async fn get_avatar(&self) -> Option<CosmeticImageResult> {
+        let user = self.session_manager.active_session().and_then(|s| s.user);
+        self.cosmetics.get_avatar(user.as_ref()).await
+    }
+
+    pub async fn get_mod_icon(&self, id: &str) -> Option<CosmeticImageResult> {
+        let catalog = self.get_mod_catalog();
+        let resolver = create_mod_icon_resolver(catalog);
+        self.cosmetics.get_mod_icon(id, &resolver).await
+    }
+
+    // --- Server Status & Updates ---
+
+    pub async fn get_server_status(&self) -> ServerStatus {
+        let Some(sess) = self.session_manager.active_session() else {
+            return ServerStatus {
+                server: ServerStateInfo {
+                    state: MinecraftServerState::Unknown,
+                    management_connected: false,
+                },
+                players: ServerPlayersInfo {
+                    online: None,
+                    list: Vec::new(),
+                },
+                presence: ServerPresenceInfo {
+                    freshness: PresenceFreshness::Unavailable,
+                    updated_at: None,
+                },
+            };
+        };
+        match self
+            .server_status
+            .get_status(&sess.portal_url, &sess.token)
+            .await
+        {
+            Ok(s) => s,
+            Err(_) => ServerStatus {
+                server: ServerStateInfo {
+                    state: MinecraftServerState::Unknown,
+                    management_connected: false,
+                },
+                players: ServerPlayersInfo {
+                    online: None,
+                    list: Vec::new(),
+                },
+                presence: ServerPresenceInfo {
+                    freshness: PresenceFreshness::Unavailable,
+                    updated_at: None,
+                },
+            },
+        }
+    }
+
+    pub async fn check_for_updates(&self) -> Option<LauncherUpdateInfo> {
+        self.update_checker.check().await.ok().flatten()
+    }
+
+    // --- Settings / Config ---
+
+    pub fn get_settings(&self) -> RendererSettingsDto {
+        let cfg = ConfigManager::get();
+        ConfigManager::to_renderer_dto(&cfg)
+    }
+
+    pub fn update_settings(&self, patch: UpdateSettingsDto) -> Result<RendererSettingsDto> {
+        OperationCoordinator::assert_can_update_settings(&patch)?;
+        if let Some(ref args) = patch.java_args {
+            let tokens = parse_java_args(args);
+            let cls = classify_java_args(&tokens);
+            if cls.is_privileged {
+                bail!(
+                    "Disallowed JVM arguments: {}",
+                    cls.privileged_reasons.join("; ")
+                );
+            }
+        }
+        let prev = ConfigManager::get();
+        let updated = ConfigManager::set(patch.clone())?;
+        if let Some(ext) = patch.external_images {
+            self.cosmetics.set_external_images(ext);
+        }
+        if prev.portal_url != updated.portal_url {
+            let _ = self.session_manager.set_active_portal_url(&updated.portal_url)?;
+            self.cosmetics.clear();
+        }
+        Ok(ConfigManager::to_renderer_dto(&updated))
+    }
+
+    // --- Directory Management ---
+
+    pub fn get_directory_status(&self) -> DirectoryStatus {
+        let cfg = ConfigManager::get();
+        let game_dir = PathBuf::from(&cfg.game_dir);
+        let default_dir = default_game_dir();
+        DirectoryStatus {
+            game_dir: cfg.game_dir.clone(),
+            is_configured: cfg.game_dir_configured.unwrap_or(false),
+            default_game_dir: default_dir.to_string_lossy().to_string(),
+            default_is_app_storage: platform_win::get_store_package_cache_dir().is_some(),
+            exists: game_dir.exists(),
+            has_installation: game_dir.join(".lampas").join("installation.json").exists(),
+        }
+    }
+
+    pub fn validate_directory(&self, target: &str) -> DirectoryValidationResult {
+        let cfg = ConfigManager::get();
+        GameDirectoryManager::validate_target(
+            Path::new(target),
+            Path::new(&cfg.game_dir),
+            platform_win::get_store_package_cache_dir().is_some(),
+        )
+    }
+
+    pub async fn move_directory(&self, target: &str) -> Result<DirectoryMoveResult> {
+        let _scope = OperationCoordinator::acquire(
+            LauncherOperationType::Move,
+            Some("Moving game directory".to_string()),
+        )?;
+        let cfg = ConfigManager::get();
+        let res = GameDirectoryManager::move_game_directory(
+            &self.user_data_dir,
+            Path::new(&cfg.game_dir),
+            Path::new(target),
+            false,
+            None,
+        )
+        .await?;
+        if res.success {
+            let mut next = cfg;
+            next.game_dir = res.game_dir.clone();
+            next.game_dir_configured = Some(true);
+            ConfigManager::save(&next)?;
+        }
+        Ok(res)
+    }
+
+    pub fn remove_game_files(&self) -> Result<GameFilesRemovalResultDto> {
+        let _scope = OperationCoordinator::acquire(
+            LauncherOperationType::Remove,
+            Some("Removing game files".to_string()),
+        )?;
+        let cfg = ConfigManager::get();
+        let pre = cfg.game_dir_preexisting_entries.clone().unwrap_or_default();
+        let mut res = remove_game_files(Path::new(&cfg.game_dir), &pre)?;
+        if cfg.no_sync.unwrap_or(false) {
+            let mut next = cfg;
+            next.no_sync = Some(false);
+            ConfigManager::save(&next)?;
+            res.no_sync_turned_off = Some(true);
+        }
+        Ok(res)
+    }
+
+    // --- Sync, Mods, Shaders, Resource Packs ---
+
+    pub fn get_installed_runtime(&self) -> Option<InstalledRuntimeInfo> {
+        let cfg = ConfigManager::get();
+        get_installed_runtime(Path::new(&cfg.game_dir))
+    }
+
+    pub fn get_mod_catalog(&self) -> Vec<ModCatalogEntry> {
+        let cfg = ConfigManager::get();
+        let disabled: HashSet<String> = cfg
+            .disabled_client_mods
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        let custom = cfg.custom_client_mods.clone().unwrap_or_default();
+        let guard = self.cached_manifest.lock().unwrap();
+        if let Some(ref m) = *guard {
+            build_mod_catalog(m, &disabled, &custom)
+                .into_iter()
+                .map(|i| i.entry)
+                .collect()
+        } else {
+            custom
+                .into_iter()
+                .map(|cm| ModCatalogEntry {
+                    id: format!("custom:{}", cm.filename),
+                    name: Some(cm.filename.clone()),
+                    filename: Some(cm.filename),
+                    description: None,
+                    side: crate::types::ModSide::Client,
+                    categories: None,
+                    source: crate::types::ModSource::Custom,
+                    kind: Some(crate::types::ModKind::Mod),
+                    enabled: cm.enabled,
+                    can_disable: true,
+                    size: Some(cm.size),
+                    icon_url: None,
+                    source_url: None,
+                })
+                .collect()
+        }
+    }
+
+    pub async fn sync_pack(&self, full_repair: bool) -> Result<SyncResult> {
+        let op_type = if full_repair {
+            LauncherOperationType::Repair
+        } else {
+            LauncherOperationType::Sync
+        };
+        let _scope = OperationCoordinator::acquire(op_type, Some("Syncing pack".to_string()))?;
+        let cfg = ConfigManager::get();
+        let portal = cfg.portal_url.trim_end_matches('/');
+        let channel = cfg.selected_channel.as_str();
+        let release_url = format!("{portal}/api/v1/channels/{channel}/release");
+        let release: crate::types::ReleaseDescriptor = self
+            .http_client
+            .get(&release_url)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+
+        let manifest_url = if release.client_manifest.starts_with("http") {
+            release.client_manifest.clone()
+        } else {
+            format!("{portal}/{}", release.client_manifest.trim_start_matches('/'))
+        };
+        let manifest: ClientManifest = self
+            .http_client
+            .get(&manifest_url)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        *self.cached_manifest.lock().unwrap() = Some(manifest.clone());
+
+        let disabled: HashSet<String> = cfg
+            .disabled_client_mods
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        let custom: HashSet<String> = cfg
+            .custom_client_mods
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| c.filename)
+            .collect();
+
+        let progress_arc = Arc::clone(&self.last_sync_progress);
+        let cb = move |p: SyncProgress| {
+            if let Ok(mut g) = progress_arc.lock() {
+                *g = p;
+            }
+        };
+
+        LauncherSync::sync_pack(
+            &self.http_client,
+            SyncOptions {
+                game_dir: Path::new(&cfg.game_dir),
+                release: &release,
+                manifest: &manifest,
+                base_url: portal,
+                full_repair,
+                disabled_mod_ids: &disabled,
+                custom_mod_filenames: &custom,
+                progress_cb: Some(&cb),
+            },
+        )
+        .await
+    }
+
+    pub fn toggle_mod(&self, id_or_filename: &str, enabled: bool) -> Result<Vec<ModCatalogEntry>> {
+        let _scope = OperationCoordinator::acquire(
+            LauncherOperationType::ModMutation,
+            Some("Toggling mod".to_string()),
+        )?;
+        let mut cfg = ConfigManager::get();
+        if let Some(fname) = id_or_filename.strip_prefix("custom:") {
+            ClientModManager::set_enabled(&mut cfg, fname, enabled)?;
+        } else {
+            let catalog = self.get_mod_catalog();
+            let found = catalog.into_iter().find(|m| m.id == id_or_filename);
+            if let Some(m) = found {
+                if m.source == crate::types::ModSource::Custom {
+                    if let Some(fname) = m.filename {
+                        ClientModManager::set_enabled(&mut cfg, &fname, enabled)?;
+                    }
+                } else {
+                    ClientModManager::set_official_enabled(&mut cfg, &m.id, enabled);
+                }
+            } else {
+                ClientModManager::set_official_enabled(&mut cfg, id_or_filename, enabled);
+            }
+        }
+        ConfigManager::save(&cfg)?;
+        Ok(self.get_mod_catalog())
+    }
+
+    pub fn add_custom_mods(&self, paths: &[PathBuf]) -> Result<Vec<ModCatalogEntry>> {
+        let _scope = OperationCoordinator::acquire(
+            LauncherOperationType::ModMutation,
+            Some("Adding custom mods".to_string()),
+        )?;
+        let mut cfg = ConfigManager::get();
+        ClientModManager::add(&mut cfg, paths)?;
+        ConfigManager::save(&cfg)?;
+        Ok(self.get_mod_catalog())
+    }
+
+    pub fn remove_custom_mod(&self, filename: &str) -> Result<Vec<ModCatalogEntry>> {
+        let _scope = OperationCoordinator::acquire(
+            LauncherOperationType::ModMutation,
+            Some("Removing custom mod".to_string()),
+        )?;
+        let mut cfg = ConfigManager::get();
+        ClientModManager::remove(&mut cfg, filename)?;
+        ConfigManager::save(&cfg)?;
+        Ok(self.get_mod_catalog())
+    }
+
+    pub fn list_custom_shaders(&self) -> Vec<CustomShaderPack> {
+        let cfg = ConfigManager::get();
+        ShaderPackManager::list(&cfg)
+    }
+
+    pub fn add_custom_shaders(&self, paths: &[PathBuf]) -> Result<Vec<CustomShaderPack>> {
+        let _scope = OperationCoordinator::acquire(
+            LauncherOperationType::ModMutation,
+            Some("Adding shader packs".to_string()),
+        )?;
+        let mut cfg = ConfigManager::get();
+        let list = ShaderPackManager::add(&mut cfg, paths)?;
+        ConfigManager::save(&cfg)?;
+        Ok(list)
+    }
+
+    pub fn remove_custom_shader(&self, filename: &str) -> Result<Vec<CustomShaderPack>> {
+        let _scope = OperationCoordinator::acquire(
+            LauncherOperationType::ModMutation,
+            Some("Removing shader pack".to_string()),
+        )?;
+        let mut cfg = ConfigManager::get();
+        let list = ShaderPackManager::remove(&mut cfg, filename)?;
+        ConfigManager::save(&cfg)?;
+        Ok(list)
+    }
+
+    pub fn list_resource_packs(&self) -> ResourcePackListing {
+        let cfg = ConfigManager::get();
+        ResourcePackManager::list(&cfg, None)
+    }
+
+    pub fn toggle_resource_pack(&self, filename: &str, enabled: bool) -> Result<ResourcePackListing> {
+        let _scope = OperationCoordinator::acquire(
+            LauncherOperationType::ModMutation,
+            Some("Toggling resource pack".to_string()),
+        )?;
+        let mut cfg = ConfigManager::get();
+        let res = ResourcePackManager::set_enabled(&mut cfg, filename, enabled)?;
+        ConfigManager::save(&cfg)?;
+        Ok(res)
+    }
+
+    pub fn add_resource_packs(&self, paths: &[PathBuf]) -> Result<ResourcePackListing> {
+        let _scope = OperationCoordinator::acquire(
+            LauncherOperationType::ModMutation,
+            Some("Adding resource packs".to_string()),
+        )?;
+        let mut cfg = ConfigManager::get();
+        let res = ResourcePackManager::add(&mut cfg, paths)?;
+        ConfigManager::save(&cfg)?;
+        Ok(res)
+    }
+
+    pub fn remove_resource_pack(&self, filename: &str) -> Result<ResourcePackListing> {
+        let _scope = OperationCoordinator::acquire(
+            LauncherOperationType::ModMutation,
+            Some("Removing resource pack".to_string()),
+        )?;
+        let mut cfg = ConfigManager::get();
+        let res = ResourcePackManager::remove(&mut cfg, filename)?;
+        ConfigManager::save(&cfg)?;
+        Ok(res)
+    }
+
+    // --- Game Launch & Lifecycle ---
+
+    pub async fn check_game_ready(&self) -> LaunchReadiness {
+        let user = match self.verify_or_refresh_session().await {
+            Ok(Some(u)) => u,
+            Ok(None) => {
+                return LaunchReadiness::blocked(
+                    LaunchBlockReason::Login,
+                    launch_sign_in_message(LaunchBlockReason::Login),
+                );
+            }
+            Err(_) => {
+                return LaunchReadiness::blocked(
+                    LaunchBlockReason::Session,
+                    launch_sign_in_message(LaunchBlockReason::Session),
+                );
+            }
+        };
+        if let Err(block_reason) = resolve_launch_identity(&user, None, current_unix_ms()) {
+            return LaunchReadiness::blocked(
+                block_reason,
+                launch_sign_in_message(block_reason),
+            );
+        }
+        LaunchReadiness::ready()
+    }
+
+    pub async fn launch_game(&self, force_repair: bool) -> Result<LaunchReadiness> {
+        let readiness = self.check_game_ready().await;
+        if !readiness.ready {
+            return Ok(readiness);
+        }
+        let cfg = ConfigManager::get();
+        if !cfg.no_sync.unwrap_or(false) || force_repair {
+            let _ = self.sync_pack(force_repair).await?;
+        }
+
+        let _scope = OperationCoordinator::acquire(
+            LauncherOperationType::Launch,
+            Some("Launching Minecraft".to_string()),
+        )?;
+        let sess = self
+            .session_manager
+            .active_session()
+            .ok_or_else(|| anyhow::anyhow!("No active session"))?;
+        let user = sess
+            .user
+            .ok_or_else(|| anyhow::anyhow!("Missing user profile"))?;
+
+        let release_raw =
+            std::fs::read_to_string(Path::new(&cfg.game_dir).join(".lampas").join("release.json"))?;
+        let release: crate::types::ReleaseDescriptor = serde_json::from_str(&release_raw)?;
+
+        let logs_ref = Arc::clone(&self.logs);
+        let req = GameLaunchRequest {
+            user_data_dir: self.user_data_dir.clone(),
+            game_dir: PathBuf::from(&cfg.game_dir),
+            user,
+            stored_mc_token: None,
+            ram_gb: cfg.allocated_ram_gb,
+            java_path: cfg.java_path.clone(),
+            java_args: cfg.java_args.clone(),
+            skip_auto_join: cfg.skip_auto_join.unwrap_or(false),
+            release_override: Some(release),
+        };
+        OperationCoordinator::set_game_running(true);
+        if let Err(err) = self
+            .game_runner
+            .launch_game(
+                req,
+                move |entry| {
+                    if let Ok(mut g) = logs_ref.lock() {
+                        if g.len() >= 1000 {
+                            g.remove(0);
+                        }
+                        g.push(entry);
+                    }
+                },
+                |_code| {
+                    OperationCoordinator::set_game_running(false);
+                },
+            )
+            .await
+        {
+            OperationCoordinator::set_game_running(false);
+            return Err(err.into());
+        }
+        Ok(LaunchReadiness::ready())
+    }
+
+    pub async fn stop_game(&self) -> Result<()> {
+        self.game_runner.kill_game(5000).await;
+        OperationCoordinator::set_game_running(false);
+        Ok(())
+    }
+
+    pub fn open_known_location(&self, loc: KnownLocationId) -> Result<()> {
+        let cfg = ConfigManager::get();
+        let game_dir = PathBuf::from(&cfg.game_dir);
+        let target = match loc {
+            KnownLocationId::GameDir => game_dir,
+            KnownLocationId::ModsDir => game_dir.join("mods"),
+            KnownLocationId::ResourcePacksDir => game_dir.join("resourcepacks"),
+            KnownLocationId::LogsDir => self.user_data_dir.join("logs"),
+            KnownLocationId::LauncherLog => self.user_data_dir.join("logs").join("launcher.log"),
+            KnownLocationId::MinecraftLog => game_dir.join("logs").join("latest.log"),
+        };
+        let ext = to_external_path(&target);
+        #[cfg(windows)]
+        {
+            let _ = std::process::Command::new("explorer.exe").arg(&ext).spawn();
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = std::process::Command::new("open").arg(&ext).spawn();
+        }
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        {
+            let _ = std::process::Command::new("xdg-open").arg(&ext).spawn();
+        }
+        Ok(())
+    }
+}

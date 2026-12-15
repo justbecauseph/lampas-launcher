@@ -1,0 +1,62 @@
+; Lampas Launcher NSIS One-Click Installer (matches package.json:107-113)
+!include "MUI2.nsh"
+
+!ifndef VERSION
+  !define VERSION "0.1.0"
+!endif
+!ifndef EXE_SOURCE
+  !define EXE_SOURCE "..\..\release\LampasLauncher-${VERSION}-Windows.exe"
+!endif
+!ifndef LICENSE_SOURCE
+  !define LICENSE_SOURCE "..\..\release\licenses\fonts-LICENSE.txt"
+!endif
+!ifndef OUT_FILE
+  !define OUT_FILE "..\..\release\LampasLauncher-Setup-${VERSION}.exe"
+!endif
+
+Name "Lampas Launcher"
+OutFile "${OUT_FILE}"
+InstallDir "$LOCALAPPDATA\Programs\Lampas Launcher"
+RequestExecutionLevel user
+SetCompressor /SOLID lzma
+SilentInstall silent
+
+!insertmacro MUI_PAGE_INSTFILES
+!insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "English"
+
+Section "Install"
+  SetOutPath "$INSTDIR"
+  File "/oname=Lampas Launcher.exe" "${EXE_SOURCE}"
+
+  SetOutPath "$INSTDIR\resources\licenses"
+  File "/oname=fonts-LICENSE.txt" "${LICENSE_SOURCE}"
+
+  WriteUninstaller "$INSTDIR\Uninstall Lampas Launcher.exe"
+
+  CreateShortCut "$DESKTOP\Lampas Launcher.lnk" "$INSTDIR\Lampas Launcher.exe"
+  CreateDirectory "$SMPROGRAMS\Lampas Launcher"
+  CreateShortCut "$SMPROGRAMS\Lampas Launcher\Lampas Launcher.lnk" "$INSTDIR\Lampas Launcher.exe"
+  CreateShortCut "$SMPROGRAMS\Lampas Launcher\Uninstall Lampas Launcher.lnk" "$INSTDIR\Uninstall Lampas Launcher.exe"
+
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\LampasLauncher" "DisplayName" "Lampas Launcher"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\LampasLauncher" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\LampasLauncher" "Publisher" "Lampas Tech Team"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\LampasLauncher" "UninstallString" '"$INSTDIR\Uninstall Lampas Launcher.exe"'
+SectionEnd
+
+Section "Uninstall"
+  Delete "$DESKTOP\Lampas Launcher.lnk"
+  Delete "$SMPROGRAMS\Lampas Launcher\Lampas Launcher.lnk"
+  Delete "$SMPROGRAMS\Lampas Launcher\Uninstall Lampas Launcher.lnk"
+  RMDir "$SMPROGRAMS\Lampas Launcher"
+
+  Delete "$INSTDIR\Lampas Launcher.exe"
+  Delete "$INSTDIR\resources\licenses\fonts-LICENSE.txt"
+  RMDir "$INSTDIR\resources\licenses"
+  RMDir "$INSTDIR\resources"
+  Delete "$INSTDIR\Uninstall Lampas Launcher.exe"
+  RMDir "$INSTDIR"
+
+  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\LampasLauncher"
+SectionEnd
