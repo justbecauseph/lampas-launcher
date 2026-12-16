@@ -30,7 +30,7 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || inputs.action != 'publish'
     # ubuntu-latest: msstore-cli is cross-platform, and microsoft-store-apppublisher installs
     # MSStoreCLI-linux-<arch>.tar.gz on Linux runners (v0.4.3 publishes linux-x64). Linux minutes are cheaper.
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 15
     # Overlapping status runs could both miss the notice cache and post twice. Cancelling is off so a run
     # never stops between posting a notice and saving its marker.
@@ -336,7 +336,7 @@ jobs:
     name: Publish a confirmed release to the Microsoft Store
     if: github.event_name == 'workflow_dispatch' && inputs.action == 'publish' && github.ref == 'refs/heads/main'
     # windows-latest matches the automatic store job, whose msstore publish path is proven on Windows.
-    runs-on: windows-latest
+    runs-on: blacksmith-4vcpu-windows-2025
     timeout-minutes: 45
     # Shared with the automatic store job in release-pack.yml, so two Store submissions never overlap.
     concurrency:
