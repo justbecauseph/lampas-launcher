@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        os: [blacksmith-4vcpu-windows-2025, blacksmith-4vcpu-ubuntu-2604]
 
     steps:
       - name: Checkout repository

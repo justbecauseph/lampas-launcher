@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        os: [blacksmith-4vcpu-windows-2025, blacksmith-4vcpu-ubuntu-2604]
     steps:
       - name: Checkout exact workflow commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -153,7 +153,7 @@ jobs:
   release:
     name: Verify and publish release artifacts
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     if: startsWith(github.ref, 'refs/tags/')
     permissions:
       contents: write
@@ -250,7 +250,7 @@ jobs:
   store:
     name: Submit to Microsoft Store
     needs: release
-    runs-on: windows-latest
+    runs-on: blacksmith-4vcpu-windows-2025
     if: startsWith(github.ref, 'refs/tags/')
     # Shared with the manual publish in store-status.yml, so two Store submissions never overlap.
     concurrency:
