@@ -1,6 +1,6 @@
 ; Lampas Launcher NSIS One-Click Installer
 !ifndef VERSION
-  !define VERSION "1.13.0"
+  !define VERSION "1.14.0"
 !endif
 !ifndef EXE_SOURCE
   !define EXE_SOURCE "..\..\release\LampasLauncher-${VERSION}-Windows.exe"
