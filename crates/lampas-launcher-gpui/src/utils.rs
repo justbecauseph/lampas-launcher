@@ -62,6 +62,14 @@ pub fn is_safe_open_target(path: &Path, is_log_file: bool) -> bool {
     if meta.file_type().is_symlink() {
         return false;
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return false;
+        }
+    }
     if is_log_file {
         if !meta.is_file() {
             return false;

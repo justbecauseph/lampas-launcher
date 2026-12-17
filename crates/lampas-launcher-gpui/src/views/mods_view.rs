@@ -16,16 +16,15 @@ const MOD_ROW_STRIDE: f32 = MOD_CARD_HEIGHT + MOD_ROW_GAP;
 
 pub fn render_mods_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl IntoElement {
     let is_shaders = app.mods_filter == ModsFilter::Shaders;
-    let filtered = app.filtered_mods();
     let total_count = if is_shaders {
         app.custom_shaders.len()
     } else {
         app.mod_catalog.len()
     };
     let filtered_count = if is_shaders {
-        app.custom_shaders.len()
+        app.cached_filtered_shader_indices.len()
     } else {
-        filtered.len()
+        app.cached_filtered_mod_indices.len()
     };
 
     let global_busy = app
@@ -92,17 +91,12 @@ pub fn render_mods_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
             .text_size(px(14.0))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.mods_filter = f;
-                cx.notify();
+                this.set_mods_filter(f, cx);
             }))
             .child(label)
     };
 
-    let row_count = if is_shaders {
-        app.custom_shaders.len().div_ceil(2)
-    } else {
-        filtered.len().div_ceil(2)
-    };
+    let row_count = filtered_count.div_ceil(2);
 
     let (scroll_max_y, scroll_off_y) = {
         let state = app.mods_scroll_handle.0.borrow();
@@ -280,7 +274,11 @@ pub fn render_mods_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                         .font_family(FONT_SANS)
                                         .text_size(px(11.0))
                                         .text_color(rgb(ASH))
-                                        .child("INSTALLED MODS"),
+                                        .child(if is_shaders {
+                                            "INSTALLED SHADERS"
+                                        } else {
+                                            "INSTALLED MODS"
+                                        }),
                                 )
                                 .child(
                                     div()
@@ -441,12 +439,14 @@ pub fn render_mods_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                                 range
                                                     .map(|row_idx| {
                                                         let left = this
-                                                            .custom_shaders
+                                                            .cached_filtered_shader_indices
                                                             .get(row_idx * 2)
+                                                            .and_then(|&i| this.custom_shaders.get(i))
                                                             .cloned();
                                                         let right = this
-                                                            .custom_shaders
+                                                            .cached_filtered_shader_indices
                                                             .get(row_idx * 2 + 1)
+                                                            .and_then(|&i| this.custom_shaders.get(i))
                                                             .cloned();
                                                         div()
                                                             .id(("sh-row", row_idx))
@@ -471,12 +471,16 @@ pub fn render_mods_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                                     })
                                                     .collect()
                                             } else {
-                                                let items = this.filtered_mods();
                                                 range
                                                     .map(|row_idx| {
-                                                        let left = items.get(row_idx * 2).copied();
-                                                        let right =
-                                                            items.get(row_idx * 2 + 1).copied();
+                                                        let left = this
+                                                            .cached_filtered_mod_indices
+                                                            .get(row_idx * 2)
+                                                            .and_then(|&i| this.mod_catalog.get(i));
+                                                        let right = this
+                                                            .cached_filtered_mod_indices
+                                                            .get(row_idx * 2 + 1)
+                                                            .and_then(|&i| this.mod_catalog.get(i));
                                                         div()
                                                             .id(("mod-grid-row", row_idx))
                                                             .w_full()

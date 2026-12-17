@@ -14,7 +14,10 @@ use crate::views::play_view::describe_sync_progress;
 
 pub fn render_console_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl IntoElement {
     let total_lines = app.all_logs.len();
-    let count_label = if total_lines == 1 {
+    let visible_lines = app.visible_log_count();
+    let count_label = if app.console_level_filter.is_some() {
+        format!("{visible_lines} / {total_lines} lines")
+    } else if total_lines == 1 {
         "1 line".to_string()
     } else {
         format!("{total_lines} lines")
@@ -223,42 +226,102 @@ pub fn render_console_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> 
                         .justify_between()
                         .child(
                             div()
-                                .id("chk-autoscroll")
                                 .flex()
                                 .items_center()
-                                .gap_2()
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.autoscroll = !this.autoscroll;
-                                    if this.autoscroll && !this.all_logs.is_empty() {
-                                        let last = this.all_logs.len().saturating_sub(1);
-                                        this.console_scroll_handle
-                                            .scroll_to_item(last, gpui::ScrollStrategy::Bottom);
-                                    }
-                                    cx.notify();
-                                }))
+                                .gap_4()
                                 .child(
                                     div()
-                                        .size(px(13.0))
-                                        .border_1()
-                                        .border_color(if app.autoscroll {
-                                            rgb(GILT)
-                                        } else {
-                                            rgba(HAIRLINE)
-                                        })
-                                        .bg(if app.autoscroll {
-                                            rgb(GILT)
-                                        } else {
-                                            rgb(VAULT_DEEP)
-                                        }),
+                                        .id("chk-autoscroll")
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.autoscroll = !this.autoscroll;
+                                            let vis = this.visible_log_count();
+                                            if this.autoscroll && vis > 0 {
+                                                let last = vis.saturating_sub(1);
+                                                this.console_scroll_handle.scroll_to_item(
+                                                    last,
+                                                    gpui::ScrollStrategy::Bottom,
+                                                );
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            div()
+                                                .size(px(13.0))
+                                                .border_1()
+                                                .border_color(if app.autoscroll {
+                                                    rgb(GILT)
+                                                } else {
+                                                    rgba(HAIRLINE)
+                                                })
+                                                .bg(if app.autoscroll {
+                                                    rgb(GILT)
+                                                } else {
+                                                    rgb(VAULT_DEEP)
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .font_family(FONT_SANS)
+                                                .text_size(px(12.0))
+                                                .text_color(rgb(BONE))
+                                                .child("Auto-scroll"),
+                                        ),
                                 )
-                                .child(
+                                .child({
+                                    let pill = |id: &'static str,
+                                                label: &'static str,
+                                                level: Option<GameLogLevel>| {
+                                        let active = app.console_level_filter == level;
+                                        div()
+                                            .id(id)
+                                            .px_2()
+                                            .py_0p5()
+                                            .border_1()
+                                            .border_color(if active {
+                                                rgb(GILT)
+                                            } else {
+                                                rgba(HAIRLINE)
+                                            })
+                                            .bg(if active {
+                                                rgba(0xe2b45c22)
+                                            } else {
+                                                rgb(VAULT_DEEP)
+                                            })
+                                            .text_color(if active { rgb(BONE) } else { rgb(ASH) })
+                                            .hover(|s| s.text_color(rgb(BONE)))
+                                            .font_family(FONT_SANS)
+                                            .text_size(px(11.0))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.set_console_level_filter(level, cx);
+                                            }))
+                                            .child(label)
+                                    };
                                     div()
-                                        .font_family(FONT_SANS)
-                                        .text_size(px(12.0))
-                                        .text_color(rgb(BONE))
-                                        .child("Auto-scroll"),
-                                ),
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .child(pill("log-lvl-all", "All", None))
+                                        .child(pill(
+                                            "log-lvl-info",
+                                            "Info",
+                                            Some(GameLogLevel::Info),
+                                        ))
+                                        .child(pill(
+                                            "log-lvl-warn",
+                                            "Warn",
+                                            Some(GameLogLevel::Warn),
+                                        ))
+                                        .child(pill(
+                                            "log-lvl-error",
+                                            "Error",
+                                            Some(GameLogLevel::Error),
+                                        ))
+                                }),
                         )
                         .child(
                             div()
@@ -321,6 +384,27 @@ pub fn render_console_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> 
                                         btn
                                     }
                                 })
+                                .child({
+                                    let pending = app.actions.is_open_pending(open_location_key(
+                                        KnownLocationId::LogsDir,
+                                    ));
+                                    let btn = toolbar_btn(
+                                        "btn-open-logs-dir",
+                                        if pending { "Opening…" } else { "Logs folder" },
+                                        if pending {
+                                            ButtonVisual::Busy
+                                        } else {
+                                            ButtonVisual::Enabled
+                                        },
+                                    );
+                                    if !pending {
+                                        btn.on_click(cx.listener(|this, _, _, cx| {
+                                            this.open_known_location(KnownLocationId::LogsDir, cx);
+                                        }))
+                                    } else {
+                                        btn
+                                    }
+                                })
                                 .child(div().w(px(1.0)).h(px(16.0)).bg(rgba(HAIRLINE)))
                                 .child({
                                     if app.actions.logs_copied {
@@ -364,7 +448,7 @@ pub fn render_console_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> 
                         ),
                 )
                 // #console-output
-                .child(if total_lines == 0 {
+                .child(if visible_lines == 0 {
                     div()
                         .flex_1()
                         .min_w_0()
@@ -374,9 +458,11 @@ pub fn render_console_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> 
                         .font_family(FONT_CONSOLE)
                         .text_size(px(12.0))
                         .text_color(rgb(ASH))
-                        .child(
-                            "Logs from the launcher and Minecraft appear here when you press Play.",
-                        )
+                        .child(if total_lines == 0 {
+                            "Logs from the launcher and Minecraft appear here when you press Play."
+                        } else {
+                            "No log lines match the selected level filter."
+                        })
                         .into_any_element()
                 } else {
                     div()
@@ -388,10 +474,10 @@ pub fn render_console_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> 
                         .child(
                             uniform_list(
                                 "console-virtual-list",
-                                total_lines,
+                                visible_lines,
                                 cx.processor(|this, range: std::ops::Range<usize>, _, _| {
                                     range
-                                        .filter_map(|ix| this.all_logs.get(ix).map(|e| (ix, e)))
+                                        .filter_map(|ix| this.visible_log_at(ix).map(|e| (ix, e)))
                                         .map(|(ix, entry)| {
                                             let (color, bold) = match entry.level {
                                                 GameLogLevel::Error => (MIASMA, true),

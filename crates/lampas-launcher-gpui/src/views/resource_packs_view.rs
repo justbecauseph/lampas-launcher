@@ -660,7 +660,8 @@ fn render_pack_card(
                             "Remove"
                         })
                     } else {
-                        rm.cursor_pointer()
+                        rm.hover(|s| s.text_color(rgb(BONE)))
+                            .cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.remove_resource_pack(fname_remove.clone(), cx);
                             }))

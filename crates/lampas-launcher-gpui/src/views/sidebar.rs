@@ -34,6 +34,9 @@ pub fn render_sidebar(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl 
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.active_view = view;
+                    if view == ActiveView::ResourcePacks {
+                        this.refresh_content_after_sync(cx);
+                    }
                     cx.notify();
                 }))
                 .child(icon_svg(icon, 16.0, icon_color))
@@ -156,9 +159,15 @@ pub fn render_sidebar(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl 
                     } else {
                         format!("Version {} · What's new", upd.version)
                     };
-                    let release_url = upd.release_url.clone().unwrap_or_else(|| {
-                        "https://github.com/justbecauseph/lampas-launcher/releases/latest".into()
-                    });
+                    let download_url = upd
+                        .download_url
+                        .clone()
+                        .or_else(|| upd.release_url.clone())
+                        .unwrap_or_else(|| {
+                            "https://github.com/justbecauseph/lampas-launcher/releases/latest"
+                                .into()
+                        });
+                    let release_url = (!is_store).then(|| upd.release_url.clone()).flatten();
 
                     el.child(
                         div()
@@ -184,19 +193,29 @@ pub fn render_sidebar(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl 
                                             .text_color(rgb(GILT))
                                             .child("Update available"),
                                     )
-                                    .child(
-                                        div()
+                                    .child({
+                                        let sub = div()
+                                            .id("update-whats-new")
                                             .font_family(FONT_SANS)
                                             .text_size(px(13.0))
-                                            .text_color(rgb(ASH))
-                                            .child(subtitle),
-                                    ),
+                                            .text_color(rgb(ASH));
+                                        if let Some(rel_url) = release_url {
+                                            sub.cursor_pointer()
+                                                .hover(|s| s.text_color(rgb(BONE)))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.open_external_url(rel_url.clone(), cx);
+                                                }))
+                                                .child(subtitle)
+                                        } else {
+                                            sub.child(subtitle)
+                                        }
+                                    }),
                             )
                             .child({
                                 let update_key = if is_store {
                                     "store-listing".to_string()
                                 } else {
-                                    open_url_key(&release_url)
+                                    open_url_key(&download_url)
                                 };
                                 let pending = app.actions.is_open_pending(&update_key);
                                 let btn = div()
@@ -231,7 +250,7 @@ pub fn render_sidebar(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl 
                                             if is_store {
                                                 this.open_store_listing(cx);
                                             } else {
-                                                this.open_external_url(release_url.clone(), cx);
+                                                this.open_external_url(download_url.clone(), cx);
                                             }
                                         }))
                                         .child(action_label)

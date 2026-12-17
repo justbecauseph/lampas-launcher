@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -117,6 +119,13 @@ pub struct LauncherApp {
     pub actions: ActionGuard,
     pub launch_error: Option<String>,
     pub launch_error_can_repair: bool,
+    pub last_seen_exit_seq: u64,
+    pub user_stopped_game: bool,
+    pub window_visible: Arc<AtomicBool>,
+    pub last_log_seq: Option<u64>,
+    pub settings_seq: u64,
+    pub mods_seq: u64,
+    pub rp_seq: u64,
     pub _visibility_sub: Option<Subscription>,
 
     // Images & toasts
@@ -133,9 +142,15 @@ pub struct LauncherApp {
     pub mods_search_query: String,
     pub mods_debounce_task: Option<Task<()>>,
     pub mods_scroll_handle: UniformListScrollHandle,
+    pub cached_filtered_mod_indices: Vec<usize>,
+    pub cached_filtered_shader_indices: Vec<usize>,
+    mod_search_haystacks: Vec<String>,
+    shader_search_haystacks: Vec<String>,
 
     // Console view state
     pub all_logs: Arc<Vec<GameLogEntry>>,
+    pub console_level_filter: Option<GameLogLevel>,
+    pub console_filtered_indices: Vec<usize>,
     pub dropped_logs: u64,
     pub autoscroll: bool,
     pub console_scroll_handle: UniformListScrollHandle,
@@ -161,6 +176,7 @@ impl LauncherApp {
         fonts: Vec<FontCheckResult>,
         benchmark: Option<BenchmarkConfig>,
         initial_view: ActiveView,
+        window_visible: Arc<AtomicBool>,
         cx: &mut Context<Self>,
     ) -> Self {
         let app_weak = cx.entity().downgrade();
@@ -203,7 +219,16 @@ impl LauncherApp {
             RamSlider::new(initial_ram_gb, move |gb, _, cx| {
                 if let Some(app_entity) = app_entity.upgrade() {
                     app_entity.update(cx, |app, cx| {
-                        if (app.settings.allocated_ram_gb.round() as i32) == gb {
+                        let current_gb = app.settings.allocated_ram_gb.round() as i32;
+                        if app
+                            .actions
+                            .is_global_mutation_busy(app.game_running, app.is_operation_busy)
+                        {
+                            app.ram_slider
+                                .update(cx, |s, cx| s.set_value(current_gb, cx));
+                            return;
+                        }
+                        if current_gb == gb {
                             return;
                         }
                         app.apply_settings_patch(
@@ -284,6 +309,13 @@ impl LauncherApp {
             actions: ActionGuard::default(),
             launch_error: None,
             launch_error_can_repair: false,
+            last_seen_exit_seq: 0,
+            user_stopped_game: false,
+            window_visible,
+            last_log_seq: None,
+            settings_seq: 0,
+            mods_seq: 0,
+            rp_seq: 0,
             _visibility_sub: None,
             avatar_image: None,
             mod_icons: HashMap::new(),
@@ -296,7 +328,13 @@ impl LauncherApp {
             mods_search_query: String::new(),
             mods_debounce_task: None,
             mods_scroll_handle: UniformListScrollHandle::new(),
+            cached_filtered_mod_indices: Vec::new(),
+            cached_filtered_shader_indices: Vec::new(),
+            mod_search_haystacks: Vec::new(),
+            shader_search_haystacks: Vec::new(),
             all_logs: Arc::new(Vec::new()),
+            console_level_filter: None,
+            console_filtered_indices: Vec::new(),
             dropped_logs: 0,
             autoscroll: true,
             console_scroll_handle: UniformListScrollHandle::new(),
@@ -367,18 +405,204 @@ impl LauncherApp {
         .detach();
     }
 
+    pub fn is_window_visible(&self) -> bool {
+        self.window_visible.load(Ordering::Acquire)
+    }
+
+    pub fn visible_log_count(&self) -> usize {
+        if self.console_level_filter.is_some() {
+            self.console_filtered_indices.len()
+        } else {
+            self.all_logs.len()
+        }
+    }
+
+    pub fn visible_log_at(&self, ix: usize) -> Option<&GameLogEntry> {
+        if self.console_level_filter.is_some() {
+            self.console_filtered_indices
+                .get(ix)
+                .and_then(|&real_ix| self.all_logs.get(real_ix))
+        } else {
+            self.all_logs.get(ix)
+        }
+    }
+
+    pub fn set_console_level_filter(
+        &mut self,
+        filter: Option<GameLogLevel>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.console_level_filter == filter {
+            return;
+        }
+        self.console_level_filter = filter;
+        self.rebuild_console_filtered_indices();
+        let vis = self.visible_log_count();
+        if self.autoscroll && vis > 0 {
+            self.console_scroll_handle
+                .scroll_to_item(vis.saturating_sub(1), gpui::ScrollStrategy::Bottom);
+        } else if vis > 0 {
+            self.console_scroll_handle
+                .scroll_to_item(0, gpui::ScrollStrategy::Top);
+        }
+        cx.notify();
+    }
+
+    fn rebuild_console_filtered_indices(&mut self) {
+        let Some(filter) = self.console_level_filter else {
+            self.console_filtered_indices.clear();
+            return;
+        };
+        self.console_filtered_indices = self
+            .all_logs
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, entry)| {
+                let matches = match filter {
+                    GameLogLevel::Info => {
+                        matches!(entry.level, GameLogLevel::Info | GameLogLevel::Chat)
+                    }
+                    other => entry.level == other,
+                };
+                matches.then_some(ix)
+            })
+            .collect();
+    }
+
+    pub fn set_mods_filter(&mut self, filter: ModsFilter, cx: &mut Context<Self>) {
+        if self.mods_filter == filter {
+            return;
+        }
+        self.mods_filter = filter;
+        self.rebuild_filtered_mods_cache();
+        self.mods_scroll_handle
+            .scroll_to_item(0, gpui::ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    fn rebuild_mod_search_haystacks(&mut self) {
+        self.mod_search_haystacks = self
+            .mod_catalog
+            .iter()
+            .map(|m| {
+                let mut hay = String::new();
+                if let Some(name) = &m.name {
+                    hay.push_str(name);
+                    hay.push('\0');
+                }
+                hay.push_str(&m.id);
+                hay.push('\0');
+                if let Some(file) = &m.filename {
+                    hay.push_str(file);
+                    hay.push('\0');
+                }
+                if let Some(desc) = &m.description {
+                    hay.push_str(desc);
+                    hay.push('\0');
+                }
+                if let Some(cats) = &m.categories {
+                    for c in cats {
+                        hay.push_str(c);
+                        hay.push('\0');
+                    }
+                }
+                hay.to_lowercase()
+            })
+            .collect();
+    }
+
+    fn rebuild_shader_search_haystacks(&mut self) {
+        self.shader_search_haystacks = self
+            .custom_shaders
+            .iter()
+            .map(|s| s.filename.to_lowercase())
+            .collect();
+    }
+
+    fn rebuild_filtered_mods_cache(&mut self) {
+        let q = self.mods_search_query.trim().to_lowercase();
+        if self.mods_filter == ModsFilter::Shaders {
+            self.cached_filtered_mod_indices.clear();
+            self.cached_filtered_shader_indices = self
+                .custom_shaders
+                .iter()
+                .enumerate()
+                .filter_map(|(i, _)| {
+                    if q.is_empty()
+                        || self
+                            .shader_search_haystacks
+                            .get(i)
+                            .is_some_and(|h| h.contains(&q))
+                    {
+                        Some(i)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+        } else {
+            self.cached_filtered_shader_indices.clear();
+            self.cached_filtered_mod_indices = self
+                .mod_catalog
+                .iter()
+                .enumerate()
+                .filter_map(|(i, m)| {
+                    let matches_filter = match self.mods_filter {
+                        ModsFilter::All => true,
+                        ModsFilter::MyMods => m.source == ModSource::Custom,
+                        ModsFilter::Shaders => false,
+                        ModsFilter::Optional => m.can_disable && m.source == ModSource::Official,
+                        ModsFilter::Disabled => !m.enabled,
+                        ModsFilter::Required => !m.can_disable,
+                        ModsFilter::Category(cat) => m
+                            .categories
+                            .as_ref()
+                            .map(|cats| cats.iter().any(|c| c.eq_ignore_ascii_case(cat)))
+                            .unwrap_or(false),
+                    };
+                    if !matches_filter {
+                        return None;
+                    }
+                    if q.is_empty()
+                        || self
+                            .mod_search_haystacks
+                            .get(i)
+                            .is_some_and(|h| h.contains(&q))
+                    {
+                        Some(i)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+        }
+    }
+
     fn start_live_pollers(&self, cx: &mut Context<Self>) {
         let backend_live = Arc::clone(&self.backend);
+        let window_visible = Arc::clone(&self.window_visible);
         cx.spawn(async move |this, cx| {
             loop {
+                let interval_ms = if window_visible.load(Ordering::Acquire) {
+                    120
+                } else {
+                    1000
+                };
                 cx.background_executor()
-                    .timer(Duration::from_millis(120))
+                    .timer(Duration::from_millis(interval_ms))
                     .await;
+                let last_log_seq = this.read_with(cx, |a, _| a.last_log_seq).ok().flatten();
                 let backend = Arc::clone(&backend_live);
-                let res = Tokio::spawn(cx, async move { backend.poll_live_state().await }).await;
+                let res = Tokio::spawn(
+                    cx,
+                    async move { backend.poll_live_state(last_log_seq).await },
+                )
+                .await;
                 if let Ok(Ok(snap)) = res {
                     let ok = this.update(cx, |this, cx| {
-                        let log_len_changed = this.all_logs.len() != snap.logs.len();
+                        let mut need_notify = false;
+                        this.last_log_seq = Some(snap.log_seq);
+
                         let accept_sync = this
                             .actions
                             .should_accept_polled_sync(snap.sync_progress.status);
@@ -388,28 +612,64 @@ impl LauncherApp {
                             this.actions.stopping_game = false;
                         }
                         if let Some(ActiveModal::MoveDir { progress, .. }) = &mut this.active_modal
-                            && let Some(mp) = snap.move_progress
+                            && snap.move_progress.is_some()
+                            && *progress != snap.move_progress
                         {
-                            *progress = Some(mp);
-                            cx.notify();
+                            *progress = snap.move_progress;
+                            need_notify = true;
                         }
-                        if log_len_changed
+
+                        if let Some((seq, code)) = snap.last_game_exit
+                            && seq > this.last_seen_exit_seq
+                        {
+                            this.last_seen_exit_seq = seq;
+                            let user_stopped = std::mem::take(&mut this.user_stopped_game);
+                            if code == Some(0) {
+                                this.push_toast("Minecraft closed.", ToastKind::Info, cx);
+                            } else if !user_stopped {
+                                this.launch_error = Some(match code {
+                                    Some(c) => {
+                                        format!("Minecraft exited unexpectedly (exit code {c}).")
+                                    }
+                                    None => "Minecraft exited unexpectedly.".into(),
+                                });
+                                this.launch_error_can_repair = true;
+                                need_notify = true;
+                            }
+                        }
+
+                        let logs_updated = if let Some(logs) = snap.logs {
+                            let prev_len = this.all_logs.len();
+                            this.all_logs = Arc::new(logs);
+                            this.rebuild_console_filtered_indices();
+                            let vis_len = this.visible_log_count();
+                            if this.autoscroll && this.all_logs.len() != prev_len && vis_len > 0 {
+                                this.console_scroll_handle.scroll_to_item(
+                                    vis_len.saturating_sub(1),
+                                    gpui::ScrollStrategy::Bottom,
+                                );
+                            }
+                            true
+                        } else {
+                            false
+                        };
+
+                        if logs_updated
                             || sync_changed
                             || run_changed
+                            || this.dropped_logs != snap.dropped_logs
                             || this.is_operation_busy != snap.is_operation_busy
                         {
                             if accept_sync {
                                 this.sync_progress = snap.sync_progress;
                             }
-                            this.all_logs = Arc::new(snap.logs);
                             this.dropped_logs = snap.dropped_logs;
                             this.game_running = snap.game_running;
                             this.is_operation_busy = snap.is_operation_busy;
-                            if this.autoscroll && log_len_changed && !this.all_logs.is_empty() {
-                                let last = this.all_logs.len().saturating_sub(1);
-                                this.console_scroll_handle
-                                    .scroll_to_item(last, gpui::ScrollStrategy::Bottom);
-                            }
+                            need_notify = true;
+                        }
+
+                        if need_notify {
                             cx.notify();
                         }
                     });
@@ -443,6 +703,29 @@ impl LauncherApp {
             }
         })
         .detach();
+
+        let backend_upd = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(3600))
+                    .await;
+                let backend = Arc::clone(&backend_upd);
+                let res = Tokio::spawn(cx, async move { backend.check_for_updates().await }).await;
+                if let Ok(Ok(upd)) = res {
+                    let ok = this.update(cx, |this, cx| {
+                        if this.update_info != upd {
+                            this.update_info = upd;
+                            cx.notify();
+                        }
+                    });
+                    if ok.is_err() {
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
     }
 
     pub fn schedule_mods_search_debounce(&mut self, query: String, cx: &mut Context<Self>) {
@@ -451,8 +734,13 @@ impl LauncherApp {
                 .timer(Duration::from_millis(150))
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.mods_search_query = query;
-                cx.notify();
+                if this.mods_search_query != query {
+                    this.mods_search_query = query;
+                    this.rebuild_filtered_mods_cache();
+                    this.mods_scroll_handle
+                        .scroll_to_item(0, gpui::ScrollStrategy::Top);
+                    cx.notify();
+                }
             });
         }));
     }
@@ -463,44 +751,60 @@ impl LauncherApp {
             let res = Tokio::spawn(cx, async move { backend.load_initial().await }).await;
             if let Ok(Ok(snap)) = res {
                 let _ = this.update(cx, |this, cx| {
-                    this.settings = snap.settings.clone();
-                    this.directory_status = snap.directory_status.clone();
-                    this.user = snap.user.clone();
+                    if this.settings_seq == 0 {
+                        this.settings = snap.settings.clone();
+                        let portal_url = snap.settings.portal_url.clone();
+                        let java_args = snap.settings.java_args.clone().unwrap_or_default();
+                        let ram = snap.settings.allocated_ram_gb.round() as i32;
+                        this.ram_slider.update(cx, |s, cx| s.set_value(ram, cx));
+                        this.portal_url_input
+                            .update(cx, |inp, cx| inp.set_value(portal_url, cx));
+                        this.java_args_input
+                            .update(cx, |inp, cx| inp.set_value(java_args, cx));
+                    }
+                    if !this.directory_status.is_configured || this.settings_seq == 0 {
+                        this.directory_status = snap.directory_status.clone();
+                    }
+                    if this.user.is_none() {
+                        this.user = snap.user.clone();
+                    }
                     this.auth_status = snap.auth_status;
                     this.server_status = snap.server_status;
                     this.update_info = snap.update_info;
                     this.installed_runtime = snap.installed_runtime;
-                    this.mod_catalog = snap.mod_catalog;
+                    if this.mods_seq == 0 {
+                        this.mod_catalog = snap.mod_catalog;
+                        this.rebuild_mod_search_haystacks();
+                    }
                     this.custom_shaders = snap.custom_shaders;
-                    this.resource_packs = snap.resource_packs;
+                    this.rebuild_shader_search_haystacks();
+                    this.rebuild_filtered_mods_cache();
+                    if this.rp_seq == 0 {
+                        this.resource_packs = snap.resource_packs;
+                    }
                     if !this.actions.is_sync_or_launch_active() {
                         this.sync_progress = snap.sync_progress;
                     }
                     this.all_logs = Arc::new(snap.logs);
+                    this.last_log_seq = Some(snap.log_seq);
+                    this.rebuild_console_filtered_indices();
                     this.dropped_logs = snap.dropped_logs;
                     this.game_running = snap.game_running;
 
-                    let portal_url = snap.settings.portal_url.clone();
-                    let java_args = snap.settings.java_args.clone().unwrap_or_default();
                     let default_dir = snap.directory_status.default_game_dir.clone();
-                    let ram = snap.settings.allocated_ram_gb.round() as i32;
-                    this.ram_slider.update(cx, |s, cx| s.set_value(ram, cx));
-                    this.portal_url_input
-                        .update(cx, |inp, cx| inp.set_value(portal_url, cx));
-                    this.java_args_input
-                        .update(cx, |inp, cx| inp.set_value(java_args, cx));
-                    this.initial_dir_input
-                        .update(cx, |inp, cx| inp.set_value(default_dir.clone(), cx));
-
-                    if this.benchmark.is_none() && !snap.directory_status.is_configured {
-                        this.active_modal = Some(ActiveModal::InitialDir {
-                            target: default_dir,
-                            validation_error: None,
-                        });
+                    if this.active_modal.is_none() {
+                        this.initial_dir_input
+                            .update(cx, |inp, cx| inp.set_value(default_dir.clone(), cx));
+                        if this.benchmark.is_none() && !snap.directory_status.is_configured {
+                            this.active_modal = Some(ActiveModal::InitialDir {
+                                target: default_dir,
+                                validation_error: None,
+                            });
+                        }
                     }
 
                     if this.settings.external_images {
-                        if this.user.is_some() {
+                        if this.user.is_some() && this.avatar_image.is_none() {
                             this.fetch_avatar_async(cx);
                         }
                         this.fetch_mod_icons_async(cx);
@@ -568,54 +872,6 @@ impl LauncherApp {
                 .detach();
             }
         }
-    }
-
-    pub fn filtered_mods(&self) -> Vec<&ModCatalogEntry> {
-        let q = self.mods_search_query.trim().to_lowercase();
-        self.mod_catalog
-            .iter()
-            .filter(|m| {
-                let matches_filter = match self.mods_filter {
-                    ModsFilter::All => true,
-                    ModsFilter::MyMods => m.source == ModSource::Custom,
-                    ModsFilter::Shaders => false,
-                    ModsFilter::Optional => m.can_disable && m.source == ModSource::Official,
-                    ModsFilter::Disabled => !m.enabled,
-                    ModsFilter::Required => !m.can_disable,
-                    ModsFilter::Category(cat) => m
-                        .categories
-                        .as_ref()
-                        .map(|cats| cats.iter().any(|c| c.eq_ignore_ascii_case(cat)))
-                        .unwrap_or(false),
-                };
-                if !matches_filter {
-                    return false;
-                }
-                if q.is_empty() {
-                    return true;
-                }
-                let in_name = m.name.as_deref().unwrap_or("").to_lowercase().contains(&q);
-                let in_id = m.id.to_lowercase().contains(&q);
-                let in_file = m
-                    .filename
-                    .as_deref()
-                    .unwrap_or("")
-                    .to_lowercase()
-                    .contains(&q);
-                let in_desc = m
-                    .description
-                    .as_deref()
-                    .unwrap_or("")
-                    .to_lowercase()
-                    .contains(&q);
-                let in_cat = m
-                    .categories
-                    .as_ref()
-                    .map(|cats| cats.iter().any(|c| c.to_lowercase().contains(&q)))
-                    .unwrap_or(false);
-                in_name || in_id || in_file || in_desc || in_cat
-            })
-            .collect()
     }
 
     pub fn trigger_launch(&mut self, force_repair: bool, cx: &mut Context<Self>) {
@@ -706,13 +962,35 @@ impl LauncherApp {
         if !self.actions.try_begin_stop_game(self.game_running) {
             return;
         }
+        self.user_stopped_game = true;
         let backend = Arc::clone(&self.backend);
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let _ = Tokio::spawn(cx, async move { backend.stop_game().await }).await;
+            let res = Tokio::spawn(cx, async move { backend.stop_game().await }).await;
             let _ = this.update(cx, |this, cx| {
-                this.game_running = false;
                 this.actions.stopping_game = false;
+                match res {
+                    Ok(Ok(())) => {
+                        this.game_running = false;
+                        this.push_toast("Minecraft stopped.", ToastKind::Info, cx);
+                    }
+                    Ok(Err(e)) => {
+                        this.user_stopped_game = false;
+                        this.push_toast(
+                            format_friendly_error(&e.to_string()),
+                            ToastKind::Error,
+                            cx,
+                        );
+                    }
+                    Err(e) => {
+                        this.user_stopped_game = false;
+                        this.push_toast(
+                            format_friendly_error(&e.to_string()),
+                            ToastKind::Error,
+                            cx,
+                        );
+                    }
+                }
                 cx.notify();
             });
         })
@@ -791,14 +1069,24 @@ impl LauncherApp {
     }
 
     pub fn refresh_content_after_sync(&mut self, cx: &mut Context<Self>) {
+        self.mods_seq += 1;
+        let mods_seq = self.mods_seq;
+        self.rp_seq += 1;
+        let rp_seq = self.rp_seq;
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
             let res = Tokio::spawn(cx, async move { backend.refresh_local_content().await }).await;
             if let Ok(Ok((runtime, mods, packs))) = res {
                 let _ = this.update(cx, |this, cx| {
                     this.installed_runtime = runtime;
-                    this.mod_catalog = mods;
-                    this.resource_packs = packs;
+                    if this.mods_seq == mods_seq {
+                        this.mod_catalog = mods;
+                        this.rebuild_mod_search_haystacks();
+                        this.rebuild_filtered_mods_cache();
+                    }
+                    if this.rp_seq == rp_seq {
+                        this.resource_packs = packs;
+                    }
                     if this.settings.external_images {
                         this.fetch_mod_icons_async(cx);
                     }
@@ -907,6 +1195,8 @@ impl LauncherApp {
         patch: UpdateSettingsDto,
         cx: &mut Context<Self>,
     ) {
+        self.settings_seq += 1;
+        let seq = self.settings_seq;
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
             let res = Tokio::spawn(cx, async move { backend.update_settings(patch).await }).await;
@@ -914,11 +1204,20 @@ impl LauncherApp {
                 if let Some(k) = key {
                     this.actions.finish_setting(k);
                 }
+                if this.settings_seq != seq {
+                    cx.notify();
+                    return;
+                }
                 match res {
                     Ok(Ok(updated)) => {
+                        let portal_changed = this.settings.portal_url != updated.portal_url;
                         let ext = updated.external_images;
                         let ram = updated.allocated_ram_gb.round() as i32;
                         this.settings = updated;
+                        if portal_changed {
+                            this.user = None;
+                            this.avatar_image = None;
+                        }
                         this.ram_slider.update(cx, |s, cx| s.set_value(ram, cx));
                         if !ext {
                             this.avatar_image = None;
@@ -932,6 +1231,8 @@ impl LauncherApp {
                         this.flash_saved(cx);
                     }
                     Ok(Err(e)) => {
+                        let ram = this.settings.allocated_ram_gb.round() as i32;
+                        this.ram_slider.update(cx, |s, cx| s.set_value(ram, cx));
                         this.push_toast(
                             format_friendly_error(&e.to_string()),
                             ToastKind::Error,
@@ -939,6 +1240,8 @@ impl LauncherApp {
                         );
                     }
                     Err(e) => {
+                        let ram = this.settings.allocated_ram_gb.round() as i32;
+                        this.ram_slider.update(cx, |s, cx| s.set_value(ram, cx));
                         this.push_toast(
                             format_friendly_error(&e.to_string()),
                             ToastKind::Error,
@@ -960,11 +1263,14 @@ impl LauncherApp {
         {
             return;
         }
+        self.mods_seq += 1;
+        let seq = self.mods_seq;
         for m in &mut self.mod_catalog {
             if m.id == id_or_filename || m.filename.as_deref() == Some(&id_or_filename) {
                 m.enabled = enabled;
             }
         }
+        self.rebuild_filtered_mods_cache();
         cx.notify();
 
         let backend = Arc::clone(&self.backend);
@@ -976,9 +1282,15 @@ impl LauncherApp {
             .await;
             let _ = this.update(cx, |this, cx| {
                 this.actions.finish_mod_toggle(&key_done);
+                if this.mods_seq != seq {
+                    cx.notify();
+                    return;
+                }
                 match res {
                     Ok(Ok(catalog)) => {
                         this.mod_catalog = catalog;
+                        this.rebuild_mod_search_haystacks();
+                        this.rebuild_filtered_mods_cache();
                     }
                     Ok(Err(e)) => {
                         for m in &mut this.mod_catalog {
@@ -986,6 +1298,7 @@ impl LauncherApp {
                                 m.enabled = !enabled;
                             }
                         }
+                        this.rebuild_filtered_mods_cache();
                         this.push_toast(
                             format_friendly_error(&e.to_string()),
                             ToastKind::Error,
@@ -998,6 +1311,7 @@ impl LauncherApp {
                                 m.enabled = !enabled;
                             }
                         }
+                        this.rebuild_filtered_mods_cache();
                         this.push_toast(
                             format_friendly_error(&e.to_string()),
                             ToastKind::Error,
@@ -1027,6 +1341,7 @@ impl LauncherApp {
     fn add_mod_paths_inner(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
         let backend = Arc::clone(&self.backend);
         let is_shaders = self.mods_filter == ModsFilter::Shaders;
+        self.mods_seq += 1;
         cx.spawn(async move |this, cx| {
             if is_shaders {
                 let res =
@@ -1036,6 +1351,8 @@ impl LauncherApp {
                     match res {
                         Ok(Ok(shaders)) => {
                             this.custom_shaders = shaders;
+                            this.rebuild_shader_search_haystacks();
+                            this.rebuild_filtered_mods_cache();
                             this.push_toast("Shader pack added.", ToastKind::Success, cx);
                         }
                         Ok(Err(e)) => this.push_toast(
@@ -1059,6 +1376,8 @@ impl LauncherApp {
                     match res {
                         Ok(Ok(catalog)) => {
                             this.mod_catalog = catalog;
+                            this.rebuild_mod_search_haystacks();
+                            this.rebuild_filtered_mods_cache();
                             this.push_toast("Mod added.", ToastKind::Success, cx);
                         }
                         Ok(Err(e)) => this.push_toast(
@@ -1124,6 +1443,7 @@ impl LauncherApp {
         {
             return;
         }
+        self.mods_seq += 1;
         cx.notify();
         let backend = Arc::clone(&self.backend);
         let key_done = filename.clone();
@@ -1135,6 +1455,8 @@ impl LauncherApp {
                 match res {
                     Ok(Ok(catalog)) => {
                         this.mod_catalog = catalog;
+                        this.rebuild_mod_search_haystacks();
+                        this.rebuild_filtered_mods_cache();
                         this.push_toast("Mod removed.", ToastKind::Info, cx);
                     }
                     Ok(Err(e)) => {
@@ -1180,6 +1502,8 @@ impl LauncherApp {
                 match res {
                     Ok(Ok(shaders)) => {
                         this.custom_shaders = shaders;
+                        this.rebuild_shader_search_haystacks();
+                        this.rebuild_filtered_mods_cache();
                         this.push_toast("Shader pack removed.", ToastKind::Info, cx);
                     }
                     Ok(Err(e)) => {
@@ -1216,6 +1540,8 @@ impl LauncherApp {
         {
             return;
         }
+        self.rp_seq += 1;
+        let seq = self.rp_seq;
         for p in &mut self.resource_packs.packs {
             if p.filename == filename {
                 p.enabled = enabled;
@@ -1232,6 +1558,10 @@ impl LauncherApp {
             .await;
             let _ = this.update(cx, |this, cx| {
                 this.actions.finish_rp_toggle(&key_done);
+                if this.rp_seq != seq {
+                    cx.notify();
+                    return;
+                }
                 match res {
                     Ok(Ok(listing)) => {
                         this.resource_packs = listing;
@@ -1281,6 +1611,7 @@ impl LauncherApp {
     }
 
     fn add_resource_pack_paths_inner(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
+        self.rp_seq += 1;
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
             let res =
@@ -1350,6 +1681,7 @@ impl LauncherApp {
         {
             return;
         }
+        self.rp_seq += 1;
         cx.notify();
         let backend = Arc::clone(&self.backend);
         let key_done = filename.clone();
@@ -1393,7 +1725,7 @@ impl LauncherApp {
         }
         let mut out = String::new();
         for entry in self.all_logs.iter() {
-            out.push_str(&format!("[{}] {}\n", entry.timestamp, entry.message));
+            let _ = writeln!(out, "[{}] {}", entry.timestamp, entry.message);
         }
         cx.write_to_clipboard(ClipboardItem::new_string(out));
         self.actions.logs_copied = true;
@@ -1411,11 +1743,18 @@ impl LauncherApp {
     }
 
     pub fn clear_logs(&mut self, cx: &mut Context<Self>) {
-        if self.all_logs.is_empty() {
+        if self.all_logs.is_empty() && self.dropped_logs == 0 {
             return;
         }
         self.all_logs = Arc::new(Vec::new());
+        self.console_filtered_indices.clear();
+        self.dropped_logs = 0;
         cx.notify();
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |_, cx| {
+            let _ = Tokio::spawn(cx, async move { backend.clear_logs().await }).await;
+        })
+        .detach();
     }
 
     pub fn open_known_location(&mut self, loc: KnownLocationId, cx: &mut Context<Self>) {
@@ -1593,17 +1932,36 @@ impl LauncherApp {
                 Ok(Ok(res)) if res.valid => {
                     let backend2 = this.read_with(cx, |a, _| Arc::clone(&a.backend)).ok();
                     if let Some(backend2) = backend2 {
+                        let set_target = target.clone();
                         let set_res = Tokio::spawn(cx, async move {
-                            backend2.configure_initial_directory(target).await
+                            backend2.configure_initial_directory(set_target).await
                         })
                         .await;
                         let _ = this.update(cx, |this, cx| {
                             this.actions.confirming_initial_dir = false;
-                            if let Ok(Ok(updated)) = set_res {
-                                this.settings = updated;
-                                this.directory_status.game_dir = this.settings.game_dir.clone();
-                                this.directory_status.is_configured = true;
-                                this.active_modal = None;
+                            match set_res {
+                                Ok(Ok(updated)) => {
+                                    this.settings = updated;
+                                    this.directory_status.game_dir = this.settings.game_dir.clone();
+                                    this.directory_status.is_configured = true;
+                                    this.active_modal = None;
+                                }
+                                Ok(Err(e)) => {
+                                    let msg = format_friendly_error(&e.to_string());
+                                    this.active_modal = Some(ActiveModal::InitialDir {
+                                        target,
+                                        validation_error: Some(msg.clone()),
+                                    });
+                                    this.push_toast(msg, ToastKind::Error, cx);
+                                }
+                                Err(e) => {
+                                    let msg = format_friendly_error(&e.to_string());
+                                    this.active_modal = Some(ActiveModal::InitialDir {
+                                        target,
+                                        validation_error: Some(msg.clone()),
+                                    });
+                                    this.push_toast(msg, ToastKind::Error, cx);
+                                }
                             }
                             cx.notify();
                         });
@@ -1624,9 +1982,27 @@ impl LauncherApp {
                         cx.notify();
                     });
                 }
-                _ => {
+                Ok(Err(e)) => {
                     let _ = this.update(cx, |this, cx| {
                         this.actions.confirming_initial_dir = false;
+                        let msg = format_friendly_error(&e.to_string());
+                        this.active_modal = Some(ActiveModal::InitialDir {
+                            target,
+                            validation_error: Some(msg.clone()),
+                        });
+                        this.push_toast(msg, ToastKind::Error, cx);
+                        cx.notify();
+                    });
+                }
+                Err(e) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.actions.confirming_initial_dir = false;
+                        let msg = format_friendly_error(&e.to_string());
+                        this.active_modal = Some(ActiveModal::InitialDir {
+                            target,
+                            validation_error: Some(msg.clone()),
+                        });
+                        this.push_toast(msg, ToastKind::Error, cx);
                         cx.notify();
                     });
                 }
@@ -1804,12 +2180,33 @@ impl LauncherApp {
                         if r.settings_reset {
                             this.user = None;
                             this.avatar_image = None;
+                            this.settings_seq = 0;
+                            this.mods_seq = 0;
+                            this.rp_seq = 0;
+                            this.load_initial_snapshot(cx);
+                        } else {
+                            this.refresh_content_after_sync(cx);
                         }
-                        this.push_toast(
-                            format!("Removed {} entries.", r.removed_entries),
-                            ToastKind::Success,
-                            cx,
-                        );
+                        if !r.failed_entries.is_empty() {
+                            this.push_toast(
+                                format!(
+                                    "Removed {} entries ({} failed).",
+                                    r.removed_entries,
+                                    r.failed_entries.len()
+                                ),
+                                ToastKind::Error,
+                                cx,
+                            );
+                        } else {
+                            this.push_toast(
+                                format!("Removed {} entries.", r.removed_entries),
+                                ToastKind::Success,
+                                cx,
+                            );
+                        }
+                        if let Some(warn) = r.sign_out_warning {
+                            this.push_toast(warn, ToastKind::Info, cx);
+                        }
                     }
                     Ok(Err(e)) => {
                         this.push_toast(

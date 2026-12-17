@@ -95,11 +95,12 @@ pub fn render_play_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
     } else {
         app.server_status.players.online
     };
-    let players = if app.user.is_none() {
-        &[][..]
-    } else {
-        &app.server_status.players.list[..]
-    };
+    let players =
+        if app.user.is_none() || app.server_status.server.state != MinecraftServerState::Online {
+            &[][..]
+        } else {
+            &app.server_status.players.list[..]
+        };
     let shown_players: Vec<_> = players.iter().take(8).collect();
     let extra_players = players.len().saturating_sub(8);
     let presence_detail: Option<&str> = if app.user.is_none() {
@@ -225,7 +226,7 @@ pub fn render_play_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                 .h(px(240.0))
                                 .opacity(0.50)
                                 .child(img(hero_mist_slow_image()).w(px(2400.0)).h(px(240.0)));
-                            if reduced_motion {
+                            if reduced_motion || !app.is_window_visible() {
                                 mist.into_any_element()
                             } else {
                                 mist.with_animation(
@@ -246,7 +247,7 @@ pub fn render_play_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                 .h(px(240.0))
                                 .opacity(0.32)
                                 .child(img(hero_mist_fast_image()).w(px(2400.0)).h(px(240.0)));
-                            if reduced_motion {
+                            if reduced_motion || !app.is_window_visible() {
                                 mist.into_any_element()
                             } else {
                                 mist.with_animation(

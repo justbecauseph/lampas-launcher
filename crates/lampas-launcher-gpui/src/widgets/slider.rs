@@ -30,6 +30,7 @@ type CommitCallback = Box<dyn Fn(i32, &mut Window, &mut App) + 'static>;
 pub struct RamSlider {
     value_gb: i32,
     dragging: bool,
+    disabled: bool,
     track_bounds: Option<Bounds<Pixels>>,
     on_commit: CommitCallback,
 }
@@ -39,8 +40,20 @@ impl RamSlider {
         Self {
             value_gb: value_gb.clamp(RAM_MIN_GB, RAM_MAX_GB),
             dragging: false,
+            disabled: false,
             track_bounds: None,
             on_commit: Box::new(on_commit),
+        }
+    }
+
+    pub fn is_disabled(&self) -> bool {
+        self.disabled
+    }
+
+    pub fn set_disabled(&mut self, disabled: bool) {
+        self.disabled = disabled;
+        if disabled {
+            self.dragging = false;
         }
     }
 
@@ -57,6 +70,9 @@ impl RamSlider {
     }
 
     fn select_tick(&mut self, tick_gb: i32, window: &mut Window, cx: &mut Context<Self>) {
+        if self.disabled {
+            return;
+        }
         let clamped = tick_gb.clamp(RAM_MIN_GB, RAM_MAX_GB);
         self.value_gb = clamped;
         (self.on_commit)(self.value_gb, window, cx);
@@ -79,6 +95,9 @@ impl RamSlider {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.disabled {
+            return;
+        }
         self.dragging = true;
         self.value_gb = self.value_for_position(event.position);
         cx.notify();
@@ -90,6 +109,10 @@ impl RamSlider {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.disabled {
+            self.dragging = false;
+            return;
+        }
         if self.dragging {
             let next = self.value_for_position(event.position);
             if next != self.value_gb {
@@ -100,6 +123,10 @@ impl RamSlider {
     }
 
     fn on_mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.disabled {
+            self.dragging = false;
+            return;
+        }
         if self.dragging {
             self.dragging = false;
             self.value_gb = self.value_for_position(event.position);
@@ -120,68 +147,107 @@ impl Render for RamSlider {
             (12, "ram-tick-12", "12 GB"),
         ];
 
+        let disabled = self.disabled;
+        let hit = div()
+            .id("ram-slider-hit")
+            .relative()
+            .w_full()
+            .h(px(20.0))
+            .flex()
+            .items_center();
+        let hit = if disabled {
+            hit.cursor_default()
+        } else {
+            hit.cursor_pointer()
+                .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+                .on_mouse_move(cx.listener(Self::on_mouse_move))
+                .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+                .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+        };
+
+        let tick_2 = div()
+            .id("ram-tick-2")
+            .absolute()
+            .left(px(-THUMB_HALF_PX))
+            .child("2 GB");
+        let tick_2 = if disabled {
+            tick_2.cursor_default()
+        } else {
+            tick_2
+                .cursor_pointer()
+                .hover(|s| s.text_color(rgb(BONE)))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.select_tick(2, window, cx);
+                }))
+        };
+
+        let tick_16 = div()
+            .id("ram-tick-16")
+            .absolute()
+            .right(px(-THUMB_HALF_PX))
+            .child("16 GB");
+        let tick_16 = if disabled {
+            tick_16.cursor_default()
+        } else {
+            tick_16
+                .cursor_pointer()
+                .hover(|s| s.text_color(rgb(BONE)))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.select_tick(16, window, cx);
+                }))
+        };
+
         div()
             .flex()
             .flex_col()
             .gap_1p5()
+            .when(disabled, |d| d.opacity(0.45))
             .child(
-                div()
-                    .id("ram-slider-hit")
-                    .relative()
-                    .w_full()
-                    .h(px(20.0))
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-                    .on_mouse_move(cx.listener(Self::on_mouse_move))
-                    .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
-                    .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-                    .child(
-                        gpui::canvas(
-                            move |bounds, _, cx| {
-                                entity.update(cx, |slider, _| {
-                                    slider.track_bounds = Some(bounds);
-                                });
-                            },
-                            |_, _, _, _| {},
-                        )
+                hit.child(
+                    gpui::canvas(
+                        move |bounds, _, cx| {
+                            entity.update(cx, |slider, _| {
+                                slider.track_bounds = Some(bounds);
+                            });
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                // Outer 6px track with 8px gilt left end-cap so fill under thumb is continuous
+                .child(
+                    div()
                         .absolute()
-                        .inset_0(),
-                    )
-                    // Outer 6px track with 8px gilt left end-cap so fill under thumb is continuous
-                    .child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .right_0()
-                            .h(px(6.0))
-                            .bg(rgb(VAULT_DEEP))
-                            .border_1()
-                            .border_color(rgba(HAIRLINE))
-                            .child(div().w(px(THUMB_HALF_PX)).h_full().bg(rgb(GILT))),
-                    )
-                    // Inner [8px .. W - 8px] travel rail shared by fill, thumb, and tick labels
-                    .child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .mx(px(THUMB_HALF_PX))
-                            .h(px(20.0))
-                            .flex()
-                            .items_center()
-                            .child(div().h(px(4.0)).w(gpui::relative(pct)).bg(rgb(GILT)))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left(gpui::relative(pct))
-                                    .ml(px(-THUMB_HALF_PX))
-                                    .size(px(THUMB_SIZE_PX))
-                                    .bg(rgb(GILT))
-                                    .border_1()
-                                    .border_color(rgb(VAULT_DEEP)),
-                            ),
-                    ),
+                        .left_0()
+                        .right_0()
+                        .h(px(6.0))
+                        .bg(rgb(VAULT_DEEP))
+                        .border_1()
+                        .border_color(rgba(HAIRLINE))
+                        .child(div().w(px(THUMB_HALF_PX)).h_full().bg(rgb(GILT))),
+                )
+                // Inner [8px .. W - 8px] travel rail shared by fill, thumb, and tick labels
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .mx(px(THUMB_HALF_PX))
+                        .h(px(20.0))
+                        .flex()
+                        .items_center()
+                        .child(div().h(px(4.0)).w(gpui::relative(pct)).bg(rgb(GILT)))
+                        .child(
+                            div()
+                                .absolute()
+                                .left(gpui::relative(pct))
+                                .ml(px(-THUMB_HALF_PX))
+                                .size(px(THUMB_SIZE_PX))
+                                .bg(rgb(GILT))
+                                .border_1()
+                                .border_color(rgb(VAULT_DEEP)),
+                        ),
+                ),
             )
             .child(
                 div()
@@ -191,20 +257,9 @@ impl Render for RamSlider {
                     .font_family(FONT_MONO)
                     .text_size(px(11.0))
                     .text_color(rgb(ASH))
-                    .child(
-                        div()
-                            .id("ram-tick-2")
-                            .absolute()
-                            .left(px(-THUMB_HALF_PX))
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(rgb(BONE)))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.select_tick(2, window, cx);
-                            }))
-                            .child("2 GB"),
-                    )
+                    .child(tick_2)
                     .children(interior_ticks.into_iter().map(|(gb, id, label)| {
-                        div()
+                        let t = div()
                             .id(id)
                             .absolute()
                             .left(gpui::relative(ram_fraction(gb)))
@@ -212,25 +267,18 @@ impl Render for RamSlider {
                             .ml(px(-24.0))
                             .flex()
                             .justify_center()
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(rgb(BONE)))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.select_tick(gb, window, cx);
-                            }))
-                            .child(label)
+                            .child(label);
+                        if disabled {
+                            t.cursor_default()
+                        } else {
+                            t.cursor_pointer()
+                                .hover(|s| s.text_color(rgb(BONE)))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.select_tick(gb, window, cx);
+                                }))
+                        }
                     }))
-                    .child(
-                        div()
-                            .id("ram-tick-16")
-                            .absolute()
-                            .right(px(-THUMB_HALF_PX))
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(rgb(BONE)))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.select_tick(16, window, cx);
-                            }))
-                            .child("16 GB"),
-                    ),
+                    .child(tick_16),
             )
     }
 }

@@ -61,6 +61,8 @@ struct WindowLifecycleController {
     active_window: Option<WindowHandle<LauncherApp>>,
     hidden_hwnd: Option<isize>,
     in_tray: bool,
+    restoring_window: bool,
+    window_visible: Arc<AtomicBool>,
     acted_on_game_start_ms: Option<u64>,
     last_seen_exit_seq: u64,
     pending_crash_exit_code: Option<i32>,
@@ -82,6 +84,7 @@ fn move_window_to_tray(window: &mut Window, is_busy: bool, game_running: bool, c
         let mut ctrl = ctrl_rc.borrow_mut();
         ctrl.tray.show(game_running);
         ctrl.in_tray = true;
+        ctrl.window_visible.store(false, Ordering::Release);
         if is_busy {
             if let Some(hwnd) = hwnd_from_window(window) {
                 ctrl.hidden_hwnd = Some(hwnd);
@@ -97,17 +100,36 @@ fn move_window_to_tray(window: &mut Window, is_busy: bool, game_running: bool, c
 
 fn restore_from_tray(cx: &mut App) {
     let ctrl_rc = cx.global::<LifecycleGlobal>().0.clone();
-    let (hidden_hwnd, existing_win, crash_code, backend, fonts, started_at) = {
+    let (
+        hidden_hwnd,
+        existing_win,
+        crash_code,
+        last_seen_exit_seq,
+        backend,
+        fonts,
+        started_at,
+        window_visible,
+    ) = {
         let mut ctrl = ctrl_rc.borrow_mut();
+        if ctrl.restoring_window {
+            return;
+        }
         ctrl.tray.hide();
         ctrl.in_tray = false;
+        let existing = ctrl.active_window;
+        if existing.is_none() {
+            ctrl.restoring_window = true;
+        }
+        ctrl.window_visible.store(true, Ordering::Release);
         (
             ctrl.hidden_hwnd.take(),
-            ctrl.active_window,
+            existing,
             ctrl.pending_crash_exit_code.take(),
+            ctrl.last_seen_exit_seq,
             Arc::clone(&ctrl.backend),
             ctrl.fonts.clone(),
             ctrl.started_at,
+            Arc::clone(&ctrl.window_visible),
         )
     };
 
@@ -123,6 +145,7 @@ fn restore_from_tray(cx: &mut App) {
             && code != 0
         {
             let _ = win.update(cx, |app, _, cx| {
+                app.last_seen_exit_seq = app.last_seen_exit_seq.max(last_seen_exit_seq);
                 app.launch_error =
                     Some(format!("Minecraft exited unexpectedly (exit code {code})."));
                 app.launch_error_can_repair = true;
@@ -140,22 +163,29 @@ fn restore_from_tray(cx: &mut App) {
         None,
         ActiveView::Play,
         crash_code,
+        last_seen_exit_seq,
+        window_visible,
     );
     cx.spawn(async move |cx| {
-        if let Ok(win) = task.await {
-            cx.update(|cx| {
-                ctrl_rc.borrow_mut().active_window = Some(win);
+        let res = task.await;
+        cx.update(|cx| {
+            let mut ctrl = ctrl_rc.borrow_mut();
+            ctrl.restoring_window = false;
+            if let Ok(win) = res {
+                ctrl.active_window = Some(win);
+                drop(ctrl);
                 let _ = win.update(cx, |_, window, _| {
                     if let Some(hwnd) = hwnd_from_window(window) {
                         show_or_hide_hwnd(hwnd, true);
                     }
                 });
-            });
-        }
+            }
+        });
     })
     .detach();
 }
 
+#[allow(clippy::too_many_arguments)]
 fn open_launcher_window(
     cx: &mut App,
     started_at: Instant,
@@ -164,6 +194,8 @@ fn open_launcher_window(
     benchmark: Option<BenchmarkConfig>,
     initial_view: ActiveView,
     pending_crash_exit_code: Option<i32>,
+    pending_crash_exit_seq: u64,
+    window_visible: Arc<AtomicBool>,
 ) -> gpui::Task<anyhow::Result<WindowHandle<LauncherApp>>> {
     let (win_w, win_h, min_size) = if let Some(display) = cx.primary_display() {
         let db = display.bounds();
@@ -196,11 +228,19 @@ fn open_launcher_window(
         move |window, cx| {
             apply_windows_window_icon(window);
             cx.new(|cx| {
-                let mut app =
-                    LauncherApp::new(started_at, backend, fonts, benchmark, initial_view, cx);
+                let mut app = LauncherApp::new(
+                    started_at,
+                    backend,
+                    fonts,
+                    benchmark,
+                    initial_view,
+                    window_visible,
+                    cx,
+                );
                 if let Some(code) = pending_crash_exit_code
                     && code != 0
                 {
+                    app.last_seen_exit_seq = app.last_seen_exit_seq.max(pending_crash_exit_seq);
                     app.launch_error =
                         Some(format!("Minecraft exited unexpectedly (exit code {code})."));
                     app.launch_error_can_repair = true;
@@ -701,6 +741,7 @@ fn main() {
                     show_fatal_dialogs,
                 )
             }));
+            let window_visible = Arc::new(AtomicBool::new(true));
             let ctrl = Rc::new(RefCell::new(WindowLifecycleController {
                 tray: Rc::clone(&tray),
                 backend: Arc::clone(&backend),
@@ -709,6 +750,8 @@ fn main() {
                 active_window: None,
                 hidden_hwnd: None,
                 in_tray: false,
+                restoring_window: false,
+                window_visible: Arc::clone(&window_visible),
                 acted_on_game_start_ms: None,
                 last_seen_exit_seq: 0,
                 pending_crash_exit_code: None,
@@ -723,6 +766,8 @@ fn main() {
                 benchmark.clone(),
                 initial_view,
                 None,
+                0,
+                window_visible,
             );
             cx.spawn({
                 let ctrl = Rc::clone(&ctrl);
@@ -773,18 +818,18 @@ fn main() {
                     let ctrl = Rc::clone(&ctrl);
                     let backend = Arc::clone(&backend);
                     async move |cx| {
+                        let mut last_log_seq: Option<u64> = None;
                         loop {
                             cx.background_executor()
                                 .timer(Duration::from_millis(500))
                                 .await;
                             let backend_req = Arc::clone(&backend);
-                            let res =
-                                Tokio::spawn(
-                                    cx,
-                                    async move { backend_req.poll_live_state().await },
-                                )
-                                .await;
+                            let res = Tokio::spawn(cx, async move {
+                                backend_req.poll_live_state(last_log_seq).await
+                            })
+                            .await;
                             if let Ok(Ok(snap)) = res {
+                                last_log_seq = Some(snap.log_seq);
                                 let should_quit = cx.update(|cx| {
                                     let (in_tray, last_seq, acted_ms, active_win) = {
                                         let c = ctrl.borrow();

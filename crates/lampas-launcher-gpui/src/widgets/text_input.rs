@@ -465,11 +465,14 @@ impl EntityInputHandler for MarahaTextInput {
         } else {
             self.marked_range = None;
         }
-        self.selected_range = new_selected_range_utf16
-            .as_ref()
-            .map(|r| self.range_from_utf16(r))
-            .map(|r| r.start + range.start..r.end + range.end)
-            .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
+        self.selected_range = compute_marked_selection_range(
+            range.start,
+            new_selected_range_utf16
+                .as_ref()
+                .map(|r| self.range_from_utf16(r)),
+            new_text.len(),
+            self.content.len(),
+        );
         window.notify_text_input_changed(&self.focus_handle);
         self.fire_on_change(window, cx);
         cx.notify();
@@ -728,5 +731,46 @@ impl Render for MarahaTextInput {
             .text_color(rgb(BONE))
             .line_height(px(20.0))
             .child(TextElement { input: cx.entity() })
+    }
+}
+
+fn compute_marked_selection_range(
+    range_start: usize,
+    relative_selected_utf8: Option<Range<usize>>,
+    new_text_len: usize,
+    content_len: usize,
+) -> Range<usize> {
+    relative_selected_utf8
+        .map(|r| {
+            let start = (range_start + r.start).min(content_len);
+            let end = (range_start + r.end).min(content_len);
+            start..end
+        })
+        .unwrap_or_else(|| {
+            let cursor = (range_start + new_text_len).min(content_len);
+            cursor..cursor
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_marked_selection_range;
+
+    #[test]
+    fn marked_selection_replacing_longer_range_clamps_to_content_len() {
+        // Simulates replacing a longer selection (e.g., 2..12 in a 12-byte string)
+        // with shorter 2-byte marked text, leaving total content_len == 4.
+        let range_start = 2;
+        let new_text_len = 2;
+        let content_len = 4;
+
+        let sel =
+            compute_marked_selection_range(range_start, Some(1..2), new_text_len, content_len);
+        assert_eq!(sel, 3..4);
+
+        // Even if IME passes a relative range past the new content length, it clamps safely.
+        let clamped =
+            compute_marked_selection_range(range_start, Some(0..10), new_text_len, content_len);
+        assert_eq!(clamped, 2..4);
     }
 }

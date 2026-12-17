@@ -577,6 +577,8 @@ pub fn render_modal_overlay(
     };
 
     div()
+        .id("modal-overlay")
+        .occlude()
         .absolute()
         .inset_0()
         .p_6()

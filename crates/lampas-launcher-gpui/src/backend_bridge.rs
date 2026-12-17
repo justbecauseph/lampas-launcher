@@ -1,5 +1,6 @@
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
@@ -23,6 +24,7 @@ pub struct InitialSnapshot {
     pub resource_packs: ResourcePackListing,
     pub sync_progress: SyncProgress,
     pub logs: Vec<GameLogEntry>,
+    pub log_seq: u64,
     pub dropped_logs: u64,
     pub game_running: bool,
     #[allow(dead_code)]
@@ -33,7 +35,8 @@ pub struct InitialSnapshot {
 pub struct LiveTickSnapshot {
     pub sync_progress: SyncProgress,
     pub move_progress: Option<DirectoryMoveProgress>,
-    pub logs: Vec<GameLogEntry>,
+    pub log_seq: u64,
+    pub logs: Option<Vec<GameLogEntry>>,
     pub dropped_logs: u64,
     pub game_running: bool,
     pub is_operation_busy: bool,
@@ -44,7 +47,9 @@ pub struct LiveTickSnapshot {
 pub trait LauncherBackend: Send + Sync + 'static {
     fn load_initial(&self) -> BoxFuture<'_, InitialSnapshot>;
     fn get_settings_sync(&self) -> RendererSettingsDto;
-    fn poll_live_state(&self) -> BoxFuture<'_, LiveTickSnapshot>;
+    fn poll_live_state(&self, last_log_seq: Option<u64>) -> BoxFuture<'_, LiveTickSnapshot>;
+    fn clear_logs(&self) -> BoxFuture<'_, ()>;
+    fn check_for_updates(&self) -> BoxFuture<'_, Option<LauncherUpdateInfo>>;
     fn poll_server_status(&self) -> BoxFuture<'_, ServerStatus>;
     fn refresh_local_content(
         &self,
@@ -94,6 +99,7 @@ pub trait LauncherBackend: Send + Sync + 'static {
 pub struct MockBackend {
     state: Arc<Mutex<InitialSnapshot>>,
     move_progress: Arc<Mutex<Option<DirectoryMoveProgress>>>,
+    log_seq: Arc<AtomicU64>,
 }
 
 impl MockBackend {
@@ -427,6 +433,7 @@ impl MockBackend {
                 total_bytes: 0,
             },
             logs,
+            log_seq: 1,
             dropped_logs: 0,
             game_running: false,
             launch_readiness: LaunchReadiness::ready(),
@@ -435,6 +442,7 @@ impl MockBackend {
         Self {
             state: Arc::new(Mutex::new(snapshot)),
             move_progress: Arc::new(Mutex::new(None)),
+            log_seq: Arc::new(AtomicU64::new(1)),
         }
     }
 }
@@ -512,6 +520,9 @@ impl LauncherBackend for MockBackend {
         }
         if let Some(v) = patch.tray_on_game_start {
             s.settings.tray_on_game_start = v;
+            if v {
+                s.settings.close_on_game_start = false;
+            }
         }
         if let Some(v) = patch.minimize_to_tray {
             s.settings.minimize_to_tray = v;
@@ -851,21 +862,49 @@ impl LauncherBackend for MockBackend {
         self.state.lock().unwrap().settings.clone()
     }
 
-    fn poll_live_state(&self) -> BoxFuture<'_, LiveTickSnapshot> {
-        let s = self.state.lock().unwrap().clone();
+    fn poll_live_state(&self, last_log_seq: Option<u64>) -> BoxFuture<'_, LiveTickSnapshot> {
+        let log_seq = self.log_seq.load(Ordering::Acquire);
+        let need_logs = last_log_seq != Some(log_seq);
+        let (sync_progress, logs, dropped_logs, game_running) = {
+            let s = self.state.lock().unwrap();
+            (
+                s.sync_progress.clone(),
+                if need_logs {
+                    Some(s.logs.clone())
+                } else {
+                    None
+                },
+                s.dropped_logs,
+                s.game_running,
+            )
+        };
         let move_progress = self.move_progress.lock().unwrap().clone();
         Box::pin(async move {
             Ok(LiveTickSnapshot {
-                sync_progress: s.sync_progress,
+                sync_progress,
                 move_progress,
-                logs: s.logs,
-                dropped_logs: s.dropped_logs,
-                game_running: s.game_running,
+                log_seq,
+                logs,
+                dropped_logs,
+                game_running,
                 is_operation_busy: false,
                 game_started_at_ms: None,
                 last_game_exit: None,
             })
         })
+    }
+
+    fn clear_logs(&self) -> BoxFuture<'_, ()> {
+        let mut s = self.state.lock().unwrap();
+        s.logs.clear();
+        s.dropped_logs = 0;
+        self.log_seq.fetch_add(1, Ordering::Release);
+        Box::pin(async move { Ok(()) })
+    }
+
+    fn check_for_updates(&self) -> BoxFuture<'_, Option<LauncherUpdateInfo>> {
+        let upd = self.state.lock().unwrap().update_info.clone();
+        Box::pin(async move { Ok(upd) })
     }
 
     fn poll_server_status(&self) -> BoxFuture<'_, ServerStatus> {
@@ -904,21 +943,44 @@ impl LauncherBackend for LiveBackend {
         let svc = Arc::clone(&self.service);
         Box::pin(async move {
             let _ = svc.verify_or_refresh_session().await;
-            let settings = svc.get_settings();
-            let directory_status = svc.get_directory_status();
-            let user = svc.current_user();
-            let auth_status = svc.get_auth_storage_status();
-            let server_status = svc.get_server_status().await;
-            let update_info = svc.check_for_updates().await;
-            let installed_runtime = svc.get_installed_runtime();
-            let mod_catalog = svc.fetch_mod_catalog().await;
-            let custom_shaders = svc.list_custom_shaders();
-            let resource_packs = svc.list_resource_packs();
-            let sync_progress = svc.last_sync_progress.lock().unwrap().clone();
-            let logs = svc.logs.lock().unwrap().clone();
-            let dropped_logs = *svc.dropped_logs.lock().unwrap();
-            let game_running = svc.game_runner.is_process_running();
-            let launch_readiness = svc.check_game_ready().await;
+            let (server_status, update_info, mod_catalog, launch_readiness) = tokio::join!(
+                svc.get_server_status(),
+                svc.check_for_updates(),
+                svc.fetch_mod_catalog(),
+                svc.check_game_ready(),
+            );
+            let svc_local = Arc::clone(&svc);
+            let (
+                settings,
+                directory_status,
+                user,
+                auth_status,
+                installed_runtime,
+                custom_shaders,
+                resource_packs,
+                sync_progress,
+                logs,
+                log_seq,
+                dropped_logs,
+                game_running,
+            ) = tokio::task::spawn_blocking(move || {
+                (
+                    svc_local.get_settings(),
+                    svc_local.get_directory_status(),
+                    svc_local.current_user(),
+                    svc_local.get_auth_storage_status(),
+                    svc_local.get_installed_runtime(),
+                    svc_local.list_custom_shaders(),
+                    svc_local.list_resource_packs(),
+                    svc_local.last_sync_progress.lock().unwrap().clone(),
+                    svc_local.logs.lock().unwrap().iter().cloned().collect(),
+                    svc_local.log_seq(),
+                    *svc_local.dropped_logs.lock().unwrap(),
+                    svc_local.game_runner.is_process_running(),
+                )
+            })
+            .await
+            .map_err(|e| anyhow::anyhow!("task join error: {e}"))?;
 
             Ok(InitialSnapshot {
                 settings,
@@ -933,6 +995,7 @@ impl LauncherBackend for LiveBackend {
                 resource_packs,
                 sync_progress,
                 logs,
+                log_seq,
                 dropped_logs,
                 game_running,
                 launch_readiness,
@@ -944,14 +1007,17 @@ impl LauncherBackend for LiveBackend {
         self.service.get_settings()
     }
 
-    fn poll_live_state(&self) -> BoxFuture<'_, LiveTickSnapshot> {
+    fn poll_live_state(&self, last_log_seq: Option<u64>) -> BoxFuture<'_, LiveTickSnapshot> {
         let svc = Arc::clone(&self.service);
         Box::pin(async move {
             svc.refresh_discord_presence();
+            let seen_seq = last_log_seq.unwrap_or_else(|| svc.log_seq().wrapping_sub(1));
+            let (log_seq, logs) = svc.snapshot_logs_since(seen_seq);
             Ok(LiveTickSnapshot {
                 sync_progress: svc.last_sync_progress.lock().unwrap().clone(),
                 move_progress: svc.last_move_progress.lock().unwrap().clone(),
-                logs: svc.logs.lock().unwrap().clone(),
+                log_seq,
+                logs,
                 dropped_logs: *svc.dropped_logs.lock().unwrap(),
                 game_running: svc.game_runner.is_process_running(),
                 is_operation_busy: svc.is_operation_busy(),
@@ -959,6 +1025,19 @@ impl LauncherBackend for LiveBackend {
                 last_game_exit: svc.last_game_exit(),
             })
         })
+    }
+
+    fn clear_logs(&self) -> BoxFuture<'_, ()> {
+        let svc = Arc::clone(&self.service);
+        Box::pin(async move {
+            svc.clear_logs();
+            Ok(())
+        })
+    }
+
+    fn check_for_updates(&self) -> BoxFuture<'_, Option<LauncherUpdateInfo>> {
+        let svc = Arc::clone(&self.service);
+        Box::pin(async move { Ok(svc.check_for_updates().await) })
     }
 
     fn poll_server_status(&self) -> BoxFuture<'_, ServerStatus> {
@@ -978,11 +1057,15 @@ impl LauncherBackend for LiveBackend {
     > {
         let svc = Arc::clone(&self.service);
         Box::pin(async move {
-            Ok((
-                svc.get_installed_runtime(),
-                svc.get_mod_catalog(),
-                svc.list_resource_packs(),
-            ))
+            tokio::task::spawn_blocking(move || {
+                (
+                    svc.get_installed_runtime(),
+                    svc.get_mod_catalog(),
+                    svc.list_resource_packs(),
+                )
+            })
+            .await
+            .map_err(|e| anyhow::anyhow!("task join error: {e}"))
         })
     }
 
@@ -1013,7 +1096,11 @@ impl LauncherBackend for LiveBackend {
 
     fn update_settings(&self, patch: UpdateSettingsDto) -> BoxFuture<'_, RendererSettingsDto> {
         let svc = Arc::clone(&self.service);
-        Box::pin(async move { svc.update_settings(patch) })
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || svc.update_settings(patch))
+                .await
+                .map_err(|e| anyhow::anyhow!("task join error: {e}"))?
+        })
     }
 
     fn toggle_mod(
@@ -1022,33 +1109,53 @@ impl LauncherBackend for LiveBackend {
         enabled: bool,
     ) -> BoxFuture<'_, Vec<ModCatalogEntry>> {
         let svc = Arc::clone(&self.service);
-        Box::pin(async move { svc.toggle_mod(&id_or_filename, enabled) })
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || svc.toggle_mod(&id_or_filename, enabled))
+                .await
+                .map_err(|e| anyhow::anyhow!("task join error: {e}"))?
+        })
     }
 
     fn add_custom_mods(&self, paths: Vec<String>) -> BoxFuture<'_, Vec<ModCatalogEntry>> {
         let svc = Arc::clone(&self.service);
         Box::pin(async move {
-            let bufs: Vec<std::path::PathBuf> = paths.into_iter().map(Into::into).collect();
-            svc.add_custom_mods(&bufs)
+            tokio::task::spawn_blocking(move || {
+                let bufs: Vec<std::path::PathBuf> = paths.into_iter().map(Into::into).collect();
+                svc.add_custom_mods(&bufs)
+            })
+            .await
+            .map_err(|e| anyhow::anyhow!("task join error: {e}"))?
         })
     }
 
     fn remove_custom_mod(&self, filename: String) -> BoxFuture<'_, Vec<ModCatalogEntry>> {
         let svc = Arc::clone(&self.service);
-        Box::pin(async move { svc.remove_custom_mod(&filename) })
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || svc.remove_custom_mod(&filename))
+                .await
+                .map_err(|e| anyhow::anyhow!("task join error: {e}"))?
+        })
     }
 
     fn add_custom_shaders(&self, paths: Vec<String>) -> BoxFuture<'_, Vec<CustomShaderPack>> {
         let svc = Arc::clone(&self.service);
         Box::pin(async move {
-            let bufs: Vec<std::path::PathBuf> = paths.into_iter().map(Into::into).collect();
-            svc.add_custom_shaders(&bufs)
+            tokio::task::spawn_blocking(move || {
+                let bufs: Vec<std::path::PathBuf> = paths.into_iter().map(Into::into).collect();
+                svc.add_custom_shaders(&bufs)
+            })
+            .await
+            .map_err(|e| anyhow::anyhow!("task join error: {e}"))?
         })
     }
 
     fn remove_custom_shader(&self, filename: String) -> BoxFuture<'_, Vec<CustomShaderPack>> {
         let svc = Arc::clone(&self.service);
-        Box::pin(async move { svc.remove_custom_shader(&filename) })
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || svc.remove_custom_shader(&filename))
+                .await
+                .map_err(|e| anyhow::anyhow!("task join error: {e}"))?
+        })
     }
 
     fn toggle_resource_pack(
@@ -1057,30 +1164,50 @@ impl LauncherBackend for LiveBackend {
         enabled: bool,
     ) -> BoxFuture<'_, ResourcePackListing> {
         let svc = Arc::clone(&self.service);
-        Box::pin(async move { svc.toggle_resource_pack(&filename, enabled) })
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || svc.toggle_resource_pack(&filename, enabled))
+                .await
+                .map_err(|e| anyhow::anyhow!("task join error: {e}"))?
+        })
     }
 
     fn add_resource_packs(&self, paths: Vec<String>) -> BoxFuture<'_, ResourcePackListing> {
         let svc = Arc::clone(&self.service);
         Box::pin(async move {
-            let bufs: Vec<std::path::PathBuf> = paths.into_iter().map(Into::into).collect();
-            svc.add_resource_packs(&bufs)
+            tokio::task::spawn_blocking(move || {
+                let bufs: Vec<std::path::PathBuf> = paths.into_iter().map(Into::into).collect();
+                svc.add_resource_packs(&bufs)
+            })
+            .await
+            .map_err(|e| anyhow::anyhow!("task join error: {e}"))?
         })
     }
 
     fn remove_resource_pack(&self, filename: String) -> BoxFuture<'_, ResourcePackListing> {
         let svc = Arc::clone(&self.service);
-        Box::pin(async move { svc.remove_resource_pack(&filename) })
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || svc.remove_resource_pack(&filename))
+                .await
+                .map_err(|e| anyhow::anyhow!("task join error: {e}"))?
+        })
     }
 
     fn validate_directory(&self, target: String) -> BoxFuture<'_, DirectoryValidationResult> {
         let svc = Arc::clone(&self.service);
-        Box::pin(async move { Ok(svc.validate_directory(&target)) })
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || svc.validate_directory(&target))
+                .await
+                .map_err(|e| anyhow::anyhow!("task join error: {e}"))
+        })
     }
 
     fn configure_initial_directory(&self, target: String) -> BoxFuture<'_, RendererSettingsDto> {
         let svc = Arc::clone(&self.service);
-        Box::pin(async move { svc.configure_initial_directory(&target) })
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || svc.configure_initial_directory(&target))
+                .await
+                .map_err(|e| anyhow::anyhow!("task join error: {e}"))?
+        })
     }
 
     fn move_directory(&self, target: String) -> BoxFuture<'_, DirectoryMoveResult> {
@@ -1090,7 +1217,11 @@ impl LauncherBackend for LiveBackend {
 
     fn plan_remove_game_files(&self) -> BoxFuture<'_, GameFilesRemovalPlanDto> {
         let svc = Arc::clone(&self.service);
-        Box::pin(async move { svc.plan_remove_game_files() })
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || svc.plan_remove_game_files())
+                .await
+                .map_err(|e| anyhow::anyhow!("task join error: {e}"))?
+        })
     }
 
     fn remove_game_files(&self, reset_settings: bool) -> BoxFuture<'_, GameFilesRemovalResultDto> {

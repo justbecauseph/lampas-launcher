@@ -16,6 +16,10 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
     let global_busy = app
         .actions
         .is_global_mutation_busy(app.game_running, app.is_operation_busy);
+    if app.ram_slider.read(cx).is_disabled() != global_busy {
+        app.ram_slider
+            .update(cx, |s, _| s.set_disabled(global_busy));
+    }
     let sync_or_launch_active = app.actions.is_sync_or_launch_active();
 
     let channel_tab = |id: &'static str, label: &'static str, ch: SelectedChannel| {
