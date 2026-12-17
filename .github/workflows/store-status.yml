@@ -28,7 +28,7 @@ jobs:
     name: Check Microsoft Store availability
     # Scheduled runs and manual status runs. The tag input is ignored here; only publish reads it.
     if: github.event_name != 'workflow_dispatch' || inputs.action != 'publish'
-    # ubuntu-latest: msstore-cli is cross-platform, and microsoft-store-apppublisher installs
+    # blacksmith-4vcpu-ubuntu-2604: msstore-cli is cross-platform, and microsoft-store-apppublisher installs
     # MSStoreCLI-linux-<arch>.tar.gz on Linux runners (v0.4.3 publishes linux-x64). Linux minutes are cheaper.
     runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 15
@@ -335,7 +335,7 @@ jobs:
   publish:
     name: Publish a confirmed release to the Microsoft Store
     if: github.event_name == 'workflow_dispatch' && inputs.action == 'publish' && github.ref == 'refs/heads/main'
-    # windows-latest matches the automatic store job, whose msstore publish path is proven on Windows.
+    # blacksmith-4vcpu-windows-2025 matches the automatic store job, whose msstore publish path is proven on Windows.
     runs-on: blacksmith-4vcpu-windows-2025
     timeout-minutes: 45
     # Shared with the automatic store job in release-pack.yml, so two Store submissions never overlap.
@@ -435,7 +435,7 @@ jobs:
       - name: Download the release AppX
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          name: launcher-windows-latest-${{ steps.run.outputs.head_sha }}
+          name: launcher-Windows-${{ steps.run.outputs.head_sha }}
           path: release-artifacts
           run-id: ${{ steps.run.outputs.run_id }}
           github-token: ${{ github.token }}
