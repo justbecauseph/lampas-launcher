@@ -336,6 +336,7 @@ async fn sync_pack_fast_repair_safety_and_catalog() {
 
     let manifest = ClientManifest {
         schema_version: Some(2),
+        protocol: None,
         pack: "Lampas 2".to_string(),
         version: "2.6.92".to_string(),
         minecraft: Some("26.2".to_string()),
@@ -429,6 +430,9 @@ async fn sync_pack_fast_repair_safety_and_catalog() {
             full_repair: false,
             disabled_mod_ids: &disabled,
             custom_mod_filenames: &custom_mods,
+            custom_shader_packs: Vec::new(),
+            custom_resource_packs: Vec::new(),
+            defer_clear_integrity_hold: false,
             progress_cb: Some(Arc::new(move |p| {
                 recorded_c.lock().unwrap().push(p.status);
             })),
@@ -480,6 +484,9 @@ async fn sync_pack_fast_repair_safety_and_catalog() {
                 full_repair: false,
                 disabled_mod_ids: &disabled,
                 custom_mod_filenames: &custom_mods,
+                custom_shader_packs: Vec::new(),
+                custom_resource_packs: Vec::new(),
+                defer_clear_integrity_hold: false,
                 progress_cb: None,
             },
         )
@@ -497,6 +504,9 @@ async fn sync_pack_fast_repair_safety_and_catalog() {
                 full_repair: true,
                 disabled_mod_ids: &disabled,
                 custom_mod_filenames: &custom_mods,
+                custom_shader_packs: Vec::new(),
+                custom_resource_packs: Vec::new(),
+                defer_clear_integrity_hold: false,
                 progress_cb: None,
             },
         )
@@ -659,6 +669,7 @@ async fn sync_pack_reconciles_required_resource_packs_into_options_txt_and_state
 
     let manifest = ClientManifest {
         schema_version: Some(2),
+        protocol: None,
         pack: "Lampas 2".to_string(),
         version: "2.7.13".to_string(),
         minecraft: Some("26.2".to_string()),
@@ -725,6 +736,9 @@ async fn sync_pack_reconciles_required_resource_packs_into_options_txt_and_state
             full_repair: false,
             disabled_mod_ids: &disabled,
             custom_mod_filenames: &custom_mods,
+            custom_shader_packs: Vec::new(),
+            custom_resource_packs: Vec::new(),
+            defer_clear_integrity_hold: false,
             progress_cb: None,
         },
     )
@@ -769,6 +783,9 @@ async fn sync_pack_reconciles_required_resource_packs_into_options_txt_and_state
             full_repair: false,
             disabled_mod_ids: &disabled,
             custom_mod_filenames: &custom_mods,
+            custom_shader_packs: Vec::new(),
+            custom_resource_packs: Vec::new(),
+            defer_clear_integrity_hold: false,
             progress_cb: None,
         },
     )
@@ -922,6 +939,7 @@ async fn sync_pack_clears_stale_fabric_default_pack_tracker_only_when_options_la
     };
     let manifest = ClientManifest {
         schema_version: Some(2),
+        protocol: None,
         pack: "Lampas 2".to_string(),
         version: "2.7.13".to_string(),
         minecraft: Some("26.2".to_string()),
@@ -984,6 +1002,9 @@ async fn sync_pack_clears_stale_fabric_default_pack_tracker_only_when_options_la
             full_repair: false,
             disabled_mod_ids: &disabled,
             custom_mod_filenames: &custom_mods,
+            custom_shader_packs: Vec::new(),
+            custom_resource_packs: Vec::new(),
+            defer_clear_integrity_hold: false,
             progress_cb: None,
         },
     )
@@ -1022,6 +1043,9 @@ async fn sync_pack_clears_stale_fabric_default_pack_tracker_only_when_options_la
             full_repair: false,
             disabled_mod_ids: &disabled,
             custom_mod_filenames: &custom_mods,
+            custom_shader_packs: Vec::new(),
+            custom_resource_packs: Vec::new(),
+            defer_clear_integrity_hold: false,
             progress_cb: None,
         },
     )
@@ -1118,6 +1142,318 @@ async fn cross_drive_move_streams_ordered_progress_phases() {
         );
         prev_pct = ev.percent;
     }
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn sync_pack_omits_and_removes_disabled_optional_client_mods() {
+    use lampas_launcher_core::types::ModSide;
+
+    let root = temp_dir("sync-disabled-opt");
+    let game_dir = root.join("game");
+    fs::create_dir_all(&game_dir).unwrap();
+
+    let core_bytes = b"core-mod-jar".to_vec();
+    let core_hash = sha256_hex(&core_bytes);
+    let opt_bytes = b"opt-client-mod-jar".to_vec();
+    let opt_hash = sha256_hex(&opt_bytes);
+
+    let core_c = core_bytes.clone();
+    let opt_c = opt_bytes.clone();
+    let (base_url, server) = spawn_mock_http(move |path| match path.as_str() {
+        "/blobs/core" => (200, core_c.clone()),
+        "/blobs/opt" => (200, opt_c.clone()),
+        _ => (404, Vec::new()),
+    })
+    .await;
+
+    let release = ReleaseDescriptor {
+        minecraft: "26.2".to_string(),
+        loader: LoaderSpec {
+            loader_type: "fabric".to_string(),
+            version: "0.20.1".to_string(),
+        },
+        schema_version: 1,
+        pack: "Lampas 2".to_string(),
+        version: "2.8.0".to_string(),
+        minimum_launcher_version: "1.9.0".to_string(),
+        protocol: 3,
+        git_commit: None,
+        created: "2026-12-15T00:00:00.000Z".to_string(),
+        client_manifest: "/api/v1/releases/2.8.0/client-manifest".to_string(),
+        server_manifest: "/api/v1/releases/2.8.0/server-manifest".to_string(),
+        total_mods: Some(2),
+        total_files: Some(2),
+        launch: None,
+        sync_generation: None,
+    };
+
+    let manifest = ClientManifest {
+        schema_version: Some(2),
+        protocol: Some(3),
+        pack: "Lampas 2".to_string(),
+        version: "2.8.0".to_string(),
+        minecraft: Some("26.2".to_string()),
+        loader: Some(release.loader.clone()),
+        files: vec![
+            ManifestFileEntry {
+                path: "mods/core.jar".to_string(),
+                hashes: ManifestFileHashes {
+                    sha256: core_hash,
+                    sha1: None,
+                },
+                size: core_bytes.len() as u64,
+                download: ManifestDownloadInfo {
+                    url: "/blobs/core".to_string(),
+                    provider: Some("lampas".to_string()),
+                },
+                policy: "MANAGED".to_string(),
+                side: None,
+            },
+            ManifestFileEntry {
+                path: "mods/opt-client.jar".to_string(),
+                hashes: ManifestFileHashes {
+                    sha256: opt_hash,
+                    sha1: None,
+                },
+                size: opt_bytes.len() as u64,
+                download: ManifestDownloadInfo {
+                    url: "/blobs/opt".to_string(),
+                    provider: Some("lampas".to_string()),
+                },
+                policy: "MANAGED".to_string(),
+                side: None,
+            },
+        ],
+        mods: vec![
+            ManifestModEntry {
+                id: "core-mod".to_string(),
+                name: Some("Core Mod".to_string()),
+                filename: Some("core.jar".to_string()),
+                description: None,
+                side: Some(ModSide::Both),
+                categories: None,
+                kind: None,
+                optional: Some(false),
+                size: Some(core_bytes.len() as u64),
+                icon_url: None,
+                source_url: None,
+            },
+            ManifestModEntry {
+                id: "opt-client-mod".to_string(),
+                name: Some("Optional Client Mod".to_string()),
+                filename: Some("opt-client.jar".to_string()),
+                description: None,
+                side: Some(ModSide::Client),
+                categories: None,
+                kind: None,
+                optional: Some(true),
+                size: Some(opt_bytes.len() as u64),
+                icon_url: None,
+                source_url: None,
+            },
+        ],
+        config_patches: vec![],
+    };
+
+    let custom_mods = HashSet::new();
+    let mut disabled = HashSet::new();
+    let client = reqwest::Client::new();
+
+    // First sync: both installed
+    LauncherSync::sync_pack(
+        &client,
+        SyncOptions {
+            game_dir: &game_dir,
+            release: &release,
+            manifest: &manifest,
+            base_url: &base_url,
+            full_repair: false,
+            disabled_mod_ids: &disabled,
+            custom_mod_filenames: &custom_mods,
+            custom_shader_packs: Vec::new(),
+            custom_resource_packs: Vec::new(),
+            defer_clear_integrity_hold: false,
+            progress_cb: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(game_dir.join("mods/core.jar").exists());
+    assert!(game_dir.join("mods/opt-client.jar").exists());
+
+    // Second sync: disable optional client mod + try disabling required core-mod (ignored)
+    disabled.insert("opt-client-mod".to_string());
+    disabled.insert("core-mod".to_string());
+    LauncherSync::sync_pack(
+        &client,
+        SyncOptions {
+            game_dir: &game_dir,
+            release: &release,
+            manifest: &manifest,
+            base_url: &base_url,
+            full_repair: false,
+            disabled_mod_ids: &disabled,
+            custom_mod_filenames: &custom_mods,
+            custom_shader_packs: Vec::new(),
+            custom_resource_packs: Vec::new(),
+            defer_clear_integrity_hold: false,
+            progress_cb: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(game_dir.join("mods/core.jar").exists());
+    assert!(!game_dir.join("mods/opt-client.jar").exists());
+
+    server.abort();
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn sync_pack_preserves_custom_shader_and_resource_packs_during_obsolete_cleanup() {
+    use lampas_launcher_core::types::InstalledFileEntry;
+    use std::collections::BTreeMap;
+
+    let root = temp_dir("sync-custom-packs");
+    let game_dir = root.join("game");
+    fs::create_dir_all(game_dir.join(".lampas")).unwrap();
+    fs::create_dir_all(game_dir.join("shaderpacks")).unwrap();
+    fs::create_dir_all(game_dir.join("resourcepacks")).unwrap();
+
+    fs::write(game_dir.join("shaderpacks/CustomShader.zip"), b"shader").unwrap();
+    fs::write(game_dir.join("resourcepacks/CustomRP.zip"), b"rp").unwrap();
+    fs::write(game_dir.join("shaderpacks/OldOfficialShader.zip"), b"old").unwrap();
+
+    // Seed previous installation state where all three were recorded as MANAGED
+    let mut prev_files = BTreeMap::new();
+    for rel in [
+        "shaderpacks/CustomShader.zip",
+        "resourcepacks/CustomRP.zip",
+        "shaderpacks/OldOfficialShader.zip",
+    ] {
+        prev_files.insert(
+            rel.to_string(),
+            InstalledFileEntry {
+                sha256: "00".repeat(32),
+                size: 3,
+                policy: "MANAGED".to_string(),
+                mtime_ms: None,
+                verified_at: None,
+            },
+        );
+    }
+    let prev_state = InstallationState {
+        pack: "Lampas 2".to_string(),
+        version: "2.7.0".to_string(),
+        installed_at: "2026-12-15T00:00:00.000Z".to_string(),
+        sync_generation: None,
+        release_version: Some("2.7.0".to_string()),
+        managed_resource_packs: None,
+        applied_config_patches: None,
+        files: prev_files,
+        extra: BTreeMap::new(),
+    };
+    fs::write(
+        game_dir.join(".lampas/installation.json"),
+        serde_json::to_vec(&prev_state).unwrap(),
+    )
+    .unwrap();
+
+    let (base_url, server) = spawn_mock_http(|_| (404, Vec::new())).await;
+    let release = ReleaseDescriptor {
+        minecraft: "26.2".to_string(),
+        loader: LoaderSpec {
+            loader_type: "fabric".to_string(),
+            version: "0.20.1".to_string(),
+        },
+        schema_version: 1,
+        pack: "Lampas 2".to_string(),
+        version: "2.8.0".to_string(),
+        minimum_launcher_version: "1.9.0".to_string(),
+        protocol: 3,
+        git_commit: None,
+        created: "2026-12-15T00:00:00.000Z".to_string(),
+        client_manifest: "/api/v1/releases/2.8.0/client-manifest".to_string(),
+        server_manifest: "/api/v1/releases/2.8.0/server-manifest".to_string(),
+        total_mods: Some(0),
+        total_files: Some(0),
+        launch: None,
+        sync_generation: None,
+    };
+    let manifest = ClientManifest {
+        schema_version: Some(2),
+        protocol: None,
+        pack: "Lampas 2".to_string(),
+        version: "2.8.0".to_string(),
+        minecraft: Some("26.2".to_string()),
+        loader: None,
+        files: vec![],
+        mods: vec![],
+        config_patches: vec![],
+    };
+
+    let custom_mods = HashSet::new();
+    let disabled = HashSet::new();
+    let client = reqwest::Client::new();
+
+    LauncherSync::sync_pack(
+        &client,
+        SyncOptions {
+            game_dir: &game_dir,
+            release: &release,
+            manifest: &manifest,
+            base_url: &base_url,
+            full_repair: false,
+            disabled_mod_ids: &disabled,
+            custom_mod_filenames: &custom_mods,
+            custom_shader_packs: vec!["CustomShader.zip".to_string()],
+            custom_resource_packs: vec!["CustomRP.zip".to_string()],
+            defer_clear_integrity_hold: false,
+            progress_cb: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(game_dir.join("shaderpacks/CustomShader.zip").exists());
+    assert!(game_dir.join("resourcepacks/CustomRP.zip").exists());
+    assert!(!game_dir.join("shaderpacks/OldOfficialShader.zip").exists());
+
+    server.abort();
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn directory_move_succeeds_cleanly_when_source_does_not_exist() {
+    let root = temp_dir("move-missing-source");
+    let user_data = root.join("userData");
+    let source = root.join("missing-src-game");
+    let target = root.join("new-dst-game");
+    fs::create_dir_all(&user_data).unwrap();
+    assert!(!source.exists());
+
+    let hook_called = Arc::new(AtomicUsize::new(0));
+    let hook_c = Arc::clone(&hook_called);
+    let res = GameDirectoryManager::move_game_directory_with_hook(
+        &user_data,
+        &source,
+        &target,
+        false,
+        None,
+        move || {
+            hook_c.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(res.success);
+    assert!(target.is_dir());
+    assert_eq!(hook_called.load(Ordering::SeqCst), 1);
+    assert!(!GameDirectoryManager::journal_path(&user_data).exists());
 
     let _ = fs::remove_dir_all(&root);
 }

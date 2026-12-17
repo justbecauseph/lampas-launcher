@@ -10,8 +10,9 @@ use rand::Rng;
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, BufWriter};
 use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 
 use crate::policy_config::{
     PortalPolicy, TransportKind, TransportPolicyError, TransportPolicyOptions,
@@ -163,37 +164,30 @@ where
     let sem = Arc::new(Semaphore::new(limit));
     let worker = Arc::new(worker);
     let total = items.len();
-    let mut handles = Vec::with_capacity(total);
+    let mut set = JoinSet::new();
 
     for (idx, item) in items.into_iter().enumerate() {
         let sem = Arc::clone(&sem);
         let worker = Arc::clone(&worker);
-        handles.push(tokio::spawn(async move {
+        set.spawn(async move {
             let _permit = sem.acquire().await.expect("semaphore open");
             let res = worker(item).await;
             (idx, res)
-        }));
+        });
     }
 
     let mut results: Vec<Option<R>> = (0..total).map(|_| None).collect();
-    let mut pending = futures::stream::FuturesUnordered::new();
-    for h in handles {
-        pending.push(h);
-    }
-
-    while let Some(joined) = pending.next().await {
+    while let Some(joined) = set.join_next().await {
         match joined {
             Ok((idx, Ok(val))) => {
                 results[idx] = Some(val);
             }
             Ok((_, Err(e))) => {
-                // Abort remaining tasks
-                while let Some(h) = pending.next().await {
-                    let _ = h;
-                }
+                set.abort_all();
                 return Err(e);
             }
             Err(join_err) => {
+                set.abort_all();
                 panic!("bounded pool task panicked: {join_err}");
             }
         }
@@ -486,11 +480,12 @@ pub async fn stream_verified<R: AsyncRead + Unpin>(
         rand::rng().random::<u32>()
     ));
 
-    let mut file = tokio::fs::OpenOptions::new()
+    let file = tokio::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&staging)
         .await?;
+    let mut writer = BufWriter::with_capacity(64 * 1024, file);
 
     let mut hasher = StreamHasher::new(algo);
     let mut total_bytes: u64 = 0;
@@ -526,15 +521,15 @@ pub async fn stream_verified<R: AsyncRead + Unpin>(
                 });
             }
             hasher.update(&buf[..n]);
-            file.write_all(&buf[..n]).await?;
+            writer.write_all(&buf[..n]).await?;
         }
-        file.flush().await?;
-        file.sync_all().await?;
+        writer.flush().await?;
+        writer.get_ref().sync_all().await?;
         Ok(())
     }
     .await;
 
-    drop(file);
+    drop(writer);
     if let Err(e) = stream_res {
         let _ = tokio::fs::remove_file(&staging).await;
         return Err(e);

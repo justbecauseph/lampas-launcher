@@ -243,19 +243,21 @@ pub struct PortalFetchResponse {
     pub body: Vec<u8>,
 }
 
+static PORTAL_FETCH_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(30))
+        .build()
+        .expect("portal fetch HTTP client")
+});
+
 pub async fn portal_fetch(
     url: &str,
     method: reqwest::Method,
     headers: Option<HeaderMap>,
     body: Option<Vec<u8>>,
 ) -> Result<PortalFetchResponse, PortalPolicyError> {
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(30))
-        .build()
-        .map_err(|e| PortalPolicyError::Transport(e.to_string()))?;
-
-    let mut req = client.request(method, url);
+    let mut req = PORTAL_FETCH_CLIENT.request(method, url);
     if let Some(h) = headers {
         req = req.headers(h);
     }

@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Result, bail};
 use serde_json::Value;
 use tokio::sync::broadcast;
+use zeroize::Zeroize;
 
 use crate::types::{ClearCredentialsResult, UserProfile};
 
@@ -51,6 +52,29 @@ pub struct ActiveSession {
     pub refresh_token: Option<String>,
     pub minecraft_access_token: Option<String>,
     pub user: Option<UserProfile>,
+}
+
+impl Zeroize for ActiveSession {
+    fn zeroize(&mut self) {
+        self.token.zeroize();
+        if let Some(ref mut rt) = self.refresh_token {
+            rt.zeroize();
+        }
+        if let Some(ref mut mc) = self.minecraft_access_token {
+            mc.zeroize();
+        }
+        if let Some(ref mut u) = self.user
+            && let Some(ref mut mc) = u.minecraft_access_token
+        {
+            mc.zeroize();
+        }
+    }
+}
+
+impl Drop for ActiveSession {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
 }
 
 pub struct SessionManager {

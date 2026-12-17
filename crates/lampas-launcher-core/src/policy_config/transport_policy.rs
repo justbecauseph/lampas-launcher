@@ -1,5 +1,6 @@
 use std::collections::HashSet;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use reqwest::header::{HeaderMap, HeaderName};
@@ -118,6 +119,17 @@ fn normalized_origin(raw: &str) -> Result<String, TransportPolicyError> {
     Ok(parsed.origin().ascii_serialization().to_ascii_lowercase())
 }
 
+fn is_private_ipv4(v4: Ipv4Addr) -> bool {
+    let octets = v4.octets();
+    octets[0] == 0
+        || octets[0] == 10
+        || octets[0] == 127
+        || (octets[0] == 100 && (64..=127).contains(&octets[1]))
+        || (octets[0] == 169 && octets[1] == 254)
+        || (octets[0] == 172 && (16..=31).contains(&octets[1]))
+        || (octets[0] == 192 && octets[1] == 168)
+}
+
 pub fn is_private_ip_literal(hostname: &str) -> bool {
     let host = hostname
         .trim_start_matches('[')
@@ -125,13 +137,18 @@ pub fn is_private_ip_literal(hostname: &str) -> bool {
         .to_ascii_lowercase();
 
     if let Ok(v4) = host.parse::<Ipv4Addr>() {
-        let octets = v4.octets();
-        return octets[0] == 0
-            || octets[0] == 10
-            || octets[0] == 127
-            || (octets[0] == 169 && octets[1] == 254)
-            || (octets[0] == 172 && (16..=31).contains(&octets[1]))
-            || (octets[0] == 192 && octets[1] == 168);
+        return is_private_ipv4(v4);
+    }
+
+    if let Ok(v6) = host.parse::<Ipv6Addr>() {
+        if let Some(mapped) = v6.to_ipv4_mapped() {
+            return is_private_ipv4(mapped);
+        }
+        let segs = v6.segments();
+        return v6.is_unspecified()
+            || v6.is_loopback()
+            || (segs[0] & 0xfe00) == 0xfc00
+            || (segs[0] & 0xffc0) == 0xfe80;
     }
 
     if !host.contains(':') {
@@ -249,18 +266,32 @@ fn without_sensitive_headers(headers: &HeaderMap) -> HeaderMap {
     out
 }
 
+static NO_REDIRECT_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(30))
+        .build()
+        .expect("transport policy HTTP client")
+});
+
 pub async fn fetch_with_redirect_policy(
     raw_url: &str,
     init_headers: Option<HeaderMap>,
     options: &TransportPolicyOptions,
 ) -> Result<reqwest::Response, TransportPolicyError> {
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(options.timeout_secs.unwrap_or(30)))
-        .build()
-        .map_err(|e| TransportPolicyError::Transport(e.to_string()))?;
+    if let Some(secs) = options.timeout_secs
+        && secs != 30
+    {
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(secs))
+            .build()
+            .map_err(|e| TransportPolicyError::Transport(e.to_string()))?;
+        return fetch_with_client_and_redirect_policy(&client, raw_url, init_headers, options)
+            .await;
+    }
 
-    fetch_with_client_and_redirect_policy(&client, raw_url, init_headers, options).await
+    fetch_with_client_and_redirect_policy(&NO_REDIRECT_CLIENT, raw_url, init_headers, options).await
 }
 
 /// Fetches `raw_url` using a caller-supplied `Policy::none()` `reqwest::Client`,

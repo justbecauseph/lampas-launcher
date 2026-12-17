@@ -219,18 +219,21 @@ pub struct LauncherUpdateChecker {
     github_releases_url: String,
     is_windows_store: bool,
     cache: Mutex<(u64, Option<LauncherUpdateInfo>)>,
+    client: reqwest::Client,
 }
 
 impl LauncherUpdateChecker {
     pub fn new(current_version: impl Into<String>) -> Self {
         let is_store = get_current_package_family_name()
             .is_some_and(|pfn| pfn.starts_with(STORE_PACKAGE_IDENTITY_PREFIX));
+        let client = build_no_redirect_client(UPDATE_TIMEOUT).expect("update checker HTTP client");
         Self {
             current_version: current_version.into(),
             store_catalog_url: STORE_CATALOG_API.to_string(),
             github_releases_url: GITHUB_RELEASES_API.to_string(),
             is_windows_store: is_store,
             cache: Mutex::new((0, None)),
+            client,
         }
     }
 
@@ -266,8 +269,8 @@ impl LauncherUpdateChecker {
             "application/vnd.github+json"
         };
 
-        let client = build_no_redirect_client(UPDATE_TIMEOUT)?;
-        let resp = client
+        let resp = self
+            .client
             .get(url)
             .header("Accept", accept)
             .header("User-Agent", "Lampas-Launcher")

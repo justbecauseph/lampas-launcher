@@ -157,12 +157,29 @@ pub struct LaunchArgumentParts {
     pub app: Vec<String>,
 }
 
+fn format_jvm_memory_flag(prefix: &str, gb: f64) -> String {
+    let clamped = gb.max(0.0);
+    if clamped.fract() != 0.0 {
+        format!("{prefix}{}M", (clamped * 1024.0).round() as u64)
+    } else {
+        format!("{prefix}{}G", clamped as u64)
+    }
+}
+
 pub fn build_launch_argument_parts(options: &LaunchArgumentOptions) -> Result<LaunchArgumentParts> {
     let classification = classify_java_args(&options.custom_java_args);
     if classification.has_launch_target_override {
         return Err(RuntimeError::InstallationState(format!(
             "Process argument sink rejected launch target override: custom Java arguments contain an unauthorized launch target override: {}",
             classification.launch_target_violations.join(", ")
+        )));
+    }
+    let policy_classification =
+        crate::policy_config::java_args_policy::classify_java_args(&options.custom_java_args);
+    if policy_classification.is_privileged {
+        return Err(RuntimeError::InstallationState(format!(
+            "Process argument sink rejected privileged custom Java arguments: {}",
+            policy_classification.privileged_reasons.join(", ")
         )));
     }
 
@@ -179,8 +196,8 @@ pub fn build_launch_argument_parts(options: &LaunchArgumentOptions) -> Result<La
         .join("hs_err_pid%p.log");
 
     let mut jvm = vec![
-        format!("-Xmx{}G", options.ram_gb),
-        format!("-Xms{xms}G"),
+        format_jvm_memory_flag("-Xmx", options.ram_gb),
+        format_jvm_memory_flag("-Xms", xms),
         "-XX:+UseZGC".to_string(),
         "-XX:+DisableExplicitGC".to_string(),
         "-XX:+AlwaysPreTouch".to_string(),
@@ -740,6 +757,9 @@ impl GameRunner {
         let _ = fs::create_dir_all(launch_dir.join("crash-reports"));
 
         let mut spawn_args = parts.jvm.clone();
+        // Keep @argfile disabled on Windows: Windows process command lines are not
+        // world-readable to other local users, whereas writing a plaintext argfile
+        // into %TEMP% would introduce a new local-disk exposure (per 8470aa8:src/game-runner.ts).
         if cfg!(not(windows)) && !custom_java_args.iter().any(|a| a == "--disable-@files") {
             let af = write_launch_argfile(&parts.app, None)?;
             spawn_args.push(format!("@{}", af.path.display()));
@@ -777,7 +797,7 @@ impl GameRunner {
             st.is_starting = false;
             st.running_pid = Some(pid);
             st.running_session_id = Some(session_id.clone());
-            st.running_game_dir = Some(req.game_dir.clone());
+            st.running_game_dir = Some(launch_dir.clone());
             st.exit_notify = Some(Arc::clone(&exit_notify));
         }
 
@@ -796,7 +816,7 @@ impl GameRunner {
                     pid,
                     session_id: session_id.clone(),
                     started_at: current_iso8601_utc(),
-                    game_dir: req.game_dir.to_string_lossy().into_owned(),
+                    game_dir: launch_dir.to_string_lossy().into_owned(),
                     process_start_time_ms: start_ms,
                     executable_name: exe_name,
                 },
@@ -1007,7 +1027,7 @@ async fn wait_pid_exit(probe: &dyn ProcessProbe, pid: u32, max_wait: Duration) {
     }
 }
 
-fn tail_log_file<F>(path: &Path, offset: u64, on_log: &F) -> Option<u64>
+pub fn tail_log_file<F>(path: &Path, offset: u64, on_log: &F) -> Option<u64>
 where
     F: Fn(GameLogEntry),
 {
@@ -1020,13 +1040,14 @@ where
     let mut f = fs::File::open(path).ok()?;
     f.seek(SeekFrom::Start(start)).ok()?;
     let mut reader = BufReader::new(f);
-    let mut line = String::new();
-    while let Ok(n) = reader.read_line(&mut line) {
+    let mut buf = Vec::new();
+    while let Ok(n) = reader.read_until(b'\n', &mut buf) {
         if n == 0 {
             break;
         }
         start += n as u64;
-        let trimmed = line.trim();
+        let text = String::from_utf8_lossy(&buf);
+        let trimmed = text.trim();
         if !trimmed.is_empty() {
             on_log(GameLogEntry {
                 timestamp: current_time_hms(),
@@ -1034,7 +1055,7 @@ where
                 message: trimmed.to_string(),
             });
         }
-        line.clear();
+        buf.clear();
     }
     Some(start)
 }

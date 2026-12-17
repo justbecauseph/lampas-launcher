@@ -16,6 +16,7 @@ use crate::types::{
 };
 
 use super::file_transfer::{is_reparse_or_symlink, run_bounded_pool, write_atomic_file};
+use super::sync_engine::now_utc_iso;
 
 pub const STAGING_MARKER_FILENAME: &str = ".lampas_staging_marker.json";
 pub const MOVE_RECEIPT_FILENAME: &str = ".lampas_move_receipt.json";
@@ -374,6 +375,28 @@ impl GameDirectoryManager {
         force_cross_drive_for_test: bool,
         progress_cb: Option<&(dyn Fn(DirectoryMoveProgress) + Send + Sync)>,
     ) -> Result<DirectoryMoveResult> {
+        Self::move_game_directory_with_hook(
+            user_data_dir,
+            source,
+            target,
+            force_cross_drive_for_test,
+            progress_cb,
+            || Ok(()),
+        )
+        .await
+    }
+
+    pub async fn move_game_directory_with_hook<F>(
+        user_data_dir: &Path,
+        source: &Path,
+        target: &Path,
+        force_cross_drive_for_test: bool,
+        progress_cb: Option<&(dyn Fn(DirectoryMoveProgress) + Send + Sync)>,
+        on_before_cleanup: F,
+    ) -> Result<DirectoryMoveResult>
+    where
+        F: FnOnce() -> Result<()>,
+    {
         if Self::recovery_hold_path(user_data_dir).exists() {
             bail!("Directory move blocked by recovery-hold.json");
         }
@@ -384,6 +407,28 @@ impl GameDirectoryManager {
                 "Invalid move target: {}",
                 val.reason.unwrap_or_else(|| "unknown".to_string())
             );
+        }
+
+        if !source.exists() {
+            fs::create_dir_all(target)?;
+            on_before_cleanup()?;
+            if let Some(cb) = progress_cb {
+                cb(DirectoryMoveProgress {
+                    phase: DirectoryMovePhase::Complete,
+                    files_completed: 0,
+                    total_files: 0,
+                    bytes_completed: 0,
+                    total_bytes: 0,
+                    current_file: None,
+                    percent: 100.0,
+                });
+            }
+            return Ok(DirectoryMoveResult {
+                success: true,
+                game_dir: target.to_string_lossy().to_string(),
+                previous_game_dir: source.to_string_lossy().to_string(),
+                error: None,
+            });
         }
 
         let op_id = format!(
@@ -404,7 +449,7 @@ impl GameDirectoryManager {
             staging: None,
             phase: JournalPhase::Preparing,
             staging_verified: false,
-            started_at: "2026-12-15T00:00:00.000Z".to_string(),
+            started_at: now_utc_iso(),
         };
         write_atomic_file(&journal_path, &serde_json::to_vec_pretty(&journal)?)?;
 
@@ -435,6 +480,7 @@ impl GameDirectoryManager {
             }
             match rename_with_lock_retry(source, target) {
                 Ok(()) => {
+                    on_before_cleanup()?;
                     let _ = fs::remove_file(&journal_path);
                     return Ok(DirectoryMoveResult {
                         success: true,
@@ -707,6 +753,8 @@ impl GameDirectoryManager {
         journal.phase = JournalPhase::Cleaning;
         write_atomic_file(&journal_path, &serde_json::to_vec_pretty(&journal)?)?;
 
+        on_before_cleanup()?;
+
         if let Some(cb) = progress_cb {
             cb(DirectoryMoveProgress {
                 phase: DirectoryMovePhase::Cleaning,
@@ -755,7 +803,7 @@ impl GameDirectoryManager {
         let hold = RecoveryHold {
             reason: reason.to_string(),
             quarantined_journal: quarantined.to_string_lossy().to_string(),
-            recorded_at: "2026-12-15T00:00:00.000Z".to_string(),
+            recorded_at: now_utc_iso(),
         };
         // Write recovery-hold.json BEFORE renaming journal
         write_atomic_file(

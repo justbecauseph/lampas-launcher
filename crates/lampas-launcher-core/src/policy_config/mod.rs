@@ -37,5 +37,6 @@ pub use portal_policy::{
 pub use privacy::{DISCARDED_LOG_RECORD, MAX_RAW_LOG_BYTES, is_secret_field, sanitize_log_text};
 pub use transport_policy::{
     TransportKind, TransportPolicyError, TransportPolicyOptions,
-    fetch_with_client_and_redirect_policy, fetch_with_redirect_policy, validate_transport_url,
+    fetch_with_client_and_redirect_policy, fetch_with_redirect_policy, is_private_ip_literal,
+    validate_transport_url,
 };

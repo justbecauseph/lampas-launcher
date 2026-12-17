@@ -9,8 +9,8 @@ use lampas_launcher_core::policy_config::{
     MAX_RAW_LOG_BYTES, OperationCoordinator, OperationError, PortalPolicy, TransportKind,
     TransportPolicyOptions, assert_subordinate_root, canonicalize_relative_path,
     classify_java_args, fetch_with_redirect_policy, get_user_data_dir, is_options_keybind_patch,
-    is_path_protected, is_preserved_seed_file, normalize_portal_url, parse_java_args,
-    sanitize_log_text, validate_client_manifest, validate_installation_state,
+    is_path_protected, is_preserved_seed_file, is_private_ip_literal, normalize_portal_url,
+    parse_java_args, sanitize_log_text, validate_client_manifest, validate_installation_state,
     validate_release_descriptor, validate_transport_url,
 };
 use lampas_launcher_core::types::{SelectedChannel, UpdateSettingsDto};
@@ -169,6 +169,39 @@ fn portal_and_transport_policy_enforce_origins_and_ssrf() {
         )
         .is_err()
     );
+    assert!(
+        validate_transport_url(
+            "https://[::ffff:127.0.0.1]/secret",
+            &TransportPolicyOptions::new(TransportKind::Artifact)
+        )
+        .is_err()
+    );
+    assert!(
+        validate_transport_url(
+            "https://[::ffff:169.254.169.254]/latest/meta-data",
+            &TransportPolicyOptions::new(TransportKind::Artifact)
+        )
+        .is_err()
+    );
+    assert!(
+        validate_transport_url(
+            "https://100.64.0.1/secret",
+            &TransportPolicyOptions::new(TransportKind::Artifact)
+        )
+        .is_err()
+    );
+    assert!(
+        validate_transport_url(
+            "https://100.127.255.254/secret",
+            &TransportPolicyOptions::new(TransportKind::Artifact)
+        )
+        .is_err()
+    );
+    assert!(is_private_ip_literal("[::ffff:10.0.0.1]"));
+    assert!(is_private_ip_literal("[::ffff:100.64.0.1]"));
+    assert!(is_private_ip_literal("100.64.0.1"));
+    assert!(is_private_ip_literal("100.127.255.254"));
+    assert!(!is_private_ip_literal("100.128.0.1"));
     let _ = fetch_with_redirect_policy;
 }
 

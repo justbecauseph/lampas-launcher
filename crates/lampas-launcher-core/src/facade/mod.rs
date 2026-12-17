@@ -2,10 +2,10 @@
 
 pub mod bench;
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
@@ -38,7 +38,7 @@ use crate::policy_config::{
     get_user_data_dir, parse_java_args, validate_web_url,
 };
 use crate::sync_storage::{
-    ClientManifest, GameDirectoryManager, LauncherSync, SyncOptions, build_mod_catalog,
+    ClientManifest, GameDirectoryManager, LauncherSync, SyncOptions, SyncSafety, build_mod_catalog,
     game_files_removal::{
         measure_entry_bytes, plan_game_files_removal_for_folder, remove_game_files_for_folder,
     },
@@ -72,6 +72,33 @@ struct CachedModCatalog {
 }
 
 const MOD_CATALOG_TTL: Duration = Duration::from_secs(300);
+const LOG_RING_CAPACITY: usize = 1000;
+const PRESENCE_REFRESH_THROTTLE: Duration = Duration::from_secs(1);
+
+fn is_same_origin(portal: &str, url: &str) -> bool {
+    let (Ok(p), Ok(u)) = (url::Url::parse(portal), url::Url::parse(url)) else {
+        return false;
+    };
+    p.origin() == u.origin()
+}
+
+fn push_log_entry(
+    logs: &Mutex<VecDeque<GameLogEntry>>,
+    log_seq: &AtomicU64,
+    dropped_logs: &Mutex<u64>,
+    entry: GameLogEntry,
+) {
+    if let Ok(mut guard) = logs.lock() {
+        if guard.len() >= LOG_RING_CAPACITY {
+            guard.pop_front();
+            if let Ok(mut dropped) = dropped_logs.lock() {
+                *dropped = dropped.saturating_add(1);
+            }
+        }
+        guard.push_back(entry);
+        log_seq.fetch_add(1, Ordering::Release);
+    }
+}
 
 pub type GameExitState = Arc<Mutex<Option<(u64, Option<i32>)>>>;
 type CachedInGamePresence = Arc<Mutex<Option<(Instant, Option<InGamePresenceFile>)>>>;
@@ -86,7 +113,8 @@ pub struct LauncherService {
     pub update_checker: LauncherUpdateChecker,
     pub game_runner: Arc<GameRunner>,
     pub discord_presence: Arc<DiscordPresenceManager>,
-    pub logs: Arc<Mutex<Vec<GameLogEntry>>>,
+    pub logs: Arc<Mutex<VecDeque<GameLogEntry>>>,
+    log_seq: Arc<AtomicU64>,
     pub dropped_logs: Arc<Mutex<u64>>,
     pub last_sync_progress: Arc<Mutex<SyncProgress>>,
     pub last_move_progress: Arc<Mutex<Option<DirectoryMoveProgress>>>,
@@ -95,9 +123,11 @@ pub struct LauncherService {
     game_exit_seq: Arc<AtomicU64>,
     last_server_status: Arc<Mutex<Option<ServerStatus>>>,
     last_in_game_presence: CachedInGamePresence,
+    last_presence_refresh_at: Arc<Mutex<Option<Instant>>>,
     pub cached_manifest: Arc<Mutex<Option<ClientManifest>>>,
     cached_mod_catalog: Arc<Mutex<Option<CachedModCatalog>>>,
     pub http_client: reqwest::Client,
+    self_weak: Arc<OnceLock<Weak<Self>>>,
 }
 
 impl LauncherService {
@@ -109,12 +139,28 @@ impl LauncherService {
         logger.info("[Startup] Initializing Lampas Launcher Rust core");
 
         // 2. Load config (resolves Store LocalCache via platform_win inside ConfigManager)
-        let cfg = ConfigManager::load();
+        let mut cfg = ConfigManager::load();
 
         // 3. Run startup move recovery BEFORE any mutations
-        if let Err(err) = GameDirectoryManager::recover_interrupted_move(&user_data_dir) {
-            logger.error(&format!("[Startup] Move recovery failed: {err}"));
-            OperationCoordinator::block_mutations(format!("{err}"));
+        match GameDirectoryManager::recover_interrupted_move(&user_data_dir) {
+            Ok(Some(recovered_dir)) => {
+                logger.info(&format!(
+                    "[Startup] Recovered interrupted directory move to {recovered_dir}"
+                ));
+                cfg.game_dir = recovered_dir;
+                cfg.game_dir_configured = Some(true);
+                if let Err(err) = ConfigManager::save(&cfg) {
+                    logger.error(&format!(
+                        "[Startup] Failed to persist recovered game directory: {err}"
+                    ));
+                    OperationCoordinator::block_mutations(format!("{err}"));
+                }
+            }
+            Ok(None) => {}
+            Err(err) => {
+                logger.error(&format!("[Startup] Move recovery failed: {err}"));
+                OperationCoordinator::block_mutations(format!("{err}"));
+            }
         }
 
         // 4. Initialize CredentialStore & SessionManager (scrubs legacy config.json secrets)
@@ -137,37 +183,42 @@ impl LauncherService {
         let game_runner = Arc::new(GameRunner::new(Arc::new(SystemProcessProbe)));
         let discord_presence =
             DiscordPresenceManager::new(DISCORD_APP_ID, cfg.discord_presence.unwrap_or(false));
-        let logs = Arc::new(Mutex::new(Vec::new()));
+        let logs = Arc::new(Mutex::new(VecDeque::new()));
+        let log_seq = Arc::new(AtomicU64::new(0));
         let dropped_logs = Arc::new(Mutex::new(0u64));
         let game_started_at_ms = Arc::new(Mutex::new(None));
         let last_game_exit = Arc::new(Mutex::new(None));
         let game_exit_seq = Arc::new(AtomicU64::new(0));
+        let self_weak: Arc<OnceLock<Weak<Self>>> = Arc::new(OnceLock::new());
 
         // 5. Adopt any detached running Minecraft 26.2 process
         let game_dir = PathBuf::from(&cfg.game_dir);
         let game_dir_adopt_exit = game_dir.clone();
         let logs_ref = Arc::clone(&logs);
+        let log_seq_adopt = Arc::clone(&log_seq);
+        let dropped_adopt = Arc::clone(&dropped_logs);
         let started_adopt = Arc::clone(&game_started_at_ms);
         let exit_adopt = Arc::clone(&last_game_exit);
         let seq_adopt = Arc::clone(&game_exit_seq);
+        let svc_weak_adopt = Arc::clone(&self_weak);
         let _ = game_runner
             .adopt_running_game(
                 &user_data_dir,
                 &game_dir,
                 move |entry| {
-                    if let Ok(mut guard) = logs_ref.lock() {
-                        if guard.len() >= 1000 {
-                            guard.remove(0);
-                        }
-                        guard.push(entry);
-                    }
+                    push_log_entry(&logs_ref, &log_seq_adopt, &dropped_adopt, entry);
                 },
                 move |code| {
                     OperationCoordinator::set_game_running(false);
                     *started_adopt.lock().unwrap() = None;
-                    cleanup_presence_file(&game_dir_adopt_exit);
+                    cleanup_presence_file(&platform_win::resolve_store_game_dir(
+                        &game_dir_adopt_exit,
+                    ));
                     let seq = seq_adopt.fetch_add(1, Ordering::SeqCst) + 1;
                     *exit_adopt.lock().unwrap() = Some((seq, code));
+                    if let Some(svc) = svc_weak_adopt.get().and_then(|w| w.upgrade()) {
+                        svc.refresh_discord_presence_inner(true);
+                    }
                 },
             )
             .await;
@@ -193,6 +244,7 @@ impl LauncherService {
             game_runner,
             discord_presence,
             logs,
+            log_seq,
             dropped_logs,
             last_sync_progress: Arc::new(Mutex::new(SyncProgress {
                 status: SyncStatus::Idle,
@@ -210,11 +262,14 @@ impl LauncherService {
             game_exit_seq,
             last_server_status: Arc::new(Mutex::new(None)),
             last_in_game_presence: Arc::new(Mutex::new(None)),
+            last_presence_refresh_at: Arc::new(Mutex::new(None)),
             cached_manifest: Arc::new(Mutex::new(None)),
             cached_mod_catalog: Arc::new(Mutex::new(None)),
             http_client,
+            self_weak,
         });
-        svc.refresh_discord_presence();
+        let _ = svc.self_weak.set(Arc::downgrade(&svc));
+        svc.refresh_discord_presence_inner(true);
         Ok(svc)
     }
 
@@ -223,7 +278,7 @@ impl LauncherService {
     pub fn current_user(&self) -> Option<RendererUserProfile> {
         self.session_manager
             .active_session()
-            .and_then(|s| s.user)
+            .and_then(|s| s.user.clone())
             .map(|u| RendererUserProfile::from(&u))
     }
 
@@ -268,7 +323,7 @@ impl LauncherService {
                     let merged = self
                         .session_manager
                         .active_session()
-                        .and_then(|s| s.user)
+                        .and_then(|s| s.user.clone())
                         .unwrap_or(user);
                     Ok(Some(merged))
                 } else {
@@ -298,7 +353,10 @@ impl LauncherService {
     // --- Cosmetics ---
 
     pub async fn get_avatar(&self) -> Option<CosmeticImageResult> {
-        let user = self.session_manager.active_session().and_then(|s| s.user);
+        let user = self
+            .session_manager
+            .active_session()
+            .and_then(|s| s.user.clone());
         self.cosmetics.get_avatar(user.as_ref()).await
     }
 
@@ -322,6 +380,7 @@ impl LauncherService {
 
     pub async fn get_server_status(&self) -> ServerStatus {
         let Some(sess) = self.session_manager.active_session() else {
+            self.refresh_discord_presence();
             return ServerStatus {
                 server: ServerStateInfo {
                     state: MinecraftServerState::Unknown,
@@ -349,20 +408,23 @@ impl LauncherService {
                 self.refresh_discord_presence();
                 s
             }
-            Err(_) => ServerStatus {
-                server: ServerStateInfo {
-                    state: MinecraftServerState::Unknown,
-                    management_connected: false,
-                },
-                players: ServerPlayersInfo {
-                    online: None,
-                    list: Vec::new(),
-                },
-                presence: ServerPresenceInfo {
-                    freshness: PresenceFreshness::Unavailable,
-                    updated_at: None,
-                },
-            },
+            Err(_) => {
+                self.refresh_discord_presence();
+                ServerStatus {
+                    server: ServerStateInfo {
+                        state: MinecraftServerState::Unknown,
+                        management_connected: false,
+                    },
+                    players: ServerPlayersInfo {
+                        online: None,
+                        list: Vec::new(),
+                    },
+                    presence: ServerPresenceInfo {
+                        freshness: PresenceFreshness::Unavailable,
+                        updated_at: None,
+                    },
+                }
+            }
         }
     }
 
@@ -396,7 +458,7 @@ impl LauncherService {
         }
         if let Some(dp) = patch.discord_presence {
             self.discord_presence.set_enabled(dp);
-            self.refresh_discord_presence();
+            self.refresh_discord_presence_inner(true);
         }
         if prev.portal_url != updated.portal_url {
             let _ = self
@@ -470,30 +532,32 @@ impl LauncherService {
             Some("Moving game directory".to_string()),
         )?;
         let cfg = ConfigManager::get();
+        let cfg_for_hook = cfg.clone();
+        let target_for_hook = target.to_string();
         let move_arc = Arc::clone(&self.last_move_progress);
         let cb = move |p: DirectoryMoveProgress| {
             if let Ok(mut g) = move_arc.lock() {
                 *g = Some(p);
             }
         };
-        let move_res = GameDirectoryManager::move_game_directory(
+        let move_res = GameDirectoryManager::move_game_directory_with_hook(
             &self.user_data_dir,
             Path::new(&cfg.game_dir),
             Path::new(target),
             false,
             Some(&cb),
+            move || {
+                let mut next = cfg_for_hook;
+                next.game_dir = target_for_hook;
+                next.game_dir_configured = Some(true);
+                Ok(ConfigManager::save(&next)?)
+            },
         )
         .await;
         if let Ok(mut g) = self.last_move_progress.lock() {
             *g = None;
         }
         let res = move_res?;
-        if res.success {
-            let mut next = cfg;
-            next.game_dir = res.game_dir.clone();
-            next.game_dir_configured = Some(true);
-            ConfigManager::save(&next)?;
-        }
         Ok(res)
     }
 
@@ -555,6 +619,8 @@ impl LauncherService {
             }
             let defaults = default_config();
             ConfigManager::save(&defaults)?;
+            self.discord_presence.set_enabled(false);
+            self.cosmetics.set_external_images(true);
             res.settings_reset = true;
             return Ok(res);
         }
@@ -639,20 +705,47 @@ impl LauncherService {
         url: &str,
         token: Option<&str>,
     ) -> Result<Vec<u8>> {
-        let mut req = self.http_client.get(url);
-        if let Some(tok) = token {
-            req = req.header("Authorization", format!("Bearer {tok}"));
+        let attach_auth = token.filter(|_| is_same_origin(portal, url));
+        const MAX_RETRIES: usize = 2;
+        let mut last_err: Option<anyhow::Error> = None;
+
+        for attempt in 0..=MAX_RETRIES {
+            let mut req = self.http_client.get(url);
+            if let Some(tok) = attach_auth {
+                req = req.header("Authorization", format!("Bearer {tok}"));
+            }
+            match req.send().await {
+                Ok(resp) => {
+                    let status = resp.status();
+                    if status.is_redirection() {
+                        bail!("Portal redirect rejected ({status}) for {url}");
+                    }
+                    if status.as_u16() == 410 {
+                        bail!("Release was revoked (HTTP 410) at {portal}");
+                    }
+                    if status.is_server_error() {
+                        let err = resp.error_for_status().unwrap_err();
+                        last_err = Some(err.into());
+                    } else {
+                        let resp = resp.error_for_status()?;
+                        match resp.bytes().await {
+                            Ok(bytes) => return Ok(bytes.to_vec()),
+                            Err(e) => {
+                                last_err = Some(e.into());
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    last_err = Some(e.into());
+                }
+            }
+            if attempt < MAX_RETRIES {
+                tokio::time::sleep(Duration::from_millis(250 * (attempt as u64 + 1))).await;
+            }
         }
-        let resp = req.send().await?;
-        let status = resp.status();
-        if status.is_redirection() {
-            bail!("Portal redirect rejected ({status}) for {url}");
-        }
-        if status.as_u16() == 410 {
-            bail!("Release was revoked (HTTP 410) at {portal}");
-        }
-        let resp = resp.error_for_status()?;
-        Ok(resp.bytes().await?.to_vec())
+
+        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("Portal request failed for {url}")))
     }
 
     async fn fetch_channel_release_and_manifest(
@@ -663,7 +756,7 @@ impl LauncherService {
         let canonical_portal = normalize_portal_url(portal)?;
         let token = self.session_manager.active_session().and_then(|s| {
             if s.portal_url == canonical_portal {
-                Some(s.token)
+                Some(s.token.clone())
             } else {
                 None
             }
@@ -785,6 +878,12 @@ impl LauncherService {
         entries
     }
 
+    fn invalidate_mod_catalog_cache(&self) {
+        if let Ok(mut guard) = self.cached_mod_catalog.lock() {
+            *guard = None;
+        }
+    }
+
     pub async fn sync_pack(&self, full_repair: bool) -> Result<SyncResult> {
         let op_type = if full_repair {
             LauncherOperationType::Repair
@@ -813,12 +912,26 @@ impl LauncherService {
             };
         }
         let res = self.sync_pack_inner(full_repair, false).await;
-        if res.is_err()
-            && let Ok(mut g) = self.last_sync_progress.lock()
-        {
-            g.status = SyncStatus::Error;
+        match res {
+            Ok(sync_res) => {
+                if full_repair {
+                    let cfg = ConfigManager::get();
+                    if let Err(err) = SyncSafety::clear_block(Path::new(&cfg.game_dir)) {
+                        if let Ok(mut g) = self.last_sync_progress.lock() {
+                            g.status = SyncStatus::Error;
+                        }
+                        return Err(err);
+                    }
+                }
+                Ok(sync_res)
+            }
+            Err(err) => {
+                if let Ok(mut g) = self.last_sync_progress.lock() {
+                    g.status = SyncStatus::Error;
+                }
+                Err(err)
+            }
         }
-        res
     }
 
     /// Callers must hold an `OperationCoordinator` scope for the duration of the sync.
@@ -847,6 +960,20 @@ impl LauncherService {
             .into_iter()
             .map(|c| c.filename)
             .collect();
+        let custom_shader_packs: Vec<String> = cfg
+            .custom_shader_packs
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|s| s.filename)
+            .collect();
+        let custom_resource_packs: Vec<String> = cfg
+            .custom_resource_packs
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| r.filename)
+            .collect();
 
         let progress_arc = Arc::clone(&self.last_sync_progress);
         let cb: Arc<dyn Fn(SyncProgress) + Send + Sync> = Arc::new(move |p: SyncProgress| {
@@ -869,7 +996,7 @@ impl LauncherService {
             }
         });
 
-        LauncherSync::sync_pack(
+        let res = LauncherSync::sync_pack(
             &self.http_client,
             SyncOptions {
                 game_dir: Path::new(&cfg.game_dir),
@@ -879,10 +1006,15 @@ impl LauncherService {
                 full_repair,
                 disabled_mod_ids: &disabled,
                 custom_mod_filenames: &custom,
+                custom_shader_packs,
+                custom_resource_packs,
+                defer_clear_integrity_hold: full_repair,
                 progress_cb: Some(cb),
             },
         )
-        .await
+        .await;
+        self.invalidate_mod_catalog_cache();
+        res
     }
 
     pub fn toggle_mod(&self, id_or_filename: &str, enabled: bool) -> Result<Vec<ModCatalogEntry>> {
@@ -909,6 +1041,7 @@ impl LauncherService {
             }
         }
         ConfigManager::save(&cfg)?;
+        self.invalidate_mod_catalog_cache();
         Ok(self.get_mod_catalog())
     }
 
@@ -920,6 +1053,7 @@ impl LauncherService {
         let mut cfg = ConfigManager::get();
         ClientModManager::add(&mut cfg, paths)?;
         ConfigManager::save(&cfg)?;
+        self.invalidate_mod_catalog_cache();
         Ok(self.get_mod_catalog())
     }
 
@@ -931,6 +1065,7 @@ impl LauncherService {
         let mut cfg = ConfigManager::get();
         ClientModManager::remove(&mut cfg, filename)?;
         ConfigManager::save(&cfg)?;
+        self.invalidate_mod_catalog_cache();
         Ok(self.get_mod_catalog())
     }
 
@@ -947,6 +1082,7 @@ impl LauncherService {
         let mut cfg = ConfigManager::get();
         let list = ShaderPackManager::add(&mut cfg, paths)?;
         ConfigManager::save(&cfg)?;
+        self.invalidate_mod_catalog_cache();
         Ok(list)
     }
 
@@ -958,6 +1094,7 @@ impl LauncherService {
         let mut cfg = ConfigManager::get();
         let list = ShaderPackManager::remove(&mut cfg, filename)?;
         ConfigManager::save(&cfg)?;
+        self.invalidate_mod_catalog_cache();
         Ok(list)
     }
 
@@ -1024,7 +1161,7 @@ impl LauncherService {
         let stored_mc_token = self
             .session_manager
             .active_session()
-            .and_then(|s| s.minecraft_access_token);
+            .and_then(|s| s.minecraft_access_token.clone());
         if let Err(block_reason) =
             resolve_launch_identity(&user, stored_mc_token.as_deref(), current_unix_ms())
         {
@@ -1077,6 +1214,25 @@ impl LauncherService {
             };
         }
 
+        let res = self.launch_game_inner(force_repair, &cfg, will_sync).await;
+        if res.is_err()
+            && let Ok(mut g) = self.last_sync_progress.lock()
+        {
+            g.status = SyncStatus::Error;
+        }
+        res
+    }
+
+    async fn launch_game_inner(
+        &self,
+        force_repair: bool,
+        cfg: &crate::types::LauncherConfig,
+        will_sync: bool,
+    ) -> Result<LaunchReadiness> {
+        if !force_repair && SyncSafety::has_integrity_block(Path::new(&cfg.game_dir)) {
+            bail!("Launch blocked by INTEGRITY hold; run Repair game files");
+        }
+
         let readiness = self.check_game_ready().await;
         if !readiness.ready {
             if let Ok(mut g) = self.last_sync_progress.lock() {
@@ -1084,11 +1240,8 @@ impl LauncherService {
             }
             return Ok(readiness);
         }
-        if will_sync && let Err(err) = self.sync_pack_inner(force_repair, true).await {
-            if let Ok(mut g) = self.last_sync_progress.lock() {
-                g.status = SyncStatus::Error;
-            }
-            return Err(err);
+        if will_sync {
+            self.sync_pack_inner(force_repair, true).await?;
         }
         let sess = self
             .session_manager
@@ -1096,6 +1249,7 @@ impl LauncherService {
             .ok_or_else(|| anyhow::anyhow!("No active session"))?;
         let user = sess
             .user
+            .clone()
             .ok_or_else(|| anyhow::anyhow!("Missing user profile"))?;
 
         let release_raw = std::fs::read_to_string(
@@ -1114,6 +1268,7 @@ impl LauncherService {
         let exit_ref = Arc::clone(&self.last_game_exit);
         let seq_ref = Arc::clone(&self.game_exit_seq);
         let game_dir_exit = PathBuf::from(&cfg.game_dir);
+        let svc_weak_exit = Arc::clone(&self.self_weak);
 
         let progress_arc = Arc::clone(&self.last_sync_progress);
         let bootstrap_progress: Arc<dyn Fn(SyncProgress) + Send + Sync> = Arc::new(move |p| {
@@ -1123,6 +1278,8 @@ impl LauncherService {
         });
 
         let logs_ref = Arc::clone(&self.logs);
+        let log_seq_ref = Arc::clone(&self.log_seq);
+        let dropped_ref = Arc::clone(&self.dropped_logs);
         let req = GameLaunchRequest {
             user_data_dir: self.user_data_dir.clone(),
             game_dir: PathBuf::from(&cfg.game_dir),
@@ -1141,31 +1298,29 @@ impl LauncherService {
                 req,
                 move |entry| {
                     watcher.on_entry(&entry);
-                    if let Ok(mut g) = logs_ref.lock() {
-                        if g.len() >= 1000 {
-                            g.remove(0);
-                        }
-                        g.push(entry);
-                    }
+                    push_log_entry(&logs_ref, &log_seq_ref, &dropped_ref, entry);
                 },
                 move |code| {
                     OperationCoordinator::set_game_running(false);
                     *started_exit_ref.lock().unwrap() = None;
-                    cleanup_presence_file(&game_dir_exit);
+                    cleanup_presence_file(&platform_win::resolve_store_game_dir(&game_dir_exit));
                     let seq = seq_ref.fetch_add(1, Ordering::SeqCst) + 1;
                     *exit_ref.lock().unwrap() = Some((seq, code));
+                    if let Some(svc) = svc_weak_exit.get().and_then(|w| w.upgrade()) {
+                        svc.refresh_discord_presence_inner(true);
+                    }
                 },
             )
             .await
         {
             OperationCoordinator::set_game_running(false);
-            if let Ok(mut g) = self.last_sync_progress.lock() {
-                g.status = SyncStatus::Error;
-            }
             return Err(err.into());
         }
+        if force_repair {
+            SyncSafety::clear_block(Path::new(&cfg.game_dir))?;
+        }
         OperationCoordinator::set_game_running(true);
-        self.refresh_discord_presence();
+        self.refresh_discord_presence_inner(true);
         if let Ok(mut g) = self.last_sync_progress.lock() {
             *g = SyncProgress {
                 status: SyncStatus::Idle,
@@ -1179,6 +1334,31 @@ impl LauncherService {
             };
         }
         Ok(LaunchReadiness::ready())
+    }
+
+    pub fn log_seq(&self) -> u64 {
+        self.log_seq.load(Ordering::Acquire)
+    }
+
+    pub fn snapshot_logs_since(&self, seen_seq: u64) -> (u64, Option<Vec<GameLogEntry>>) {
+        let cur = self.log_seq.load(Ordering::Acquire);
+        if cur == seen_seq {
+            return (cur, None);
+        }
+        let guard = self.logs.lock().unwrap();
+        let cur_locked = self.log_seq.load(Ordering::Acquire);
+        let entries = guard.iter().cloned().collect();
+        (cur_locked, Some(entries))
+    }
+
+    pub fn clear_logs(&self) {
+        if let Ok(mut guard) = self.logs.lock() {
+            guard.clear();
+            self.log_seq.fetch_add(1, Ordering::Release);
+        }
+        if let Ok(mut dropped) = self.dropped_logs.lock() {
+            *dropped = 0;
+        }
     }
 
     pub fn is_operation_busy(&self) -> bool {
@@ -1196,17 +1376,33 @@ impl LauncherService {
     pub async fn stop_game(&self) -> Result<()> {
         self.game_runner.kill_game(5000).await;
         OperationCoordinator::set_game_running(false);
-        self.refresh_discord_presence();
+        self.refresh_discord_presence_inner(true);
         Ok(())
     }
 
     pub fn shutdown(&self) {
+        self.game_runner.release_for_shutdown();
         self.discord_presence.shutdown();
     }
 
     pub fn refresh_discord_presence(&self) {
+        self.refresh_discord_presence_inner(false);
+    }
+
+    fn refresh_discord_presence_inner(&self, force: bool) {
         if !self.discord_presence.is_enabled() {
             return;
+        }
+        {
+            let mut last_at = self.last_presence_refresh_at.lock().unwrap();
+            if !force
+                && last_at
+                    .as_ref()
+                    .is_some_and(|at| at.elapsed() < PRESENCE_REFRESH_THROTTLE)
+            {
+                return;
+            }
+            *last_at = Some(Instant::now());
         }
         let game_running = self.game_runner.is_process_running();
         let sync_status = self.last_sync_progress.lock().unwrap().status;
@@ -1227,20 +1423,26 @@ impl LauncherService {
         };
 
         let in_game = if let Some(ref info) = session_info {
-            let mut cache = self.last_in_game_presence.lock().unwrap();
-            let should_read = cache
-                .as_ref()
-                .is_none_or(|(at, _)| at.elapsed() >= Duration::from_millis(1500));
+            let (should_read, cached_val) = {
+                let cache = self.last_in_game_presence.lock().unwrap();
+                match cache.as_ref() {
+                    Some((at, v)) if at.elapsed() < Duration::from_millis(1500) => {
+                        (false, v.clone())
+                    }
+                    _ => (true, None),
+                }
+            };
             if should_read {
                 let val = read_valid_in_game_presence(
                     &info.game_dir,
                     &info.session_id,
                     current_unix_ms(),
                 );
+                let mut cache = self.last_in_game_presence.lock().unwrap();
                 *cache = Some((Instant::now(), val.clone()));
                 val
             } else {
-                cache.as_ref().and_then(|(_, v)| v.clone())
+                cached_val
             }
         } else {
             *self.last_in_game_presence.lock().unwrap() = None;
@@ -1414,5 +1616,56 @@ mod tests {
         drop(scope);
         assert!(!OperationCoordinator::is_busy());
         OperationCoordinator::reset_for_testing();
+    }
+
+    #[test]
+    fn same_origin_checks_scheme_host_and_port() {
+        assert!(is_same_origin(
+            "https://portal.lampas.town",
+            "https://portal.lampas.town/api/v1/channels/prod"
+        ));
+        assert!(is_same_origin(
+            "https://portal.lampas.town:443",
+            "https://portal.lampas.town/api/v1/releases/1.0.0"
+        ));
+        assert!(!is_same_origin(
+            "https://portal.lampas.town",
+            "https://cdn.lampas.town/manifest.json"
+        ));
+        assert!(!is_same_origin(
+            "https://portal.lampas.town",
+            "http://portal.lampas.town/manifest.json"
+        ));
+        assert!(!is_same_origin(
+            "http://127.0.0.1:8080",
+            "http://127.0.0.1:8081/manifest.json"
+        ));
+    }
+
+    #[test]
+    fn log_ring_buffer_caps_and_tracks_seq() {
+        let logs = Mutex::new(VecDeque::new());
+        let seq = AtomicU64::new(0);
+        let dropped = Mutex::new(0u64);
+
+        for i in 0..1005usize {
+            push_log_entry(
+                &logs,
+                &seq,
+                &dropped,
+                GameLogEntry {
+                    timestamp: "12:00:00".to_string(),
+                    level: GameLogLevel::Info,
+                    message: format!("line-{i}"),
+                },
+            );
+        }
+
+        let guard = logs.lock().unwrap();
+        assert_eq!(guard.len(), LOG_RING_CAPACITY);
+        assert_eq!(guard.front().unwrap().message, "line-5");
+        assert_eq!(guard.back().unwrap().message, "line-1004");
+        assert_eq!(seq.load(Ordering::Acquire), 1005);
+        assert_eq!(*dropped.lock().unwrap(), 5);
     }
 }

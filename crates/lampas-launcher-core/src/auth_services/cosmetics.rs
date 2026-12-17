@@ -210,7 +210,7 @@ pub struct CosmeticImageBroker {
     state: Arc<Mutex<BrokerState>>,
     semaphore: Arc<Semaphore>,
     cancel_tx: Mutex<broadcast::Sender<()>>,
-    timeout: Duration,
+    client: reqwest::Client,
 }
 
 impl Default for CosmeticImageBroker {
@@ -222,6 +222,8 @@ impl Default for CosmeticImageBroker {
 impl CosmeticImageBroker {
     pub fn new(external_images: bool) -> Self {
         let (cancel_tx, _) = broadcast::channel(8);
+        let client =
+            build_limited_redirect_client(COSMETIC_TIMEOUT, 2).expect("cosmetic HTTP client");
         Self {
             state: Arc::new(Mutex::new(BrokerState {
                 generation: 0,
@@ -232,7 +234,7 @@ impl CosmeticImageBroker {
             })),
             semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_REQUESTS)),
             cancel_tx: Mutex::new(cancel_tx),
-            timeout: COSMETIC_TIMEOUT,
+            client,
         }
     }
 
@@ -387,8 +389,8 @@ impl CosmeticImageBroker {
         if parsed.scheme() != "https" && !(parsed.scheme() == "http" && is_loopback) {
             return None;
         }
-        let client = build_limited_redirect_client(self.timeout, 2).ok()?;
-        let resp = client
+        let resp = self
+            .client
             .get(parsed)
             .header("Accept", "image/png,image/jpeg,image/webp")
             .send()

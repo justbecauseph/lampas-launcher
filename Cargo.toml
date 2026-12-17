@@ -52,7 +52,14 @@ windows = { version = "0.62", features = [
     "Win32_System_Console",
     "Win32_Security",
     "Win32_System_LibraryLoader",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
 ] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
 
 [patch.crates-io]
 # Recommended by zed-industries/gpui README for Linux event-loop idle throttling and EGL driver safety:

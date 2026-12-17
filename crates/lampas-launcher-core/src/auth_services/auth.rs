@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
@@ -29,6 +29,9 @@ pub const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(15);
 pub const CLOSE_CAP: Duration = Duration::from_secs(1);
 pub const MAX_URI_BYTES: usize = 2048;
 pub const MAX_AUTH_RESPONSE_BYTES: usize = 1024 * 1024;
+
+static AUTH_HTTP_CLIENT: LazyLock<reqwest::Client> =
+    LazyLock::new(|| build_no_redirect_client(EXCHANGE_TIMEOUT).expect("auth HTTP client"));
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -304,6 +307,20 @@ impl LauncherAuth {
                         return;
                     }
 
+                    let params: HashMap<String, String> =
+                        full_url.query_pairs().into_owned().collect();
+                    let got_state = params.get("state").map(String::as_str).unwrap_or("");
+                    if !constant_time_eq(got_state.as_bytes(), state_conn.as_bytes()) {
+                        let _ = write_http_response(
+                            &mut stream,
+                            400,
+                            "Bad Request",
+                            &render_error_html("Invalid sign-in state."),
+                        )
+                        .await;
+                        return;
+                    }
+
                     if exchanged_conn.swap(true, Ordering::SeqCst) {
                         let _ = write_http_response(
                             &mut stream,
@@ -315,8 +332,6 @@ impl LauncherAuth {
                         return;
                     }
 
-                    let params: HashMap<String, String> =
-                        full_url.query_pairs().into_owned().collect();
                     if let Some(err_param) = params.get("error") {
                         let msg = params
                             .get("error_description")
@@ -335,22 +350,17 @@ impl LauncherAuth {
                         return;
                     }
 
-                    let got_state = params.get("state").map(String::as_str).unwrap_or("");
                     let code = params.get("code").map(String::as_str).unwrap_or("");
-                    if !constant_time_eq(got_state.as_bytes(), state_conn.as_bytes())
-                        || code.is_empty()
-                    {
+                    if code.is_empty() {
                         let _ = write_http_response(
                             &mut stream,
                             400,
                             "Bad Request",
-                            &render_error_html("Invalid sign-in state or missing code."),
+                            &render_error_html("Missing authorization code."),
                         )
                         .await;
                         if let Some(sender) = tx_conn.lock().await.take() {
-                            let _ = sender.send(Err(anyhow!(
-                                "Invalid OAuth state or missing authorization code"
-                            )));
+                            let _ = sender.send(Err(anyhow!("Missing authorization code")));
                         }
                         return;
                     }
@@ -410,9 +420,8 @@ impl LauncherAuth {
         refresh_token: &str,
     ) -> Result<SessionCheckResult> {
         let canonical = normalize_portal_url(portal_url)?;
-        let client = build_no_redirect_client(EXCHANGE_TIMEOUT)?;
         let url = format!("{canonical}/api/v1/auth/refresh");
-        let mut req = client.post(&url).json(&serde_json::json!({
+        let mut req = AUTH_HTTP_CLIENT.post(&url).json(&serde_json::json!({
             "refreshToken": refresh_token,
             "token": token,
         }));
@@ -475,9 +484,8 @@ impl LauncherAuth {
         token: &str,
     ) -> Result<SessionCheckResult> {
         let canonical = normalize_portal_url(portal_url)?;
-        let client = build_no_redirect_client(EXCHANGE_TIMEOUT)?;
         let url = format!("{canonical}/api/v1/auth/verify");
-        let resp = client
+        let resp = AUTH_HTTP_CLIENT
             .post(&url)
             .header("Authorization", format!("Bearer {token}"))
             .send()
@@ -534,9 +542,8 @@ async fn exchange_code(
     code: &str,
     code_verifier: &str,
 ) -> Result<AuthExchangeResult> {
-    let client = build_no_redirect_client(EXCHANGE_TIMEOUT)?;
     let url = format!("{portal_url}/api/v1/auth/exchange");
-    let resp = client
+    let resp = AUTH_HTTP_CLIENT
         .post(&url)
         .json(&serde_json::json!({
             "code": code,

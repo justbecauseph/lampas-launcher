@@ -95,6 +95,8 @@ pub struct ManifestModEntry {
 pub struct ClientManifest {
     #[serde(default)]
     pub schema_version: Option<u32>,
+    #[serde(default)]
+    pub protocol: Option<u32>,
     pub pack: String,
     pub version: String,
     #[serde(default)]
@@ -245,6 +247,45 @@ fn file_mtime_ms(meta: &std::fs::Metadata) -> f64 {
         .unwrap_or(0.0)
 }
 
+pub(crate) fn now_utc_iso() -> String {
+    let dur = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let total_secs = dur.as_secs();
+    let millis = dur.subsec_millis();
+
+    let days = (total_secs / 86_400) as i64;
+    let secs_of_day = total_secs % 86_400;
+    let hour = secs_of_day / 3_600;
+    let min = (secs_of_day % 3_600) / 60;
+    let sec = secs_of_day % 60;
+
+    // Howard Hinnant's civil_from_days algorithm (days since 1970-01-01)
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+
+    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}.{millis:03}Z")
+}
+
+fn path_key(rel: &str) -> String {
+    #[cfg(windows)]
+    {
+        rel.to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        rel.to_string()
+    }
+}
+
 pub fn get_installed_runtime(game_dir: &Path) -> Option<InstalledRuntimeInfo> {
     let release_path = game_dir.join(".lampas").join("release.json");
     let raw = std::fs::read_to_string(release_path).ok()?;
@@ -267,6 +308,9 @@ pub struct SyncOptions<'a> {
     pub full_repair: bool,
     pub disabled_mod_ids: &'a HashSet<String>,
     pub custom_mod_filenames: &'a HashSet<String>,
+    pub custom_shader_packs: Vec<String>,
+    pub custom_resource_packs: Vec<String>,
+    pub defer_clear_integrity_hold: bool,
     pub progress_cb: Option<SyncProgressCallback>,
 }
 
@@ -278,6 +322,15 @@ impl LauncherSync {
             bail!(
                 "Unsupported release protocol {} (max {})",
                 opts.release.protocol,
+                MAX_SUPPORTED_PROTOCOL
+            );
+        }
+        if let Some(m_proto) = opts.manifest.protocol
+            && (m_proto == 0 || m_proto > MAX_SUPPORTED_PROTOCOL)
+        {
+            bail!(
+                "Unsupported manifest protocol {} (max {})",
+                m_proto,
                 MAX_SUPPORTED_PROTOCOL
             );
         }
@@ -305,7 +358,7 @@ impl LauncherSync {
                 opts.game_dir,
                 SyncBlockReason::Integrity,
                 "Full repair in progress",
-                "2026-12-15T00:00:00.000Z",
+                now_utc_iso(),
             )?;
         }
 
@@ -319,7 +372,7 @@ impl LauncherSync {
             .unwrap_or_else(|| InstallationState {
                 pack: opts.release.pack.clone(),
                 version: opts.release.version.clone(),
-                installed_at: "2026-12-15T00:00:00.000Z".to_string(),
+                installed_at: now_utc_iso(),
                 sync_generation: opts.release.sync_generation.clone(),
                 release_version: Some(opts.release.version.clone()),
                 managed_resource_packs: None,
@@ -345,18 +398,38 @@ impl LauncherSync {
             });
         }
 
-        // Canonicalize & validate all manifest file paths
+        // Validate disabled mod IDs against optional client mods in manifest
+        let mut validated_disabled_ids: HashSet<String> = HashSet::new();
+        let mut disabled_filenames: HashSet<String> = HashSet::new();
+        for m in &opts.manifest.mods {
+            if m.optional.unwrap_or(false)
+                && m.side == Some(ModSide::Client)
+                && opts.disabled_mod_ids.contains(&m.id)
+            {
+                validated_disabled_ids.insert(m.id.clone());
+                if let Some(filename) = &m.filename {
+                    disabled_filenames.insert(path_key(filename));
+                }
+            }
+        }
+
+        // Canonicalize & validate all manifest file paths, filtering disabled optional client mods
         let mut manifest_entries: Vec<(String, ManifestFileEntry)> =
             Vec::with_capacity(opts.manifest.files.len());
         let mut manifest_paths: HashSet<String> = HashSet::new();
         for f in &opts.manifest.files {
             let canonical = canonicalize_rel_path(&f.path)?;
+            if let Some(basename) = Path::new(&canonical).file_name().and_then(|n| n.to_str())
+                && disabled_filenames.contains(&path_key(basename))
+            {
+                continue;
+            }
             if is_protected_player_data(&canonical)
                 && !is_preserved_seed_file(&canonical, &f.policy)
             {
                 bail!("Manifest targets protected player data path '{canonical}'");
             }
-            manifest_paths.insert(canonical.clone());
+            manifest_paths.insert(path_key(&canonical));
             manifest_entries.push((canonical, f.clone()));
         }
 
@@ -390,52 +463,56 @@ impl LauncherSync {
             let check_done = Arc::clone(&check_done_files);
             let check_cb = check_cb.clone();
             async move {
-                let policy = item.entry.policy.as_str();
-                let meta = match std::fs::symlink_metadata(&item.dest_path) {
-                    Ok(m) => {
-                        if is_reparse_or_symlink(&m) {
-                            if policy == "PRESERVE" {
-                                // PRESERVE never replaces any existing entry including symlink
-                                return Ok::<_, anyhow::Error>((item, false, None));
+                let res = tokio::task::spawn_blocking(move || -> Result<_> {
+                    let policy = item.entry.policy.as_str();
+                    let meta = match std::fs::symlink_metadata(&item.dest_path) {
+                        Ok(m) => {
+                            if is_reparse_or_symlink(&m) {
+                                if policy == "PRESERVE" {
+                                    // PRESERVE never replaces any existing entry including symlink
+                                    return Ok((item, false, None));
+                                }
+                                bail!("Symlink/reparse point at managed path '{}'", item.canonical);
                             }
-                            bail!("Symlink/reparse point at managed path '{}'", item.canonical);
+                            if !m.is_file() {
+                                bail!("Non-file entry at '{}'", item.canonical);
+                            }
+                            Some(m)
                         }
-                        if !m.is_file() {
-                            bail!("Non-file entry at '{}'", item.canonical);
-                        }
-                        Some(m)
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-                    Err(e) => return Err(e.into()),
-                };
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                        Err(e) => return Err(e.into()),
+                    };
 
-                let res = if policy == "PRESERVE" {
-                    (item, meta.is_none(), None)
-                } else if let Some(m) = meta {
-                    let mtime = file_mtime_ms(&m);
-                    if !item.full_repair
-                        && let Some(prev) = &item.prev_entry
-                        && prev.policy == "MANAGED"
-                        && prev.size == item.entry.size
-                        && m.len() == item.entry.size
-                        && prev.sha256.eq_ignore_ascii_case(&item.entry.hashes.sha256)
-                        && prev.mtime_ms.is_some_and(|pm| (pm - mtime).abs() < 1.0)
-                    {
-                        let sha = prev.sha256.clone();
-                        (item, false, Some((m.len(), sha, mtime)))
-                    } else {
-                        let (sz, sha, mt) = compute_sha256_file(&item.dest_path)?;
-                        if sz == item.entry.size
-                            && sha.eq_ignore_ascii_case(&item.entry.hashes.sha256)
+                    if policy == "PRESERVE" {
+                        Ok((item, meta.is_none(), None))
+                    } else if let Some(m) = meta {
+                        let mtime = file_mtime_ms(&m);
+                        if !item.full_repair
+                            && let Some(prev) = &item.prev_entry
+                            && prev.policy == "MANAGED"
+                            && prev.size == item.entry.size
+                            && m.len() == item.entry.size
+                            && prev.sha256.eq_ignore_ascii_case(&item.entry.hashes.sha256)
+                            && prev.mtime_ms.is_some_and(|pm| (pm - mtime).abs() < 1.0)
                         {
-                            (item, false, Some((sz, sha, mt)))
+                            let sha = prev.sha256.clone();
+                            Ok((item, false, Some((m.len(), sha, mtime))))
                         } else {
-                            (item, true, None)
+                            let (sz, sha, mt) = compute_sha256_file(&item.dest_path)?;
+                            if sz == item.entry.size
+                                && sha.eq_ignore_ascii_case(&item.entry.hashes.sha256)
+                            {
+                                Ok((item, false, Some((sz, sha, mt))))
+                            } else {
+                                Ok((item, true, None))
+                            }
                         }
+                    } else {
+                        Ok((item, true, None))
                     }
-                } else {
-                    (item, true, None)
-                };
+                })
+                .await
+                .context("phase 1 file check task join")??;
 
                 let done = check_done.fetch_add(1, Ordering::Relaxed) + 1;
                 if (done == total_check_files || done.is_multiple_of(8))
@@ -463,7 +540,7 @@ impl LauncherSync {
                     });
                 }
 
-                Ok(res)
+                anyhow::Ok(res)
             }
         })
         .await?;
@@ -671,11 +748,40 @@ impl LauncherSync {
         }
 
         // Phase 4: Remove obsolete MANAGED files & unmanifested jars in mods/
-        for (old_rel, old_entry) in &prev_state.files {
-            if old_entry.policy != "MANAGED" || manifest_paths.contains(old_rel) {
-                continue;
+        let custom_mod_keys: HashSet<String> = opts
+            .custom_mod_filenames
+            .iter()
+            .map(|n| path_key(n))
+            .collect();
+        let mut custom_pack_keys: HashSet<String> = HashSet::new();
+        for name in &opts.custom_shader_packs {
+            if let Ok(c) = canonicalize_rel_path(&format!("shaderpacks/{name}")) {
+                custom_pack_keys.insert(path_key(&c));
             }
-            if is_protected_player_data(old_rel) {
+        }
+        for name in &opts.custom_resource_packs {
+            if let Ok(c) = canonicalize_rel_path(&format!("resourcepacks/{name}")) {
+                custom_pack_keys.insert(path_key(&c));
+            }
+        }
+
+        for (old_rel, old_entry) in &prev_state.files {
+            let old_key = path_key(old_rel);
+            let old_basename = Path::new(old_rel)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("");
+            let old_base_jar = old_basename
+                .strip_suffix(".disabled")
+                .unwrap_or(old_basename);
+            let is_custom_mod = custom_mod_keys.contains(&path_key(old_basename))
+                || custom_mod_keys.contains(&path_key(old_base_jar));
+            if old_entry.policy != "MANAGED"
+                || manifest_paths.contains(&old_key)
+                || is_protected_player_data(old_rel)
+                || is_custom_mod
+                || custom_pack_keys.contains(&old_key)
+            {
                 continue;
             }
             let full = opts.game_dir.join(old_rel);
@@ -700,9 +806,9 @@ impl LauncherSync {
                 }
                 let base_jar = file_name.strip_suffix(".disabled").unwrap_or(&file_name);
                 let rel_jar = format!("mods/{base_jar}");
-                if manifest_paths.contains(&rel_jar)
-                    || opts.custom_mod_filenames.contains(base_jar)
-                    || opts.custom_mod_filenames.contains(&file_name)
+                if manifest_paths.contains(&path_key(&rel_jar))
+                    || custom_mod_keys.contains(&path_key(base_jar))
+                    || custom_mod_keys.contains(&path_key(&file_name))
                 {
                     continue;
                 }
@@ -751,7 +857,7 @@ impl LauncherSync {
             game_dir: opts.game_dir,
             patches: &opts.manifest.config_patches,
             prev_applied: &prev_applied,
-            disabled_mod_ids: opts.disabled_mod_ids,
+            disabled_mod_ids: &validated_disabled_ids,
         })?;
 
         let applied_patches: BTreeMap<String, crate::types::AppliedConfigPatchState> = rec_res
@@ -772,7 +878,7 @@ impl LauncherSync {
         let next_state = InstallationState {
             pack: opts.release.pack.clone(),
             version: opts.release.version.clone(),
-            installed_at: crate::mc_runtime::internal::current_iso8601_utc(),
+            installed_at: now_utc_iso(),
             sync_generation: opts.release.sync_generation.clone(),
             release_version: Some(opts.release.version.clone()),
             managed_resource_packs: Some(updated_managed_packs),
@@ -787,7 +893,7 @@ impl LauncherSync {
         )?;
         write_atomic_file(&state_path, &serde_json::to_vec_pretty(&next_state)?)?;
 
-        if opts.full_repair {
+        if opts.full_repair && !opts.defer_clear_integrity_hold {
             SyncSafety::clear_block(opts.game_dir)?;
         }
 

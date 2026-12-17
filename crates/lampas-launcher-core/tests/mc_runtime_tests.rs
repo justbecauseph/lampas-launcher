@@ -698,3 +698,95 @@ fn test_zip_entry_read_rejects_traversal_and_oversized() {
         b"0123456789abcdef"
     );
 }
+
+fn make_launch_arg_options(ram_gb: f64, custom_java_args: Vec<String>) -> LaunchArgumentOptions {
+    use lampas_launcher_core::types::{LoaderSpec, MinecraftRuntimeDefinition};
+
+    LaunchArgumentOptions {
+        game_dir: std::path::PathBuf::from("/tmp/lampas-game"),
+        ram_gb,
+        runtime: MinecraftRuntimeDefinition {
+            minecraft: "26.2".to_string(),
+            loader: LoaderSpec {
+                loader_type: "fabric".to_string(),
+                version: "0.19.3".to_string(),
+            },
+        },
+        asset_index: "26.2".to_string(),
+        username: "PlayerOne".to_string(),
+        uuid: "00000000-0000-0000-0000-000000000001".to_string(),
+        token: "mc-token".to_string(),
+        custom_java_args,
+        main_class: "net.fabricmc.loader.impl.launch.knot.KnotClient".to_string(),
+        classpath_string: "fabric.jar".to_string(),
+        auto_connect_server: None,
+        session_id: None,
+    }
+}
+
+#[test]
+fn test_build_launch_argument_parts_fractional_and_integer_ram() {
+    let frac = build_launch_argument_parts(&make_launch_arg_options(4.5, vec![])).unwrap();
+    assert_eq!(frac.jvm[0], "-Xmx4608M");
+    assert_eq!(frac.jvm[1], "-Xms2G");
+
+    let small_frac = build_launch_argument_parts(&make_launch_arg_options(1.5, vec![])).unwrap();
+    assert_eq!(small_frac.jvm[0], "-Xmx1536M");
+    assert_eq!(small_frac.jvm[1], "-Xms1536M");
+
+    let exact = build_launch_argument_parts(&make_launch_arg_options(4.0, vec![])).unwrap();
+    assert_eq!(exact.jvm[0], "-Xmx4G");
+    assert_eq!(exact.jvm[1], "-Xms2G");
+}
+
+#[test]
+fn test_build_launch_argument_parts_rejects_privileged_java_args() {
+    let opts = make_launch_arg_options(4.0, vec!["-Dcustom.unreviewed=value".to_string()]);
+    let err = build_launch_argument_parts(&opts).unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("privileged"),
+        "expected privileged rejection error, got: {msg}"
+    );
+}
+
+#[test]
+fn test_tail_log_file_recovers_from_non_utf8_bytes() {
+    let tmp = TempDir::new().unwrap();
+    let log_path = tmp.path().join("latest.log");
+    let initial = b"first line\n\xff\xfe\xfd invalid utf8\nthird line\n";
+    fs::write(&log_path, initial).unwrap();
+
+    let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    let lines_cb = Arc::clone(&lines);
+    let offset = game_runner::tail_log_file(&log_path, 0, &move |entry| {
+        lines_cb.lock().unwrap().push(entry.message);
+    })
+    .unwrap();
+
+    assert_eq!(offset, initial.len() as u64);
+    {
+        let collected = lines.lock().unwrap();
+        assert_eq!(collected.len(), 3);
+        assert_eq!(collected[0], "first line");
+        assert!(collected[1].contains('\u{FFFD}'));
+        assert!(collected[1].contains("invalid utf8"));
+        assert_eq!(collected[2], "third line");
+    }
+
+    let appended = b"fourth line\n";
+    let mut file = fs::OpenOptions::new().append(true).open(&log_path).unwrap();
+    file.write_all(appended).unwrap();
+    drop(file);
+
+    let lines_cb2 = Arc::clone(&lines);
+    let offset2 = game_runner::tail_log_file(&log_path, offset, &move |entry| {
+        lines_cb2.lock().unwrap().push(entry.message);
+    })
+    .unwrap();
+
+    assert_eq!(offset2, (initial.len() + appended.len()) as u64);
+    let collected = lines.lock().unwrap();
+    assert_eq!(collected.len(), 4);
+    assert_eq!(collected[3], "fourth line");
+}

@@ -8,6 +8,7 @@ use crate::policy_config::path_policy::{
     PathOwnershipCategory, PhysicalAncestryOptions, check_physical_ancestry_sync,
 };
 use crate::sync_storage::file_transfer::is_reparse_or_symlink;
+use crate::sync_storage::sync_engine::now_utc_iso;
 use crate::sync_storage::write_atomic_file;
 
 use super::keybind_lines::{KeybindUpdate, plan_keybind_rewrite};
@@ -148,7 +149,7 @@ fn read_bounded_config_text(path: &Path) -> Result<String> {
 }
 
 fn now_iso_stub() -> String {
-    "2026-12-15T00:00:00.000Z".to_string()
+    now_utc_iso()
 }
 
 pub fn reconcile_config_patches(opts: ReconcileOptions<'_>) -> Result<ReconcileResult> {

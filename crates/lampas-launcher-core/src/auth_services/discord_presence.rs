@@ -260,8 +260,8 @@ pub fn build_activity(ctx: &PresenceContext) -> DiscordActivity {
                 };
 
                 let (state, party) = if ig.party_size >= 2 && ig.party_max >= ig.party_size {
-                    let prefix_len = ig.session_id.len().min(16);
-                    let party_id = format!("lampas-party-{}", &ig.session_id[..prefix_len]);
+                    let prefix: String = ig.session_id.chars().take(16).collect();
+                    let party_id = format!("lampas-party-{prefix}");
                     (
                         Some("In a party".to_string()),
                         Some((party_id, ig.party_size, ig.party_max)),
@@ -469,9 +469,32 @@ impl<T: IpcTransport> DiscordIpcClient<T> {
     }
 
     fn read_non_ping_frame(&mut self) -> io::Result<(u32, Vec<u8>)> {
+        const MAX_CONSECUTIVE_PINGS: usize = 16;
+        const READ_DEADLINE: Duration = Duration::from_secs(4);
+        let started = Instant::now();
+        let mut pings = 0usize;
         loop {
+            if started.elapsed() >= READ_DEADLINE {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Discord IPC read deadline exceeded",
+                ));
+            }
             let (op, payload) = read_frame(&mut self.transport)?;
             if op == OP_PING {
+                pings += 1;
+                if pings > MAX_CONSECUTIVE_PINGS {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Discord IPC exceeded consecutive ping limit",
+                    ));
+                }
+                if started.elapsed() >= READ_DEADLINE {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "Discord IPC read deadline exceeded",
+                    ));
+                }
                 let pong = encode_frame(OP_PONG, &payload)?;
                 self.transport.write_all(&pong)?;
                 self.transport.flush()?;
@@ -483,11 +506,153 @@ impl<T: IpcTransport> DiscordIpcClient<T> {
 }
 
 #[cfg(windows)]
+mod win_pipe {
+    use std::io::{self, Read, Write};
+
+    use windows::Win32::Foundation::{
+        CloseHandle, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, HANDLE, WAIT_OBJECT_0,
+        WAIT_TIMEOUT,
+    };
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE, OPEN_EXISTING, ReadFile,
+        SECURITY_ANONYMOUS, SECURITY_SQOS_PRESENT, WriteFile,
+    };
+    use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+    use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+    use windows::core::{HRESULT, PCWSTR};
+
+    const IPC_IO_TIMEOUT_MS: u32 = 2_000;
+
+    struct OwnedEvent(HANDLE);
+
+    impl OwnedEvent {
+        fn new_manual_reset() -> io::Result<Self> {
+            let handle = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }
+                .map_err(|e| io::Error::from_raw_os_error(e.code().0))?;
+            Ok(Self(handle))
+        }
+    }
+
+    impl Drop for OwnedEvent {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+
+    pub struct OverlappedPipe(HANDLE);
+
+    unsafe impl Send for OverlappedPipe {}
+
+    impl Drop for OverlappedPipe {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+
+    impl OverlappedPipe {
+        pub fn open(pipe_name: &str) -> io::Result<Self> {
+            let wide: Vec<u16> = pipe_name.encode_utf16().chain(std::iter::once(0)).collect();
+            let handle = unsafe {
+                CreateFileW(
+                    PCWSTR::from_raw(wide.as_ptr()),
+                    GENERIC_READ.0 | GENERIC_WRITE.0,
+                    FILE_SHARE_NONE,
+                    None,
+                    OPEN_EXISTING,
+                    SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS | FILE_FLAG_OVERLAPPED,
+                    None,
+                )
+            }
+            .map_err(|e| io::Error::from_raw_os_error(e.code().0))?;
+            Ok(Self(handle))
+        }
+
+        fn finish_overlapped(
+            &self,
+            op_res: windows::core::Result<()>,
+            overlapped: &OVERLAPPED,
+            event: &OwnedEvent,
+        ) -> io::Result<usize> {
+            let mut transferred: u32 = 0;
+            match op_res {
+                Ok(()) => {
+                    unsafe { GetOverlappedResult(self.0, overlapped, &mut transferred, false) }
+                        .map_err(|e| io::Error::from_raw_os_error(e.code().0))?;
+                    Ok(transferred as usize)
+                }
+                Err(err) if err.code() == HRESULT::from_win32(ERROR_IO_PENDING.0) => {
+                    let wait = unsafe { WaitForSingleObject(event.0, IPC_IO_TIMEOUT_MS) };
+                    if wait == WAIT_OBJECT_0 {
+                        unsafe { GetOverlappedResult(self.0, overlapped, &mut transferred, false) }
+                            .map_err(|e| io::Error::from_raw_os_error(e.code().0))?;
+                        Ok(transferred as usize)
+                    } else {
+                        unsafe {
+                            let _ = CancelIoEx(self.0, Some(overlapped));
+                            let mut cancelled_bytes: u32 = 0;
+                            let _ =
+                                GetOverlappedResult(self.0, overlapped, &mut cancelled_bytes, true);
+                        }
+                        if wait == WAIT_TIMEOUT {
+                            Err(io::Error::new(
+                                io::ErrorKind::TimedOut,
+                                "Discord IPC pipe I/O timed out",
+                            ))
+                        } else {
+                            Err(io::Error::other("Discord IPC pipe wait failed"))
+                        }
+                    }
+                }
+                Err(err) => Err(io::Error::from_raw_os_error(err.code().0)),
+            }
+        }
+    }
+
+    impl Read for OverlappedPipe {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if buf.is_empty() {
+                return Ok(0);
+            }
+            let event = OwnedEvent::new_manual_reset()?;
+            let mut overlapped = OVERLAPPED {
+                hEvent: event.0,
+                ..Default::default()
+            };
+            let op_res = unsafe { ReadFile(self.0, Some(buf), None, Some(&mut overlapped)) };
+            self.finish_overlapped(op_res, &overlapped, &event)
+        }
+    }
+
+    impl Write for OverlappedPipe {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if buf.is_empty() {
+                return Ok(0);
+            }
+            let event = OwnedEvent::new_manual_reset()?;
+            let mut overlapped = OVERLAPPED {
+                hEvent: event.0,
+                ..Default::default()
+            };
+            let op_res = unsafe { WriteFile(self.0, Some(buf), None, Some(&mut overlapped)) };
+            self.finish_overlapped(op_res, &overlapped, &event)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+}
+
+#[cfg(windows)]
 fn connect_discord_ipc() -> Option<Box<dyn IpcTransport>> {
     for idx in 0..10 {
         let pipe = format!(r"\\.\pipe\discord-ipc-{idx}");
-        if let Ok(file) = fs::OpenOptions::new().read(true).write(true).open(&pipe) {
-            return Some(Box::new(file));
+        if let Ok(conn) = win_pipe::OverlappedPipe::open(&pipe) {
+            return Some(Box::new(conn));
         }
     }
     None
@@ -495,7 +660,9 @@ fn connect_discord_ipc() -> Option<Box<dyn IpcTransport>> {
 
 #[cfg(unix)]
 fn connect_discord_ipc() -> Option<Box<dyn IpcTransport>> {
+    use std::os::unix::fs::MetadataExt;
     use std::os::unix::net::UnixStream;
+    let current_uid = fs::metadata("/proc/self").ok().map(|m| m.uid());
     let mut dirs: Vec<std::path::PathBuf> = Vec::new();
     for key in ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"] {
         if let Ok(val) = std::env::var(key)
@@ -523,6 +690,17 @@ fn connect_discord_ipc() -> Option<Box<dyn IpcTransport>> {
             };
             for idx in 0..10 {
                 let sock = base.join(format!("discord-ipc-{idx}"));
+                let Ok(meta) = fs::symlink_metadata(&sock) else {
+                    continue;
+                };
+                if meta.file_type().is_symlink() {
+                    continue;
+                }
+                if let Some(uid) = current_uid
+                    && meta.uid() != uid
+                {
+                    continue;
+                }
                 if let Ok(stream) = UnixStream::connect(&sock) {
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
@@ -985,5 +1163,54 @@ mod tests {
         let huge = vec![b' '; (PRESENCE_FILE_MAX_BYTES as usize) + 16];
         fs::write(&file, huge).unwrap();
         assert!(read_valid_in_game_presence(dir.path(), sid, 105_000).is_none());
+    }
+
+    #[test]
+    fn read_non_ping_frame_caps_consecutive_pings() {
+        let mut ok_mock = MockTransport::new();
+        for _ in 0..16 {
+            ok_mock.push_reply(OP_PING, &json!({}));
+        }
+        ok_mock.push_reply(OP_FRAME, &json!({ "cmd": "DISPATCH", "evt": "READY" }));
+        let mut ok_client = DiscordIpcClient::new(ok_mock);
+        assert!(ok_client.handshake(DISCORD_APP_ID).is_ok());
+
+        let mut fail_mock = MockTransport::new();
+        for _ in 0..17 {
+            fail_mock.push_reply(OP_PING, &json!({}));
+        }
+        fail_mock.push_reply(OP_FRAME, &json!({ "cmd": "DISPATCH", "evt": "READY" }));
+        let mut fail_client = DiscordIpcClient::new(fail_mock);
+        let err = fail_client.handshake(DISCORD_APP_ID).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn build_activity_handles_multibyte_utf8_session_id_for_party_id() {
+        let sid = "🔥".repeat(20);
+        let act = build_activity(&PresenceContext {
+            is_syncing: false,
+            sync_status: SyncStatus::Idle,
+            installed_version: None,
+            game_running: true,
+            game_started_at_secs: Some(100),
+            active_session_id: Some(sid.clone()),
+            in_game: Some(InGamePresenceFile {
+                version: 1,
+                session_id: sid,
+                updated_at_ms: 5000,
+                phase: "lampas".to_string(),
+                dimension: Some("Maraha".to_string()),
+                location: None,
+                tier: None,
+                miasma_state: None,
+                party_size: 2,
+                party_max: 4,
+            }),
+            server_online_count: None,
+            player_on_lampas_server: true,
+        });
+        let expected_id = format!("lampas-party-{}", "🔥".repeat(16));
+        assert_eq!(act.party, Some((expected_id, 2, 4)));
     }
 }

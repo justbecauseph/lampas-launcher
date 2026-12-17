@@ -509,3 +509,72 @@ fn external_web_url_validation_blocks_dangerous_schemes_and_control_chars() {
     assert!(validate_external_web_url("https://user:pass@portal.lampas.town/").is_err());
     assert!(validate_external_web_url("https://portal.lampas.town/\ncmd").is_err());
 }
+
+#[tokio::test]
+async fn auth_loopback_invalid_state_probe_does_not_abort_login() {
+    let portal_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let portal_port = portal_listener.local_addr().unwrap().port();
+    let portal_url = format!("http://127.0.0.1:{portal_port}");
+
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = portal_listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf).await;
+            let body = serde_json::json!({
+                "user": {
+                    "id": "u1",
+                    "name": "PlayerOne",
+                    "minecraftUuid": "11111111222233334444555566667777",
+                    "minecraftUsername": "PlayerOne",
+                    "isAdmin": false,
+                    "isTech": false,
+                    "roles": ["member"],
+                    "allowedChannels": ["stable"]
+                },
+                "token": "exchanged-jwt",
+                "refreshToken": "exchanged-refresh"
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let opener: BrowserOpener = Arc::new(|raw_url: &str| {
+        let u = url::Url::parse(raw_url).unwrap();
+        let params: std::collections::HashMap<String, String> =
+            u.query_pairs().into_owned().collect();
+        let port: u16 = params.get("port").unwrap().parse().unwrap();
+        let state = params.get("state").unwrap().clone();
+
+        Box::pin(async move {
+            let client = reqwest::Client::new();
+            let r_bad = client
+                .get(format!(
+                    "http://127.0.0.1:{port}/callback?code=evil&state=wrong-state"
+                ))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r_bad.status().as_u16(), 400);
+
+            let r_ok = client
+                .get(format!(
+                    "http://127.0.0.1:{port}/callback?code=good-code&state={state}"
+                ))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r_ok.status().as_u16(), 200);
+            Ok(())
+        })
+    });
+
+    let auth = LauncherAuth::with_browser_opener(opener);
+    let res = auth.login(&portal_url).await.unwrap();
+    assert_eq!(res.token, "exchanged-jwt");
+}

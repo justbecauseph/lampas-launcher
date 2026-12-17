@@ -23,7 +23,7 @@ pub fn parse_server_status(bytes: &[u8]) -> Result<ServerStatus> {
 }
 
 pub struct ServerStatusClient {
-    timeout: Duration,
+    client: reqwest::Client,
 }
 
 impl Default for ServerStatusClient {
@@ -34,7 +34,8 @@ impl Default for ServerStatusClient {
 
 impl ServerStatusClient {
     pub fn new(timeout: Duration) -> Self {
-        Self { timeout }
+        let client = build_no_redirect_client(timeout).expect("server status HTTP client");
+        Self { client }
     }
 
     pub async fn get_status(&self, portal_url: &str, token: &str) -> Result<ServerStatus> {
@@ -43,8 +44,8 @@ impl ServerStatusClient {
             bail!("Portal session is not available");
         }
         let url = format!("{canonical}/api/v1/server/status");
-        let client = build_no_redirect_client(self.timeout)?;
-        let resp = client
+        let resp = self
+            .client
             .get(&url)
             .header("Accept", "application/json")
             .header("Authorization", format!("Bearer {token}"))

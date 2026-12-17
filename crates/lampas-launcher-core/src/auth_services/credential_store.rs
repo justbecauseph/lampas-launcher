@@ -143,13 +143,14 @@ fn dpapi_protect(plaintext: &[u8]) -> Result<Vec<u8>> {
 }
 
 #[cfg(windows)]
-fn ensure_windows_os_crypt_key(user_data_dir: &Path) -> Result<[u8; 32]> {
+fn ensure_windows_os_crypt_key(user_data_dir: &Path) -> Result<Zeroizing<[u8; 32]>> {
     if let Ok(existing) = read_os_crypt_key(user_data_dir) {
-        return Ok(existing);
+        return Ok(Zeroizing::new(existing));
     }
 
-    let key: [u8; 32] = rand::random();
-    let protected = dpapi_protect(&key)?;
+    let mut key = Zeroizing::new([0u8; 32]);
+    rand::rng().fill_bytes(&mut *key);
+    let protected = dpapi_protect(&*key)?;
     let mut prefixed = Vec::with_capacity(5 + protected.len());
     prefixed.extend_from_slice(b"DPAPI");
     prefixed.extend_from_slice(&protected);
@@ -399,9 +400,9 @@ impl CredentialStore {
         {
             let res = (|| -> Result<()> {
                 fs::create_dir_all(&self.user_data_dir)?;
-                let mut key = ensure_windows_os_crypt_key(&self.user_data_dir)?;
-                let cipher_res = Aes256Gcm::new_from_slice(&key);
-                key.zeroize();
+                let key = ensure_windows_os_crypt_key(&self.user_data_dir)?;
+                let cipher_res = Aes256Gcm::new_from_slice(&*key);
+                drop(key);
                 let cipher = cipher_res.map_err(|e| anyhow!("AES key error: {e}"))?;
                 let nonce_bytes: [u8; 12] = rand::random();
                 let nonce = Nonce::from_slice(&nonce_bytes);

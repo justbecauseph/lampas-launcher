@@ -149,6 +149,7 @@ async fn bench_sync_and_repair(bench_root: &Path) -> Result<(f64, f64)> {
     };
     let manifest = ClientManifest {
         schema_version: Some(2),
+        protocol: Some(3),
         pack: "Lampas 2".to_string(),
         version: "2.0.0".to_string(),
         minecraft: Some("26.2".to_string()),
@@ -174,6 +175,9 @@ async fn bench_sync_and_repair(bench_root: &Path) -> Result<(f64, f64)> {
             full_repair: false,
             disabled_mod_ids: &disabled,
             custom_mod_filenames: &custom,
+            custom_shader_packs: Vec::new(),
+            custom_resource_packs: Vec::new(),
+            defer_clear_integrity_hold: false,
             progress_cb: None,
         },
     )
@@ -191,6 +195,9 @@ async fn bench_sync_and_repair(bench_root: &Path) -> Result<(f64, f64)> {
             full_repair: true,
             disabled_mod_ids: &disabled,
             custom_mod_filenames: &custom,
+            custom_shader_packs: Vec::new(),
+            custom_resource_packs: Vec::new(),
+            defer_clear_integrity_hold: false,
             progress_cb: None,
         },
     )
@@ -267,6 +274,7 @@ fn bench_catalog_search() -> Result<f64> {
         .collect();
     let manifest = ClientManifest {
         schema_version: Some(2),
+        protocol: None,
         pack: "Lampas 2".to_string(),
         version: "2.0.0".to_string(),
         minecraft: None,
