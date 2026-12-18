@@ -664,39 +664,8 @@ impl LauncherService {
 
     pub fn get_mod_catalog(&self) -> Vec<ModCatalogEntry> {
         let cfg = ConfigManager::get();
-        let disabled: HashSet<String> = cfg
-            .disabled_client_mods
-            .clone()
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
-        let custom = cfg.custom_client_mods.clone().unwrap_or_default();
         let guard = self.cached_manifest.lock().unwrap();
-        if let Some(ref m) = *guard {
-            build_mod_catalog(m, &disabled, &custom)
-                .into_iter()
-                .map(|i| i.entry)
-                .collect()
-        } else {
-            custom
-                .into_iter()
-                .map(|cm| ModCatalogEntry {
-                    id: format!("custom:{}", cm.filename),
-                    name: Some(cm.filename.clone()),
-                    filename: Some(cm.filename),
-                    description: None,
-                    side: crate::types::ModSide::Client,
-                    categories: None,
-                    source: crate::types::ModSource::Custom,
-                    kind: Some(crate::types::ModKind::Mod),
-                    enabled: cm.enabled,
-                    can_disable: true,
-                    size: Some(cm.size),
-                    icon_url: None,
-                    source_url: None,
-                })
-                .collect()
-        }
+        build_catalog_for_config(&cfg, guard.as_ref())
     }
 
     async fn portal_get_bytes(
@@ -1023,26 +992,11 @@ impl LauncherService {
             Some("Toggling mod".to_string()),
         )?;
         let mut cfg = ConfigManager::get();
-        if let Some(fname) = id_or_filename.strip_prefix("custom:") {
-            ClientModManager::set_enabled(&mut cfg, fname, enabled)?;
-        } else {
-            let catalog = self.get_mod_catalog();
-            let found = catalog.into_iter().find(|m| m.id == id_or_filename);
-            if let Some(m) = found {
-                if m.source == crate::types::ModSource::Custom {
-                    if let Some(fname) = m.filename {
-                        ClientModManager::set_enabled(&mut cfg, &fname, enabled)?;
-                    }
-                } else {
-                    ClientModManager::set_official_enabled(&mut cfg, &m.id, enabled);
-                }
-            } else {
-                ClientModManager::set_official_enabled(&mut cfg, id_or_filename, enabled);
-            }
-        }
+        let manifest = self.cached_manifest.lock().unwrap().clone();
+        apply_mod_toggle(&mut cfg, manifest.as_ref(), id_or_filename, enabled)?;
         ConfigManager::save(&cfg)?;
         self.invalidate_mod_catalog_cache();
-        Ok(self.get_mod_catalog())
+        Ok(build_catalog_for_config(&cfg, manifest.as_ref()))
     }
 
     pub fn add_custom_mods(&self, paths: &[PathBuf]) -> Result<Vec<ModCatalogEntry>> {
@@ -1598,6 +1552,79 @@ impl LauncherService {
     }
 }
 
+fn build_catalog_for_config(
+    cfg: &crate::types::LauncherConfig,
+    manifest: Option<&ClientManifest>,
+) -> Vec<ModCatalogEntry> {
+    let disabled: HashSet<String> = cfg
+        .disabled_client_mods
+        .clone()
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let custom = cfg.custom_client_mods.clone().unwrap_or_default();
+    if let Some(m) = manifest {
+        build_mod_catalog(m, &disabled, &custom)
+            .into_iter()
+            .map(|i| i.entry)
+            .collect()
+    } else {
+        custom
+            .into_iter()
+            .map(|cm| ModCatalogEntry {
+                id: format!("custom:{}", cm.filename),
+                name: Some(cm.filename.clone()),
+                filename: Some(cm.filename),
+                description: None,
+                side: crate::types::ModSide::Client,
+                categories: None,
+                source: crate::types::ModSource::Custom,
+                kind: Some(crate::types::ModKind::Mod),
+                enabled: cm.enabled,
+                can_disable: true,
+                size: Some(cm.size),
+                icon_url: None,
+                source_url: None,
+            })
+            .collect()
+    }
+}
+
+fn apply_mod_toggle(
+    cfg: &mut crate::types::LauncherConfig,
+    manifest: Option<&ClientManifest>,
+    id_or_filename: &str,
+    enabled: bool,
+) -> Result<()> {
+    if let Some(fname) = id_or_filename.strip_prefix("custom:") {
+        ClientModManager::set_enabled(cfg, fname, enabled)?;
+        return Ok(());
+    }
+
+    let catalog = build_catalog_for_config(cfg, manifest);
+    match catalog.into_iter().find(|m| m.id == id_or_filename) {
+        Some(m) if m.source == crate::types::ModSource::Custom => {
+            let fname = m
+                .filename
+                .ok_or_else(|| anyhow::anyhow!("Custom mod '{}' is missing a filename.", m.id))?;
+            ClientModManager::set_enabled(cfg, &fname, enabled)?;
+        }
+        Some(m) => {
+            if !enabled && !m.can_disable {
+                bail!("This mod is required and can't be turned off.");
+            }
+            ClientModManager::set_official_enabled(cfg, &m.id, enabled);
+        }
+        None => {
+            if !enabled {
+                bail!("Couldn't check the pack's mod list. Press Check files, then try again.");
+            }
+            ClientModManager::set_official_enabled(cfg, id_or_filename, enabled);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1698,5 +1725,151 @@ mod tests {
         assert_eq!(guard.back().unwrap().message, "line-1004");
         assert_eq!(seq.load(Ordering::Acquire), 1005);
         assert_eq!(*dropped.lock().unwrap(), 5);
+    }
+
+    #[test]
+    fn apply_mod_toggle_handles_official_optional_required_and_custom_mods() {
+        use crate::sync_storage::ManifestModEntry;
+        use crate::types::{CustomClientMod, ModSide};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mods_dir = dir.path().join("mods");
+        std::fs::create_dir_all(&mods_dir).unwrap();
+        let custom_jar = mods_dir.join("my-custom.jar");
+        let custom_disabled = mods_dir.join("my-custom.jar.disabled");
+        std::fs::write(&custom_jar, b"fake-jar").unwrap();
+
+        let mut cfg = default_config();
+        cfg.game_dir = dir.path().to_string_lossy().to_string();
+        cfg.custom_client_mods = Some(vec![CustomClientMod {
+            filename: "my-custom.jar".to_string(),
+            enabled: true,
+            added_at: "2026-12-18T00:00:00Z".to_string(),
+            size: 8,
+        }]);
+
+        let manifest = ClientManifest {
+            schema_version: Some(2),
+            protocol: Some(3),
+            pack: "Lampas 2".to_string(),
+            version: "2.7.24".to_string(),
+            minecraft: Some("26.2".to_string()),
+            loader: None,
+            files: Vec::new(),
+            mods: vec![
+                ManifestModEntry {
+                    id: "emf".to_string(),
+                    name: Some("EMF".to_string()),
+                    filename: Some("entity-model-features-2.4.jar".to_string()),
+                    description: None,
+                    side: Some(ModSide::Client),
+                    categories: None,
+                    kind: None,
+                    optional: None,
+                    size: Some(1024),
+                    icon_url: None,
+                    source_url: None,
+                },
+                ManifestModEntry {
+                    id: "iris".to_string(),
+                    name: Some("Iris".to_string()),
+                    filename: Some("iris-1.8.jar".to_string()),
+                    description: None,
+                    side: Some(ModSide::Client),
+                    categories: None,
+                    kind: None,
+                    optional: Some(true),
+                    size: Some(2048),
+                    icon_url: None,
+                    source_url: None,
+                },
+                ManifestModEntry {
+                    id: "yggdrasil-client".to_string(),
+                    name: Some("Yggdrasil Client".to_string()),
+                    filename: Some("yggdrasil-client.jar".to_string()),
+                    description: None,
+                    side: Some(ModSide::Client),
+                    categories: None,
+                    kind: None,
+                    optional: Some(false),
+                    size: Some(4096),
+                    icon_url: None,
+                    source_url: None,
+                },
+                ManifestModEntry {
+                    id: "alina".to_string(),
+                    name: Some("Alina".to_string()),
+                    filename: Some("alina.jar".to_string()),
+                    description: None,
+                    side: Some(ModSide::Both),
+                    categories: None,
+                    kind: None,
+                    optional: None,
+                    size: Some(4096),
+                    icon_url: None,
+                    source_url: None,
+                },
+            ],
+            config_patches: Vec::new(),
+        };
+
+        // Disable and re-enable official optional mod (omitted optional + side=client)
+        apply_mod_toggle(&mut cfg, Some(&manifest), "emf", false).unwrap();
+        assert_eq!(
+            cfg.disabled_client_mods.as_deref(),
+            Some(&["emf".to_string()][..])
+        );
+        let cat = build_catalog_for_config(&cfg, Some(&manifest));
+        assert!(!cat.iter().find(|m| m.id == "emf").unwrap().enabled);
+
+        apply_mod_toggle(&mut cfg, Some(&manifest), "emf", true).unwrap();
+        assert_eq!(cfg.disabled_client_mods.as_deref(), Some(&[][..]));
+
+        // Explicit optional: true on client mod
+        apply_mod_toggle(&mut cfg, Some(&manifest), "iris", false).unwrap();
+        assert_eq!(
+            cfg.disabled_client_mods.as_deref(),
+            Some(&["iris".to_string()][..])
+        );
+
+        // Required official mods (side=both and side=client with optional=false) are rejected
+        let err_both = apply_mod_toggle(&mut cfg, Some(&manifest), "alina", false).unwrap_err();
+        assert!(err_both.to_string().contains("required"));
+        let err_req_client =
+            apply_mod_toggle(&mut cfg, Some(&manifest), "yggdrasil-client", false).unwrap_err();
+        assert!(err_req_client.to_string().contains("required"));
+        assert_eq!(
+            cfg.disabled_client_mods.as_deref(),
+            Some(&["iris".to_string()][..])
+        );
+
+        // Unknown official mod or uncached manifest cannot be disabled
+        let err_unknown =
+            apply_mod_toggle(&mut cfg, Some(&manifest), "does-not-exist", false).unwrap_err();
+        assert!(err_unknown.to_string().contains("mod list"));
+        let err_no_manifest = apply_mod_toggle(&mut cfg, None, "emf", false).unwrap_err();
+        assert!(err_no_manifest.to_string().contains("mod list"));
+
+        // Re-enabling a stale ID removes it cleanly
+        cfg.disabled_client_mods = Some(vec!["stale-mod".to_string()]);
+        apply_mod_toggle(&mut cfg, Some(&manifest), "stale-mod", true).unwrap();
+        assert_eq!(cfg.disabled_client_mods.as_deref(), Some(&[][..]));
+
+        // Custom mod toggles rename on disk and never touch disabled_client_mods
+        apply_mod_toggle(&mut cfg, Some(&manifest), "custom:my-custom.jar", false).unwrap();
+        assert!(!custom_jar.exists());
+        assert!(custom_disabled.exists());
+        assert!(!cfg.custom_client_mods.as_ref().unwrap()[0].enabled);
+        assert_eq!(cfg.disabled_client_mods.as_deref(), Some(&[][..]));
+
+        apply_mod_toggle(&mut cfg, Some(&manifest), "custom:my-custom.jar", true).unwrap();
+        assert!(custom_jar.exists());
+        assert!(!custom_disabled.exists());
+        assert!(cfg.custom_client_mods.as_ref().unwrap()[0].enabled);
+        assert_eq!(cfg.disabled_client_mods.as_deref(), Some(&[][..]));
+
+        // Unknown custom mod returns error and does not fall through to set_official_enabled
+        assert!(apply_mod_toggle(&mut cfg, Some(&manifest), "custom:missing.jar", false).is_err());
+        assert_eq!(cfg.disabled_client_mods.as_deref(), Some(&[][..]));
     }
 }

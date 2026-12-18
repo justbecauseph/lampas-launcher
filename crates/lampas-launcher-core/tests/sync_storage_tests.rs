@@ -1457,3 +1457,283 @@ async fn directory_move_succeeds_cleanly_when_source_does_not_exist() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn build_mod_catalog_classifies_optional_and_required_mods() {
+    use lampas_launcher_core::sync_storage::is_optional_manifest_mod;
+    use lampas_launcher_core::types::ModSide;
+
+    let make_mod = |id: &str, side: Option<ModSide>, optional: Option<bool>| ManifestModEntry {
+        id: id.to_string(),
+        name: Some(id.to_string()),
+        filename: Some(format!("{id}.jar")),
+        description: None,
+        side,
+        categories: None,
+        kind: None,
+        optional,
+        size: Some(1024),
+        icon_url: None,
+        source_url: None,
+    };
+
+    let legacy_client = make_mod("legacy-client", Some(ModSide::Client), None);
+    let legacy_both = make_mod("legacy-both", Some(ModSide::Both), None);
+    let legacy_server = make_mod("legacy-server", Some(ModSide::Server), None);
+    let legacy_none = make_mod("legacy-none", None, None);
+    let explicit_opt_client = make_mod("explicit-opt-client", Some(ModSide::Client), Some(true));
+    let explicit_req_client = make_mod("explicit-req-client", Some(ModSide::Client), Some(false));
+    let invalid_opt_both = make_mod("invalid-opt-both", Some(ModSide::Both), Some(true));
+    let invalid_opt_server = make_mod("invalid-opt-server", Some(ModSide::Server), Some(true));
+    let invalid_opt_none = make_mod("invalid-opt-none", None, Some(true));
+
+    assert!(is_optional_manifest_mod(&legacy_client));
+    assert!(!is_optional_manifest_mod(&legacy_both));
+    assert!(!is_optional_manifest_mod(&legacy_server));
+    assert!(!is_optional_manifest_mod(&legacy_none));
+    assert!(is_optional_manifest_mod(&explicit_opt_client));
+    assert!(!is_optional_manifest_mod(&explicit_req_client));
+    assert!(!is_optional_manifest_mod(&invalid_opt_both));
+    assert!(!is_optional_manifest_mod(&invalid_opt_server));
+    assert!(!is_optional_manifest_mod(&invalid_opt_none));
+
+    let manifest = ClientManifest {
+        schema_version: Some(2),
+        protocol: Some(3),
+        pack: "Lampas 2".to_string(),
+        version: "2.7.24".to_string(),
+        minecraft: Some("26.2".to_string()),
+        loader: None,
+        files: Vec::new(),
+        mods: vec![
+            legacy_client,
+            legacy_both,
+            legacy_server,
+            legacy_none,
+            explicit_opt_client,
+            explicit_req_client,
+            invalid_opt_both,
+            invalid_opt_server,
+            invalid_opt_none,
+        ],
+        config_patches: Vec::new(),
+    };
+
+    let disabled: HashSet<String> = [
+        "legacy-client",
+        "legacy-both",
+        "explicit-opt-client",
+        "explicit-req-client",
+        "invalid-opt-both",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+
+    let catalog = build_mod_catalog(&manifest, &disabled, &[]);
+    let by_id = |id: &str| {
+        catalog
+            .iter()
+            .find(|item| item.entry.id == id)
+            .map(|item| &item.entry)
+            .unwrap()
+    };
+
+    assert!(by_id("legacy-client").can_disable);
+    assert!(!by_id("legacy-client").enabled);
+
+    assert!(!by_id("legacy-both").can_disable);
+    assert!(by_id("legacy-both").enabled);
+
+    assert!(!by_id("legacy-server").can_disable);
+    assert!(!by_id("legacy-none").can_disable);
+
+    assert!(by_id("explicit-opt-client").can_disable);
+    assert!(!by_id("explicit-opt-client").enabled);
+
+    assert!(!by_id("explicit-req-client").can_disable);
+    assert!(by_id("explicit-req-client").enabled);
+
+    assert!(!by_id("invalid-opt-both").can_disable);
+    assert!(by_id("invalid-opt-both").enabled);
+
+    assert!(!by_id("invalid-opt-server").can_disable);
+    assert!(!by_id("invalid-opt-none").can_disable);
+}
+
+#[tokio::test]
+async fn sync_pack_omits_disabled_client_mod_without_optional_field_and_keeps_required_client_mod()
+{
+    use lampas_launcher_core::types::ModSide;
+
+    let root = temp_dir("sync-legacy-client-opt");
+    let game_dir = root.join("game");
+    fs::create_dir_all(&game_dir).unwrap();
+
+    let both_bytes = b"both-mod-jar".to_vec();
+    let both_hash = sha256_hex(&both_bytes);
+    let legacy_opt_bytes = b"legacy-client-mod-jar".to_vec();
+    let legacy_opt_hash = sha256_hex(&legacy_opt_bytes);
+    let req_client_bytes = b"required-client-mod-jar".to_vec();
+    let req_client_hash = sha256_hex(&req_client_bytes);
+
+    let both_c = both_bytes.clone();
+    let legacy_c = legacy_opt_bytes.clone();
+    let req_c = req_client_bytes.clone();
+    let (base_url, server) = spawn_mock_http(move |path| match path.as_str() {
+        "/blobs/both" => (200, both_c.clone()),
+        "/blobs/legacy-opt" => (200, legacy_c.clone()),
+        "/blobs/req-client" => (200, req_c.clone()),
+        _ => (404, Vec::new()),
+    })
+    .await;
+
+    let release = ReleaseDescriptor {
+        minecraft: "26.2".to_string(),
+        loader: LoaderSpec {
+            loader_type: "fabric".to_string(),
+            version: "0.20.1".to_string(),
+        },
+        schema_version: 1,
+        pack: "Lampas 2".to_string(),
+        version: "2.7.24".to_string(),
+        minimum_launcher_version: "1.9.0".to_string(),
+        protocol: 3,
+        git_commit: None,
+        created: "2026-12-18T00:00:00.000Z".to_string(),
+        client_manifest: "/api/v1/releases/2.7.24/client-manifest".to_string(),
+        server_manifest: "/api/v1/releases/2.7.24/server-manifest".to_string(),
+        total_mods: Some(3),
+        total_files: Some(3),
+        launch: None,
+        sync_generation: None,
+    };
+
+    let manifest = ClientManifest {
+        schema_version: Some(2),
+        protocol: Some(3),
+        pack: "Lampas 2".to_string(),
+        version: "2.7.24".to_string(),
+        minecraft: Some("26.2".to_string()),
+        loader: Some(release.loader.clone()),
+        files: vec![
+            ManifestFileEntry {
+                path: "mods/both.jar".to_string(),
+                hashes: ManifestFileHashes {
+                    sha256: both_hash,
+                    sha1: None,
+                },
+                size: both_bytes.len() as u64,
+                download: ManifestDownloadInfo {
+                    url: "/blobs/both".to_string(),
+                    provider: Some("lampas".to_string()),
+                },
+                policy: "MANAGED".to_string(),
+                side: None,
+            },
+            ManifestFileEntry {
+                path: "mods/legacy-opt.jar".to_string(),
+                hashes: ManifestFileHashes {
+                    sha256: legacy_opt_hash,
+                    sha1: None,
+                },
+                size: legacy_opt_bytes.len() as u64,
+                download: ManifestDownloadInfo {
+                    url: "/blobs/legacy-opt".to_string(),
+                    provider: Some("lampas".to_string()),
+                },
+                policy: "MANAGED".to_string(),
+                side: None,
+            },
+            ManifestFileEntry {
+                path: "mods/req-client.jar".to_string(),
+                hashes: ManifestFileHashes {
+                    sha256: req_client_hash,
+                    sha1: None,
+                },
+                size: req_client_bytes.len() as u64,
+                download: ManifestDownloadInfo {
+                    url: "/blobs/req-client".to_string(),
+                    provider: Some("lampas".to_string()),
+                },
+                policy: "MANAGED".to_string(),
+                side: None,
+            },
+        ],
+        mods: vec![
+            ManifestModEntry {
+                id: "both-mod".to_string(),
+                name: Some("Both Mod".to_string()),
+                filename: Some("both.jar".to_string()),
+                description: None,
+                side: Some(ModSide::Both),
+                categories: None,
+                kind: None,
+                optional: None,
+                size: Some(both_bytes.len() as u64),
+                icon_url: None,
+                source_url: None,
+            },
+            ManifestModEntry {
+                id: "legacy-client-mod".to_string(),
+                name: Some("Legacy Client Mod".to_string()),
+                filename: Some("legacy-opt.jar".to_string()),
+                description: None,
+                side: Some(ModSide::Client),
+                categories: None,
+                kind: None,
+                optional: None,
+                size: Some(legacy_opt_bytes.len() as u64),
+                icon_url: None,
+                source_url: None,
+            },
+            ManifestModEntry {
+                id: "req-client-mod".to_string(),
+                name: Some("Required Client Mod".to_string()),
+                filename: Some("req-client.jar".to_string()),
+                description: None,
+                side: Some(ModSide::Client),
+                categories: None,
+                kind: None,
+                optional: Some(false),
+                size: Some(req_client_bytes.len() as u64),
+                icon_url: None,
+                source_url: None,
+            },
+        ],
+        config_patches: vec![],
+    };
+
+    let custom_mods = HashSet::new();
+    let disabled: HashSet<String> = ["both-mod", "legacy-client-mod", "req-client-mod"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let client = reqwest::Client::new();
+
+    LauncherSync::sync_pack(
+        &client,
+        SyncOptions {
+            game_dir: &game_dir,
+            release: &release,
+            manifest: &manifest,
+            base_url: &base_url,
+            full_repair: false,
+            disabled_mod_ids: &disabled,
+            custom_mod_filenames: &custom_mods,
+            custom_shader_packs: Vec::new(),
+            custom_resource_packs: Vec::new(),
+            defer_clear_integrity_hold: false,
+            progress_cb: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(game_dir.join("mods/both.jar").exists());
+    assert!(game_dir.join("mods/req-client.jar").exists());
+    assert!(!game_dir.join("mods/legacy-opt.jar").exists());
+
+    server.abort();
+    let _ = fs::remove_dir_all(&root);
+}

@@ -40,6 +40,24 @@ pub enum ModsFilter {
     Category(&'static str),
 }
 
+impl ModsFilter {
+    pub fn matches(&self, m: &ModCatalogEntry) -> bool {
+        match *self {
+            ModsFilter::All => true,
+            ModsFilter::MyMods => m.source == ModSource::Custom,
+            ModsFilter::Shaders => false,
+            ModsFilter::Optional => m.can_disable && m.source == ModSource::Official,
+            ModsFilter::Disabled => !m.enabled,
+            ModsFilter::Required => m.source == ModSource::Official && !m.can_disable,
+            ModsFilter::Category(cat) => m
+                .categories
+                .as_ref()
+                .map(|cats| cats.iter().any(|c| c.eq_ignore_ascii_case(cat)))
+                .unwrap_or(false),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToastKind {
     Info,
@@ -552,20 +570,7 @@ impl LauncherApp {
                 .iter()
                 .enumerate()
                 .filter_map(|(i, m)| {
-                    let matches_filter = match self.mods_filter {
-                        ModsFilter::All => true,
-                        ModsFilter::MyMods => m.source == ModSource::Custom,
-                        ModsFilter::Shaders => false,
-                        ModsFilter::Optional => m.can_disable && m.source == ModSource::Official,
-                        ModsFilter::Disabled => !m.enabled,
-                        ModsFilter::Required => !m.can_disable,
-                        ModsFilter::Category(cat) => m
-                            .categories
-                            .as_ref()
-                            .map(|cats| cats.iter().any(|c| c.eq_ignore_ascii_case(cat)))
-                            .unwrap_or(false),
-                    };
-                    if !matches_filter {
+                    if !self.mods_filter.matches(m) {
                         return None;
                     }
                     if q.is_empty()
@@ -1271,7 +1276,7 @@ impl LauncherApp {
         self.mods_seq += 1;
         let seq = self.mods_seq;
         for m in &mut self.mod_catalog {
-            if m.id == id_or_filename || m.filename.as_deref() == Some(&id_or_filename) {
+            if m.id == id_or_filename {
                 m.enabled = enabled;
             }
         }
@@ -1299,7 +1304,7 @@ impl LauncherApp {
                     }
                     Ok(Err(e)) => {
                         for m in &mut this.mod_catalog {
-                            if m.id == key_done || m.filename.as_deref() == Some(&key_done) {
+                            if m.id == key_done {
                                 m.enabled = !enabled;
                             }
                         }
@@ -1312,7 +1317,7 @@ impl LauncherApp {
                     }
                     Err(e) => {
                         for m in &mut this.mod_catalog {
-                            if m.id == key_done || m.filename.as_deref() == Some(&key_done) {
+                            if m.id == key_done {
                                 m.enabled = !enabled;
                             }
                         }
@@ -2595,4 +2600,113 @@ fn default_diagnostics_save_dir(game_dir: &str) -> PathBuf {
         return fallback;
     }
     PathBuf::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_entry(
+        id: &str,
+        source: ModSource,
+        kind: Option<ModKind>,
+        can_disable: bool,
+        enabled: bool,
+        categories: Option<Vec<&str>>,
+    ) -> ModCatalogEntry {
+        ModCatalogEntry {
+            id: id.to_string(),
+            name: Some(id.to_string()),
+            filename: Some(format!("{id}.jar")),
+            description: None,
+            side: if can_disable || source == ModSource::Custom {
+                ModSide::Client
+            } else {
+                ModSide::Both
+            },
+            categories: categories.map(|v| v.into_iter().map(String::from).collect()),
+            source,
+            kind,
+            enabled,
+            can_disable,
+            size: Some(1024),
+            icon_url: None,
+            source_url: None,
+        }
+    }
+
+    #[test]
+    fn mods_filter_matches_optional_required_disabled_and_excludes_custom_shaders_from_required() {
+        let opt_on = make_entry(
+            "emf",
+            ModSource::Official,
+            Some(ModKind::Mod),
+            true,
+            true,
+            Some(vec!["Decoration"]),
+        );
+        let opt_off = make_entry(
+            "iris",
+            ModSource::Official,
+            Some(ModKind::Mod),
+            true,
+            false,
+            Some(vec!["Optimization"]),
+        );
+        let req_official = make_entry(
+            "alina",
+            ModSource::Official,
+            Some(ModKind::Mod),
+            false,
+            true,
+            Some(vec!["Adventure"]),
+        );
+        let custom_mod = make_entry(
+            "custom:my-mod.jar",
+            ModSource::Custom,
+            Some(ModKind::Mod),
+            true,
+            true,
+            None,
+        );
+        let custom_mod_off = make_entry(
+            "custom:off-mod.jar",
+            ModSource::Custom,
+            Some(ModKind::Mod),
+            true,
+            false,
+            None,
+        );
+        let custom_shader = make_entry(
+            "shader:Complementary.zip",
+            ModSource::Custom,
+            Some(ModKind::Shaderpack),
+            false,
+            true,
+            None,
+        );
+
+        assert!(ModsFilter::Optional.matches(&opt_on));
+        assert!(ModsFilter::Optional.matches(&opt_off));
+        assert!(!ModsFilter::Optional.matches(&req_official));
+        assert!(!ModsFilter::Optional.matches(&custom_mod));
+        assert!(!ModsFilter::Optional.matches(&custom_shader));
+
+        assert!(ModsFilter::Required.matches(&req_official));
+        assert!(!ModsFilter::Required.matches(&opt_on));
+        assert!(!ModsFilter::Required.matches(&opt_off));
+        assert!(!ModsFilter::Required.matches(&custom_mod));
+        assert!(!ModsFilter::Required.matches(&custom_shader));
+
+        assert!(!ModsFilter::Disabled.matches(&opt_on));
+        assert!(ModsFilter::Disabled.matches(&opt_off));
+        assert!(!ModsFilter::Disabled.matches(&req_official));
+        assert!(ModsFilter::Disabled.matches(&custom_mod_off));
+
+        assert!(ModsFilter::MyMods.matches(&custom_mod));
+        assert!(!ModsFilter::MyMods.matches(&opt_on));
+
+        assert!(ModsFilter::Category("decoration").matches(&opt_on));
+        assert!(!ModsFilter::Category("decoration").matches(&req_official));
+    }
 }

@@ -257,6 +257,47 @@ fn metadata_policy_validates_release_manifest_and_state() {
     bad_mod_patch["configPatches"][0]["modId"] = json!("missing-mod");
     assert!(validate_client_manifest(&bad_mod_patch, &release).is_err());
 
+    // manifest.mods[].optional validation (Option 2 contract + backwards compat)
+    let mut valid_optional = manifest_val.clone();
+    valid_optional["mods"] = json!([
+        { "id": "sodium", "side": "client", "optional": true },
+        { "id": "yggdrasil-client", "side": "client", "optional": false },
+        { "id": "legacy-client", "side": "client" },
+        { "id": "alina", "side": "both", "optional": false },
+        { "id": "srv-only", "side": "server", "optional": false }
+    ]);
+    assert!(validate_client_manifest(&valid_optional, &release).is_ok());
+
+    let mut bad_opt_both = manifest_val.clone();
+    bad_opt_both["mods"] = json!([
+        { "id": "sodium", "side": "both", "optional": true }
+    ]);
+    assert!(validate_client_manifest(&bad_opt_both, &release).is_err());
+
+    let mut bad_opt_server = manifest_val.clone();
+    bad_opt_server["mods"] = json!([
+        { "id": "sodium", "side": "server", "optional": true }
+    ]);
+    assert!(validate_client_manifest(&bad_opt_server, &release).is_err());
+
+    let mut bad_opt_no_side = manifest_val.clone();
+    bad_opt_no_side["mods"] = json!([
+        { "id": "sodium", "optional": true }
+    ]);
+    assert!(validate_client_manifest(&bad_opt_no_side, &release).is_err());
+
+    let mut bad_opt_type = manifest_val.clone();
+    bad_opt_type["mods"] = json!([
+        { "id": "sodium", "side": "client", "optional": "yes" }
+    ]);
+    assert!(validate_client_manifest(&bad_opt_type, &release).is_err());
+
+    let mut bad_side = manifest_val.clone();
+    bad_side["mods"] = json!([
+        { "id": "sodium", "side": "unknown" }
+    ]);
+    assert!(validate_client_manifest(&bad_side, &release).is_err());
+
     let state_val = json!({
         "pack": "Lampas 2",
         "version": "2.6.92",

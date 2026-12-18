@@ -572,7 +572,7 @@ fn render_mod_slot(
                 "Part of the Lampas pack.".to_string()
             }
         });
-    let toggle_key = m.filename.clone().unwrap_or_else(|| m.id.clone());
+    let toggle_key = m.id.clone();
     let next_enabled = !m.enabled;
     let fname_rm = m.filename.clone().unwrap_or_default();
     let cats = m

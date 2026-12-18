@@ -116,6 +116,10 @@ pub struct CatalogSearchItem {
     pub search_key: String,
 }
 
+pub fn is_optional_manifest_mod(m: &ManifestModEntry) -> bool {
+    m.side == Some(ModSide::Client) && m.optional.unwrap_or(true)
+}
+
 pub fn build_mod_catalog(
     manifest: &ClientManifest,
     disabled_mod_ids: &HashSet<String>,
@@ -123,7 +127,7 @@ pub fn build_mod_catalog(
 ) -> Vec<CatalogSearchItem> {
     let mut items = Vec::with_capacity(manifest.mods.len() + custom_mods.len());
     for m in &manifest.mods {
-        let can_disable = m.optional.unwrap_or(false);
+        let can_disable = is_optional_manifest_mod(m);
         let enabled = !(can_disable && disabled_mod_ids.contains(&m.id));
         let entry = ModCatalogEntry {
             id: m.id.clone(),
@@ -402,10 +406,7 @@ impl LauncherSync {
         let mut validated_disabled_ids: HashSet<String> = HashSet::new();
         let mut disabled_filenames: HashSet<String> = HashSet::new();
         for m in &opts.manifest.mods {
-            if m.optional.unwrap_or(false)
-                && m.side == Some(ModSide::Client)
-                && opts.disabled_mod_ids.contains(&m.id)
-            {
+            if is_optional_manifest_mod(m) && opts.disabled_mod_ids.contains(&m.id) {
                 validated_disabled_ids.insert(m.id.clone());
                 if let Some(filename) = &m.filename {
                     disabled_filenames.insert(path_key(filename));

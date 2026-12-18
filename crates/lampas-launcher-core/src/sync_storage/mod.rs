@@ -22,7 +22,7 @@ pub use game_files_removal::{
 pub use sync_engine::{
     CatalogSearchItem, ClientManifest, LauncherSync, MAX_SUPPORTED_PROTOCOL, ManifestDownloadInfo,
     ManifestFileEntry, ManifestFileHashes, ManifestModEntry, SyncOptions, build_mod_catalog,
-    canonicalize_rel_path, get_installed_runtime, is_preserved_seed_file, is_protected_player_data,
-    search_mod_catalog,
+    canonicalize_rel_path, get_installed_runtime, is_optional_manifest_mod, is_preserved_seed_file,
+    is_protected_player_data, search_mod_catalog,
 };
 pub use sync_safety::{SyncBlockReason, SyncSafety, SyncSafetyRecord};

@@ -485,6 +485,7 @@ pub fn validate_client_manifest(
                 "iconUrl",
                 "categories",
                 "sourceUrl",
+                "optional",
             ],
             &ctx,
         )?;
@@ -493,6 +494,26 @@ pub fn validate_client_manifest(
             &format!("{ctx}.id"),
             MAX_ID,
         )?;
+        let side = match obj.get("side") {
+            Some(v) => {
+                let s = string_value(v, &format!("{ctx}.side"), 32)?;
+                if !matches!(s, "client" | "server" | "both") {
+                    return fail(format!("{ctx}.side has unsupported value '{s}'."));
+                }
+                Some(s)
+            }
+            None => None,
+        };
+        if let Some(opt_val) = obj.get("optional") {
+            let Some(is_optional) = opt_val.as_bool() else {
+                return fail(format!("{ctx}.optional must be a boolean."));
+            };
+            if is_optional && side != Some("client") {
+                return fail(format!(
+                    "{ctx}.optional may only be true when side is 'client'."
+                ));
+            }
+        }
         mod_ids.insert(id.to_string());
     }
 
