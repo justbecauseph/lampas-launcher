@@ -3018,7 +3018,7 @@ dependencies = [
 
 [[package]]
 name = "lampas-launcher-cli"
-version = "1.15.0"
+version = "1.16.0"
 dependencies = [
  "anyhow",
  "lampas-launcher-core",
@@ -3029,7 +3029,7 @@ dependencies = [
 
 [[package]]
 name = "lampas-launcher-core"
-version = "1.15.0"
+version = "1.16.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -3059,7 +3059,7 @@ dependencies = [
 
 [[package]]
 name = "lampas-launcher-gpui"
-version = "1.15.0"
+version = "1.16.0"
 dependencies = [
  "anyhow",
  "async-channel",

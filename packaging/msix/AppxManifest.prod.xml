@@ -7,7 +7,7 @@
   <Identity
     Name="59450PUPProgGuild.LampasLauncher"
     Publisher="CN=4930FAFD-2456-4E8B-BED5-C5CC9A2E0575"
-    Version="1.15.0.0"
+    Version="1.16.0.0"
     ProcessorArchitecture="x64" />
   <Properties>
     <DisplayName>Lampas Launcher</DisplayName>
