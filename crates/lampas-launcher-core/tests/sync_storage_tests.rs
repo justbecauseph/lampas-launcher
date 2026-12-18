@@ -538,7 +538,7 @@ async fn directory_move_cross_drive_and_recovery_cases() {
     // Store build validation blocks APPDATA
     if let Some(appdata) = std::env::var_os("APPDATA") {
         let app_target = PathBuf::from(appdata).join(".minecraft-lampas-test");
-        let v = GameDirectoryManager::validate_target(&app_target, &source, true);
+        let v = GameDirectoryManager::validate_target(&app_target, Some(&source), true);
         assert!(!v.valid);
     }
 

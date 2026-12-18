@@ -285,8 +285,33 @@ impl GameDirectoryManager {
 
     pub fn validate_target(
         target: &Path,
-        current_source: &Path,
+        current_source: Option<&Path>,
         is_store_build: bool,
+    ) -> DirectoryValidationResult {
+        let appdata = std::env::var_os("APPDATA").map(PathBuf::from);
+        let localappdata = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        let pkg_cache = if is_store_build {
+            platform_win::get_store_package_cache_dir()
+        } else {
+            None
+        };
+        Self::validate_target_with_roots(
+            target,
+            current_source,
+            is_store_build,
+            appdata.as_deref(),
+            localappdata.as_deref(),
+            pkg_cache.as_deref(),
+        )
+    }
+
+    fn validate_target_with_roots(
+        target: &Path,
+        current_source: Option<&Path>,
+        is_store_build: bool,
+        appdata: Option<&Path>,
+        localappdata: Option<&Path>,
+        pkg_cache: Option<&Path>,
     ) -> DirectoryValidationResult {
         if target.as_os_str().is_empty() || !target.is_absolute() {
             return DirectoryValidationResult {
@@ -301,39 +326,64 @@ impl GameDirectoryManager {
             };
         }
         let t_key = normalize_path_key(target);
-        let s_key = normalize_path_key(current_source);
-        if t_key == s_key {
-            return DirectoryValidationResult {
-                valid: false,
-                reason: Some("Target folder is already the active game folder".to_string()),
-            };
-        }
-        if t_key.starts_with(&format!("{s_key}/")) || s_key.starts_with(&format!("{t_key}/")) {
-            return DirectoryValidationResult {
-                valid: false,
-                reason: Some("Target and source folders cannot overlap".to_string()),
-            };
+        if let Some(current_source) = current_source {
+            let s_key = normalize_path_key(current_source);
+            if t_key == s_key {
+                return DirectoryValidationResult {
+                    valid: false,
+                    reason: Some("Target folder is already the active game folder".to_string()),
+                };
+            }
+            if t_key.starts_with(&format!("{s_key}/")) || s_key.starts_with(&format!("{t_key}/")) {
+                return DirectoryValidationResult {
+                    valid: false,
+                    reason: Some("Target and source folders cannot overlap".to_string()),
+                };
+            }
         }
 
         if is_store_build {
-            let appdata = std::env::var_os("APPDATA").map(PathBuf::from);
-            let localappdata = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-            let pkg_cache = platform_win::get_store_package_cache_dir();
-            let in_pkg = pkg_cache
-                .as_ref()
-                .and_then(|c| c.parent())
-                .is_some_and(|pkg_root| t_key.starts_with(&normalize_path_key(pkg_root)));
+            let in_pkg = pkg_cache.and_then(|c| c.parent()).is_some_and(|pkg_root| {
+                let p_key = normalize_path_key(pkg_root);
+                t_key == p_key || t_key.starts_with(&format!("{p_key}/"))
+            });
             if !in_pkg {
                 for root in [appdata, localappdata].into_iter().flatten() {
-                    let r_key = normalize_path_key(&root);
-                    if t_key == r_key || t_key.starts_with(&format!("{r_key}/")) {
+                    let r_key = normalize_path_key(root);
+                    if t_key == r_key {
                         return DirectoryValidationResult {
                             valid: false,
                             reason: Some(
-                                "Microsoft Store builds cannot move the game folder into AppData"
+                                "Microsoft Store builds cannot use AppData as the game folder"
                                     .to_string(),
                             ),
                         };
+                    }
+                    if t_key.starts_with(&format!("{r_key}/")) {
+                        if current_source.is_some() {
+                            return DirectoryValidationResult {
+                                valid: false,
+                                reason: Some(
+                                    "Microsoft Store builds cannot move the game folder into AppData"
+                                        .to_string(),
+                                ),
+                            };
+                        }
+                        let redirected = platform_win::get_store_redirected_path_with(
+                            target,
+                            pkg_cache,
+                            appdata,
+                            localappdata,
+                        );
+                        if !target.exists() || redirected.is_some_and(|r| r.exists()) {
+                            return DirectoryValidationResult {
+                                valid: false,
+                                reason: Some(
+                                    "This folder is inside AppData. Windows keeps new folders there private to the Store launcher, so Minecraft can't use them. Choose a folder outside AppData, for example on another drive."
+                                        .to_string(),
+                                ),
+                            };
+                        }
                     }
                 }
             }
@@ -352,13 +402,23 @@ impl GameDirectoryManager {
                     reason: Some("Target path exists and is not a directory".to_string()),
                 };
             }
-            if let Ok(mut rd) = fs::read_dir(target)
-                && rd.next().is_some()
-            {
-                return DirectoryValidationResult {
-                    valid: false,
-                    reason: Some("Target directory must be empty".to_string()),
-                };
+            if current_source.is_some() {
+                match fs::read_dir(target) {
+                    Ok(mut rd) => {
+                        if rd.next().is_some() {
+                            return DirectoryValidationResult {
+                                valid: false,
+                                reason: Some("Target directory must be empty".to_string()),
+                            };
+                        }
+                    }
+                    Err(_) => {
+                        return DirectoryValidationResult {
+                            valid: false,
+                            reason: Some("Could not read target directory".to_string()),
+                        };
+                    }
+                }
             }
         }
 
@@ -401,7 +461,7 @@ impl GameDirectoryManager {
             bail!("Directory move blocked by recovery-hold.json");
         }
         let is_store = platform_win::get_store_package_cache_dir().is_some();
-        let val = Self::validate_target(target, source, is_store);
+        let val = Self::validate_target(target, Some(source), is_store);
         if !val.valid {
             bail!(
                 "Invalid move target: {}",
@@ -937,4 +997,166 @@ fn verify_target_completeness(source: &Path, target: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_target_initial_setup_and_move_rules() {
+        let root = tempfile::tempdir().unwrap();
+        let appdata = root.path().join("Roaming");
+        let localappdata = root.path().join("Local");
+        let pkg_root = localappdata.join("Packages").join("59450PUP.Lampas");
+        let pkg_cache = pkg_root.join("LocalCache");
+        fs::create_dir_all(&appdata).unwrap();
+        fs::create_dir_all(&pkg_cache).unwrap();
+
+        // Fresh install accepts a non-existent default path, including Store LocalCache\.minecraft-lampas
+        let store_default = pkg_cache.join(".minecraft-lampas");
+        let res = GameDirectoryManager::validate_target_with_roots(
+            &store_default,
+            None,
+            true,
+            Some(&appdata),
+            Some(&localappdata),
+            Some(&pkg_cache),
+        );
+        assert!(res.valid, "unexpected reason: {:?}", res.reason);
+
+        // Fresh install accepts a non-empty existing directory
+        let existing_non_empty = root.path().join("existing-mc");
+        fs::create_dir_all(&existing_non_empty).unwrap();
+        fs::write(existing_non_empty.join("notes.txt"), b"keep").unwrap();
+        let res = GameDirectoryManager::validate_target_with_roots(
+            &existing_non_empty,
+            None,
+            false,
+            Some(&appdata),
+            Some(&localappdata),
+            None,
+        );
+        assert!(res.valid, "unexpected reason: {:?}", res.reason);
+
+        // Fresh install rejects empty, relative, drive/filesystem root, and regular files
+        let empty = GameDirectoryManager::validate_target(Path::new(""), None, false);
+        assert!(!empty.valid);
+        let rel = GameDirectoryManager::validate_target(Path::new("relative/dir"), None, false);
+        assert!(!rel.valid);
+        #[cfg(windows)]
+        let fs_root = Path::new(r"C:\");
+        #[cfg(not(windows))]
+        let fs_root = Path::new("/");
+        let root_res = GameDirectoryManager::validate_target(fs_root, None, false);
+        assert!(!root_res.valid);
+
+        let file_target = root.path().join("not-a-dir.txt");
+        fs::write(&file_target, b"file").unwrap();
+        let file_res = GameDirectoryManager::validate_target(&file_target, None, false);
+        assert!(!file_res.valid);
+
+        // Store build fresh install rules
+        let new_appdata_dir = appdata.join(".minecraft-lampas");
+        let res = GameDirectoryManager::validate_target_with_roots(
+            &new_appdata_dir,
+            None,
+            true,
+            Some(&appdata),
+            Some(&localappdata),
+            Some(&pkg_cache),
+        );
+        assert!(!res.valid);
+
+        let res_root_appdata = GameDirectoryManager::validate_target_with_roots(
+            &appdata,
+            None,
+            true,
+            Some(&appdata),
+            Some(&localappdata),
+            Some(&pkg_cache),
+        );
+        assert!(!res_root_appdata.valid);
+
+        // Existing non-redirected folder under AppData can be adopted on initial setup
+        fs::create_dir_all(&new_appdata_dir).unwrap();
+        let res_adopt = GameDirectoryManager::validate_target_with_roots(
+            &new_appdata_dir,
+            None,
+            true,
+            Some(&appdata),
+            Some(&localappdata),
+            Some(&pkg_cache),
+        );
+        assert!(res_adopt.valid, "unexpected reason: {:?}", res_adopt.reason);
+
+        // If a Store-redirected copy already exists in LocalCache\Roaming\..., reject adoption
+        let redirected = pkg_cache.join("Roaming").join(".minecraft-lampas");
+        fs::create_dir_all(&redirected).unwrap();
+        let res_redirected = GameDirectoryManager::validate_target_with_roots(
+            &new_appdata_dir,
+            None,
+            true,
+            Some(&appdata),
+            Some(&localappdata),
+            Some(&pkg_cache),
+        );
+        assert!(!res_redirected.valid);
+
+        // Sibling package prefix must not bypass AppData check (Packages\PFN-other)
+        let sibling_pkg = localappdata
+            .join("Packages")
+            .join("59450PUP.Lampas-other")
+            .join("LocalCache")
+            .join(".minecraft-lampas");
+        let res_sibling = GameDirectoryManager::validate_target_with_roots(
+            &sibling_pkg,
+            None,
+            true,
+            Some(&appdata),
+            Some(&localappdata),
+            Some(&pkg_cache),
+        );
+        assert!(!res_sibling.valid);
+
+        // Move rules (current_source = Some)
+        let source = root.path().join("active-game");
+        fs::create_dir_all(&source).unwrap();
+
+        let same = GameDirectoryManager::validate_target(&source, Some(&source), false);
+        assert!(!same.valid);
+        assert_eq!(
+            same.reason.as_deref(),
+            Some("Target folder is already the active game folder")
+        );
+
+        let child = source.join("sub");
+        let overlap_child = GameDirectoryManager::validate_target(&child, Some(&source), false);
+        assert!(!overlap_child.valid);
+        let overlap_parent =
+            GameDirectoryManager::validate_target(root.path(), Some(&source), false);
+        assert!(!overlap_parent.valid);
+
+        let non_empty_move =
+            GameDirectoryManager::validate_target(&existing_non_empty, Some(&source), false);
+        assert!(!non_empty_move.valid);
+        assert_eq!(
+            non_empty_move.reason.as_deref(),
+            Some("Target directory must be empty")
+        );
+
+        let move_appdata = GameDirectoryManager::validate_target_with_roots(
+            &new_appdata_dir,
+            Some(&source),
+            true,
+            Some(&appdata),
+            Some(&localappdata),
+            Some(&pkg_cache),
+        );
+        assert!(!move_appdata.valid);
+        assert_eq!(
+            move_appdata.reason.as_deref(),
+            Some("Microsoft Store builds cannot move the game folder into AppData")
+        );
+    }
 }

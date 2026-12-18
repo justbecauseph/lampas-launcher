@@ -49,7 +49,7 @@ use crate::types::{
     DiagnosticUploadResult, DirectoryMoveProgress, DirectoryMoveResult, DirectoryStatus,
     DirectoryValidationResult, GameFilesRemovalPlanDto, GameFilesRemovalResultDto, GameLogEntry,
     InstalledRuntimeInfo, KnownLocationId, LAUNCHER_VERSION, LaunchBlockReason, LaunchReadiness,
-    LauncherUpdateInfo, MinecraftServerState, ModCatalogEntry, PresenceFreshness,
+    LauncherConfig, LauncherUpdateInfo, MinecraftServerState, ModCatalogEntry, PresenceFreshness,
     ReleaseDescriptor, RendererSettingsDto, RendererUserProfile, ResourcePackListing,
     ServerPlayersInfo, ServerPresenceInfo, ServerStateInfo, ServerStatus, SyncProgress, SyncResult,
     SyncStatus, UpdateSettingsDto, UserProfile,
@@ -487,41 +487,20 @@ impl LauncherService {
 
     pub fn validate_directory(&self, target: &str) -> DirectoryValidationResult {
         let cfg = ConfigManager::get();
-        GameDirectoryManager::validate_target(
-            Path::new(target),
-            Path::new(&cfg.game_dir),
+        validate_directory_for_config(
+            &cfg,
+            target,
             platform_win::get_store_package_cache_dir().is_some(),
         )
     }
 
     pub fn configure_initial_directory(&self, target: &str) -> Result<RendererSettingsDto> {
-        let val = self.validate_directory(target);
-        if !val.valid {
-            bail!(
-                "{}",
-                val.reason
-                    .unwrap_or_else(|| "Invalid game directory".to_string())
-            );
-        }
-        let target_path = Path::new(target);
-        let mut preexisting = Vec::new();
-        if target_path.exists() {
-            for entry in std::fs::read_dir(target_path)? {
-                let entry = entry?;
-                preexisting.push(entry.file_name().to_string_lossy().to_string());
-            }
-            preexisting.sort();
-        } else {
-            std::fs::create_dir_all(target_path)?;
-        }
         let mut cfg = ConfigManager::get();
-        cfg.game_dir = target.to_string();
-        cfg.game_dir_configured = Some(true);
-        cfg.game_dir_preexisting_entries = if preexisting.is_empty() {
-            None
-        } else {
-            Some(preexisting)
-        };
+        apply_initial_directory_config(
+            &mut cfg,
+            target,
+            platform_win::get_store_package_cache_dir().is_some(),
+        )?;
         ConfigManager::save(&cfg)?;
         Ok(ConfigManager::to_renderer_dto(&cfg))
     }
@@ -1625,6 +1604,57 @@ fn apply_mod_toggle(
     Ok(())
 }
 
+fn validate_directory_for_config(
+    cfg: &LauncherConfig,
+    target: &str,
+    is_store_build: bool,
+) -> DirectoryValidationResult {
+    let trimmed = target.trim();
+    let current_source = cfg
+        .game_dir_configured
+        .unwrap_or(false)
+        .then_some(Path::new(cfg.game_dir.as_str()));
+    GameDirectoryManager::validate_target(Path::new(trimmed), current_source, is_store_build)
+}
+
+fn apply_initial_directory_config(
+    cfg: &mut LauncherConfig,
+    target: &str,
+    is_store_build: bool,
+) -> Result<()> {
+    if cfg.game_dir_configured.unwrap_or(false) {
+        bail!("Game directory is already configured; use Move Installation.");
+    }
+    let trimmed = target.trim();
+    let val = GameDirectoryManager::validate_target(Path::new(trimmed), None, is_store_build);
+    if !val.valid {
+        bail!(
+            "{}",
+            val.reason
+                .unwrap_or_else(|| "Invalid game directory".to_string())
+        );
+    }
+    let target_path = Path::new(trimmed);
+    let mut preexisting = Vec::new();
+    if target_path.exists() {
+        for entry in std::fs::read_dir(target_path)? {
+            let entry = entry?;
+            preexisting.push(entry.file_name().to_string_lossy().to_string());
+        }
+        preexisting.sort();
+    } else {
+        std::fs::create_dir_all(target_path)?;
+    }
+    cfg.game_dir = trimmed.to_string();
+    cfg.game_dir_configured = Some(true);
+    cfg.game_dir_preexisting_entries = if preexisting.is_empty() {
+        None
+    } else {
+        Some(preexisting)
+    };
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1871,5 +1901,58 @@ mod tests {
         // Unknown custom mod returns error and does not fall through to set_official_enabled
         assert!(apply_mod_toggle(&mut cfg, Some(&manifest), "custom:missing.jar", false).is_err());
         assert_eq!(cfg.disabled_client_mods.as_deref(), Some(&[][..]));
+    }
+
+    #[test]
+    fn initial_directory_validation_and_configuration_regression() {
+        let root = tempfile::tempdir().unwrap();
+        let default_dir = root.path().join(".minecraft-lampas");
+
+        let mut cfg = default_config();
+        cfg.game_dir = default_dir.to_string_lossy().into_owned();
+        cfg.game_dir_configured = Some(false);
+
+        // Fresh install: validating the pre-filled default path must succeed
+        let val = validate_directory_for_config(&cfg, &cfg.game_dir, false);
+        assert!(val.valid, "unexpected reason: {:?}", val.reason);
+
+        // Applying initial config creates the folder and marks game_dir_configured = Some(true)
+        apply_initial_directory_config(&mut cfg, &default_dir.to_string_lossy(), false).unwrap();
+        assert!(default_dir.is_dir());
+        assert_eq!(cfg.game_dir_configured, Some(true));
+        assert_eq!(cfg.game_dir_preexisting_entries, None);
+
+        // Second call to initial configuration is rejected
+        let second =
+            apply_initial_directory_config(&mut cfg, &default_dir.to_string_lossy(), false);
+        assert!(
+            second
+                .unwrap_err()
+                .to_string()
+                .contains("already configured")
+        );
+
+        // Once configured, validating the active game folder for a move is rejected
+        let after = validate_directory_for_config(&cfg, &cfg.game_dir, false);
+        assert!(!after.valid);
+        assert_eq!(
+            after.reason.as_deref(),
+            Some("Target folder is already the active game folder")
+        );
+
+        // Non-empty existing folder is accepted on first run and records preexisting entries
+        let preexisting_dir = root.path().join("preexisting");
+        std::fs::create_dir_all(&preexisting_dir).unwrap();
+        std::fs::write(preexisting_dir.join("keep.txt"), b"hello").unwrap();
+        let mut cfg2 = default_config();
+        cfg2.game_dir = default_dir.to_string_lossy().into_owned();
+        cfg2.game_dir_configured = Some(false);
+        apply_initial_directory_config(&mut cfg2, &preexisting_dir.to_string_lossy(), false)
+            .unwrap();
+        assert_eq!(cfg2.game_dir_configured, Some(true));
+        assert_eq!(
+            cfg2.game_dir_preexisting_entries,
+            Some(vec!["keep.txt".to_string()])
+        );
     }
 }
