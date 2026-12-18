@@ -222,8 +222,11 @@ pub fn render_console_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> 
                         .border_b_1()
                         .border_color(rgba(HAIRLINE))
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
+                        .gap_x_3()
+                        .gap_y_2()
                         .child(
                             div()
                                 .flex()
@@ -400,6 +403,31 @@ pub fn render_console_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> 
                                     if !pending {
                                         btn.on_click(cx.listener(|this, _, _, cx| {
                                             this.open_known_location(KnownLocationId::LogsDir, cx);
+                                        }))
+                                    } else {
+                                        btn
+                                    }
+                                })
+                                .child({
+                                    let diag_busy = app.actions.is_diagnostics_busy();
+                                    let btn = toolbar_btn(
+                                        "btn-console-diagnostics",
+                                        if app.actions.diagnostics_uploading {
+                                            "Sending…"
+                                        } else if app.actions.diagnostics_exporting {
+                                            "Saving…"
+                                        } else {
+                                            "Send diagnostics"
+                                        },
+                                        if diag_busy {
+                                            ButtonVisual::Busy
+                                        } else {
+                                            ButtonVisual::Enabled
+                                        },
+                                    );
+                                    if !diag_busy {
+                                        btn.on_click(cx.listener(|this, _, _, cx| {
+                                            this.open_diagnostics_modal(cx);
                                         }))
                                     } else {
                                         btn

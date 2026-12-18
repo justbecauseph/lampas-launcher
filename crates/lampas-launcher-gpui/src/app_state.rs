@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{
     AppContext, ClipboardItem, Context, Entity, Image, PathPromptOptions, ScrollHandle,
@@ -15,7 +15,7 @@ use crate::action_guard::{ActionGuard, open_location_key, open_url_key};
 use crate::backend_bridge::LauncherBackend;
 use crate::fonts::FontCheckResult;
 use crate::gpui_tokio::Tokio;
-use crate::utils::format_friendly_error;
+use crate::utils::{format_friendly_error, format_utc_filename_timestamp, sanitize_ui_error};
 use crate::widgets::slider::RamSlider;
 use crate::widgets::text_input::MarahaTextInput;
 use crate::win_metrics::{self, ProcessMemorySample};
@@ -69,6 +69,11 @@ pub enum ActiveModal {
     RemoveFilesConfirm {
         plan: GameFilesRemovalPlanDto,
         reset_settings: bool,
+    },
+    Diagnostics {
+        consent_checked: bool,
+        upload_result: Option<DiagnosticUploadResult>,
+        error: Option<String>,
     },
 }
 
@@ -2229,6 +2234,221 @@ impl LauncherApp {
         .detach();
     }
 
+    pub fn open_diagnostics_modal(&mut self, cx: &mut Context<Self>) {
+        if self.active_modal.is_some() {
+            return;
+        }
+        self.actions.diagnostics_id_copied = false;
+        self.active_modal = Some(ActiveModal::Diagnostics {
+            consent_checked: false,
+            upload_result: None,
+            error: None,
+        });
+        cx.notify();
+    }
+
+    pub fn close_diagnostics_modal(&mut self, cx: &mut Context<Self>) {
+        if self.actions.is_diagnostics_busy() {
+            return;
+        }
+        if matches!(self.active_modal, Some(ActiveModal::Diagnostics { .. })) {
+            self.actions.diagnostics_id_copied = false;
+            self.active_modal = None;
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_diagnostics_consent(&mut self, cx: &mut Context<Self>) {
+        if self.actions.is_diagnostics_busy() {
+            return;
+        }
+        if let Some(ActiveModal::Diagnostics {
+            consent_checked, ..
+        }) = &mut self.active_modal
+        {
+            *consent_checked = !*consent_checked;
+            cx.notify();
+        }
+    }
+
+    pub fn copy_diagnostic_reference_id(&mut self, id: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(id));
+        self.actions.diagnostics_id_copied = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1800))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.actions.diagnostics_id_copied = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn upload_diagnostic_bundle(&mut self, cx: &mut Context<Self>) {
+        let consent_ok = matches!(
+            self.active_modal,
+            Some(ActiveModal::Diagnostics {
+                consent_checked: true,
+                upload_result: None,
+                ..
+            })
+        );
+        if !consent_ok || self.user.is_none() {
+            return;
+        }
+        if !self.actions.try_begin_diagnostics_upload() {
+            return;
+        }
+        if let Some(ActiveModal::Diagnostics { error, .. }) = &mut self.active_modal {
+            *error = None;
+        }
+        cx.notify();
+
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res =
+                Tokio::spawn(cx, async move { backend.upload_diagnostic_bundle().await }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.actions.finish_diagnostics_upload();
+                match res {
+                    Ok(Ok(uploaded)) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(uploaded.id.clone()));
+                        if let Some(ActiveModal::Diagnostics {
+                            upload_result,
+                            error,
+                            ..
+                        }) = &mut this.active_modal
+                        {
+                            *upload_result = Some(uploaded);
+                            *error = None;
+                        }
+                    }
+                    Ok(Err(e)) => {
+                        let msg = sanitize_ui_error(&e.to_string());
+                        if let Some(ActiveModal::Diagnostics { error, .. }) = &mut this.active_modal
+                        {
+                            *error = Some(msg);
+                        }
+                    }
+                    Err(e) => {
+                        let msg = sanitize_ui_error(&e.to_string());
+                        if let Some(ActiveModal::Diagnostics { error, .. }) = &mut this.active_modal
+                        {
+                            *error = Some(msg);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn export_diagnostic_bundle(&mut self, cx: &mut Context<Self>) {
+        if !self.actions.try_begin_diagnostics_export() {
+            return;
+        }
+        if let Some(ActiveModal::Diagnostics { error, .. }) = &mut self.active_modal {
+            *error = None;
+        }
+        cx.notify();
+
+        let save_dir = default_diagnostics_save_dir(&self.settings.game_dir);
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let suggested_name = format!(
+            "lampas-diagnostics-{}.zip",
+            format_utc_filename_timestamp(now_secs)
+        );
+
+        let receiver = cx.prompt_for_new_path(&save_dir, Some(&suggested_name));
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let picked = receiver.await;
+            let dest_path = match picked {
+                Ok(Ok(Some(mut path))) => {
+                    if path.extension().is_none() {
+                        path.set_extension("zip");
+                    }
+                    path
+                }
+                Ok(Ok(None)) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.actions.finish_diagnostics_export();
+                        cx.notify();
+                    });
+                    return;
+                }
+                Ok(Err(e)) => {
+                    let msg = sanitize_ui_error(&e.to_string());
+                    let _ = this.update(cx, |this, cx| {
+                        this.actions.finish_diagnostics_export();
+                        if let Some(ActiveModal::Diagnostics { error, .. }) = &mut this.active_modal
+                        {
+                            *error = Some(msg);
+                        }
+                        cx.notify();
+                    });
+                    return;
+                }
+                Err(e) => {
+                    let msg = sanitize_ui_error(&e.to_string());
+                    let _ = this.update(cx, |this, cx| {
+                        this.actions.finish_diagnostics_export();
+                        if let Some(ActiveModal::Diagnostics { error, .. }) = &mut this.active_modal
+                        {
+                            *error = Some(msg);
+                        }
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+
+            let res = Tokio::spawn(cx, async move {
+                backend.export_diagnostic_bundle(dest_path).await
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                this.actions.finish_diagnostics_export();
+                match res {
+                    Ok(Ok(exported)) => {
+                        if let Some(ActiveModal::Diagnostics { error, .. }) = &mut this.active_modal
+                        {
+                            *error = None;
+                        }
+                        this.push_toast(
+                            format!("Diagnostics saved to {}", exported.path),
+                            ToastKind::Success,
+                            cx,
+                        );
+                    }
+                    Ok(Err(e)) => {
+                        let msg = sanitize_ui_error(&e.to_string());
+                        if let Some(ActiveModal::Diagnostics { error, .. }) = &mut this.active_modal
+                        {
+                            *error = Some(msg);
+                        }
+                    }
+                    Err(e) => {
+                        let msg = sanitize_ui_error(&e.to_string());
+                        if let Some(ActiveModal::Diagnostics { error, .. }) = &mut this.active_modal
+                        {
+                            *error = Some(msg);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn maybe_run_benchmark(&mut self, cx: &mut Context<Self>) {
         if self.benchmark_started {
             return;
@@ -2351,4 +2571,28 @@ impl LauncherApp {
         })
         .detach();
     }
+}
+
+fn default_diagnostics_save_dir(game_dir: &str) -> PathBuf {
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from);
+    if let Some(home_dir) = home {
+        let desktop = home_dir.join("Desktop");
+        if desktop.is_dir() {
+            return desktop;
+        }
+        let downloads = home_dir.join("Downloads");
+        if downloads.is_dir() {
+            return downloads;
+        }
+        if home_dir.is_dir() {
+            return home_dir;
+        }
+    }
+    let fallback = PathBuf::from(game_dir);
+    if fallback.is_dir() {
+        return fallback;
+    }
+    PathBuf::new()
 }

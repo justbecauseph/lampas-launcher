@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -93,6 +94,9 @@ pub trait LauncherBackend: Send + Sync + 'static {
     fn get_mod_icon_image(&self, id: String) -> BoxFuture<'_, Option<Arc<gpui::Image>>>;
     fn open_external_url(&self, url: String) -> BoxFuture<'_, ()>;
     fn open_store_listing(&self) -> BoxFuture<'_, ()>;
+    fn export_diagnostic_bundle(&self, dest_path: PathBuf)
+    -> BoxFuture<'_, DiagnosticExportResult>;
+    fn upload_diagnostic_bundle(&self) -> BoxFuture<'_, DiagnosticUploadResult>;
     fn shutdown(&self) {}
 }
 
@@ -858,6 +862,38 @@ impl LauncherBackend for MockBackend {
         Box::pin(async move { Ok(()) })
     }
 
+    fn export_diagnostic_bundle(
+        &self,
+        dest_path: PathBuf,
+    ) -> BoxFuture<'_, DiagnosticExportResult> {
+        Box::pin(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+            Ok(DiagnosticExportResult {
+                path: dest_path.display().to_string(),
+                size_bytes: 184_320,
+                file_count: 5,
+            })
+        })
+    }
+
+    fn upload_diagnostic_bundle(&self) -> BoxFuture<'_, DiagnosticUploadResult> {
+        let signed_in = self.state.lock().unwrap().user.is_some();
+        Box::pin(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(550)).await;
+            if !signed_in {
+                return Err(anyhow::anyhow!(
+                    "Sign in to send to staff, or save a .zip locally."
+                ));
+            }
+            Ok(DiagnosticUploadResult {
+                id: "DIAG-MOCK01".into(),
+                expires_at: "2027-01-01T00:00:00Z".into(),
+                size_bytes: 184_320,
+                file_count: 5,
+            })
+        })
+    }
+
     fn get_settings_sync(&self) -> RendererSettingsDto {
         self.state.lock().unwrap().settings.clone()
     }
@@ -1286,6 +1322,19 @@ impl LauncherBackend for LiveBackend {
     fn open_store_listing(&self) -> BoxFuture<'_, ()> {
         let svc = Arc::clone(&self.service);
         Box::pin(async move { svc.open_store_listing() })
+    }
+
+    fn export_diagnostic_bundle(
+        &self,
+        dest_path: PathBuf,
+    ) -> BoxFuture<'_, DiagnosticExportResult> {
+        let svc = Arc::clone(&self.service);
+        Box::pin(async move { svc.export_diagnostic_bundle(dest_path).await })
+    }
+
+    fn upload_diagnostic_bundle(&self) -> BoxFuture<'_, DiagnosticUploadResult> {
+        let svc = Arc::clone(&self.service);
+        Box::pin(async move { svc.upload_diagnostic_bundle().await })
     }
 
     fn shutdown(&self) {

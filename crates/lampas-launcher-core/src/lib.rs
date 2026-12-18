@@ -1,5 +1,6 @@
 pub mod auth_services;
 pub mod config_patch;
+pub mod diagnostics;
 pub mod facade;
 pub mod mc_runtime;
 pub mod platform_win;

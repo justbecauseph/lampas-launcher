@@ -528,12 +528,11 @@ pub fn render_play_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                                 .border_l_2()
                                                 .border_color(rgb(MIASMA))
                                                 .flex()
-                                                .items_center()
-                                                .justify_between()
-                                                .gap_4()
+                                                .flex_col()
+                                                .gap_3()
                                                 .child(
                                                     div()
-                                                        .flex_1()
+                                                        .w_full()
                                                         .min_w_0()
                                                         .overflow_hidden()
                                                         .flex()
@@ -557,8 +556,8 @@ pub fn render_play_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                                 )
                                                 .child(
                                                     div()
-                                                        .flex_shrink_0()
                                                         .flex()
+                                                        .flex_wrap()
                                                         .items_center()
                                                         .gap_2()
                                                         .child(
@@ -575,6 +574,30 @@ pub fn render_play_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> imp
                                                                 },
                                                             )),
                                                         )
+                                                        .child({
+                                                            let diag_busy =
+                                                                app.actions.is_diagnostics_busy();
+                                                            let btn = btn_secondary_state(
+                                                                "btn-err-diagnostics",
+                                                                "Send diagnostics",
+                                                                if diag_busy {
+                                                                    ButtonVisual::Disabled
+                                                                } else {
+                                                                    ButtonVisual::Enabled
+                                                                },
+                                                            );
+                                                            if !diag_busy {
+                                                                btn.on_click(cx.listener(
+                                                                    |this, _, _, cx| {
+                                                                        this.open_diagnostics_modal(
+                                                                            cx,
+                                                                        );
+                                                                    },
+                                                                ))
+                                                            } else {
+                                                                btn
+                                                            }
+                                                        })
                                                         .when(app.launch_error_can_repair, |row| {
                                                             let repair_busy = app
                                                                 .actions

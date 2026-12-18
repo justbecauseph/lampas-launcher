@@ -1,13 +1,13 @@
-use gpui::{Context, div, prelude::*, px, rgb, rgba};
+use gpui::{Context, FontWeight, div, prelude::*, px, rgb, rgba};
 use lampas_launcher_core::types::DirectoryMovePhase;
 
 use crate::app_state::{ActiveModal, LauncherApp};
 use crate::theme::{
-    ASH, BONE, ButtonVisual, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, HAIRLINE, MIASMA,
-    VAULT_DEEP, btn_danger_sm_state, btn_primary_state, btn_secondary_state, card,
+    ASH, BONE, ButtonVisual, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, GILT_BRIGHT, HAIRLINE,
+    MIASMA, VAULT_DEEP, btn_danger_sm_state, btn_primary_state, btn_secondary_state, card,
     maraha_progress_bar,
 };
-use crate::utils::{format_bytes_for_dialog, prefers_reduced_motion};
+use crate::utils::{format_bytes_for_dialog, format_iso_expiry, prefers_reduced_motion};
 
 pub fn render_modal_overlay(
     app: &LauncherApp,
@@ -573,6 +573,391 @@ pub fn render_modal_overlay(
                             }
                         }),
                 )
+        }
+
+        ActiveModal::Diagnostics {
+            consent_checked,
+            upload_result,
+            error,
+        } => {
+            if let Some(uploaded) = upload_result {
+                let ref_id = uploaded.id.clone();
+                let ref_id_copy = ref_id.clone();
+                let expiry = format_iso_expiry(&uploaded.expires_at);
+                let size_str = format_bytes_for_dialog(uploaded.size_bytes);
+                let file_noun = if uploaded.file_count == 1 {
+                    "file"
+                } else {
+                    "files"
+                };
+                let copied = app.actions.diagnostics_id_copied;
+
+                card()
+                    .id("modal-diagnostics-result")
+                    .max_w(px(540.0))
+                    .w_full()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .p_6()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .font_family(FONT_SANS)
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(GILT))
+                                    .child("DIAGNOSTICS SENT"),
+                            )
+                            .child(
+                                div()
+                                    .font_family(FONT_DISPLAY)
+                                    .text_size(px(26.0))
+                                    .text_color(rgb(BONE))
+                                    .child("Diagnostic bundle uploaded"),
+                            )
+                            .child(
+                                div()
+                                    .font_family(FONT_SANS)
+                                    .text_size(px(14.0))
+                                    .text_color(rgb(ASH))
+                                    .child(
+                                        "Paste this reference ID into #new-ticket or #feedback-qa so staff can review your logs.",
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .p_4()
+                            .bg(rgb(VAULT_DEEP))
+                            .border_1()
+                            .border_color(rgba(HAIRLINE))
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .font_family(FONT_SANS)
+                                            .text_size(px(11.0))
+                                            .text_color(rgb(ASH))
+                                            .child("REFERENCE ID"),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family(FONT_MONO)
+                                            .text_size(px(11.0))
+                                            .text_color(rgb(ASH))
+                                            .child(format!(
+                                                "{} {file_noun} · {size_str}",
+                                                uploaded.file_count
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_size(px(22.0))
+                                    .text_color(rgb(GILT_BRIGHT))
+                                    .child(ref_id),
+                            )
+                            .child(
+                                div()
+                                    .font_family(FONT_SANS)
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(ASH))
+                                    .child(format!(
+                                        "Expires {expiry} · automatically deleted after 14 days."
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .font_family(FONT_SANS)
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(MIASMA))
+                                    .child("Copied to clipboard automatically."),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .pt_4()
+                            .border_t_1()
+                            .border_color(rgba(HAIRLINE))
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .child({
+                                let btn = btn_secondary_state(
+                                    "btn-diag-copy-id",
+                                    if copied { "Copied" } else { "Copy ID" },
+                                    ButtonVisual::Enabled,
+                                );
+                                btn.on_click(cx.listener(move |this, _, _, cx| {
+                                    this.copy_diagnostic_reference_id(ref_id_copy.clone(), cx);
+                                }))
+                            })
+                            .child(
+                                btn_primary_state(
+                                    "btn-diag-done",
+                                    "Done",
+                                    ButtonVisual::Enabled,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.close_diagnostics_modal(cx);
+                                })),
+                            ),
+                    )
+            } else {
+                let checked = *consent_checked;
+                let signed_in = app.user.is_some();
+                let uploading = app.actions.diagnostics_uploading;
+                let exporting = app.actions.diagnostics_exporting;
+                let busy = uploading || exporting;
+
+                let send_state = if uploading {
+                    ButtonVisual::Busy
+                } else if exporting || !checked || !signed_in {
+                    ButtonVisual::Disabled
+                } else {
+                    ButtonVisual::Enabled
+                };
+
+                let save_state = if exporting {
+                    ButtonVisual::Busy
+                } else if uploading {
+                    ButtonVisual::Disabled
+                } else {
+                    ButtonVisual::Enabled
+                };
+
+                let cancel_state = if busy {
+                    ButtonVisual::Disabled
+                } else {
+                    ButtonVisual::Enabled
+                };
+
+                card()
+                    .id("modal-diagnostics-confirm")
+                    .max_w(px(560.0))
+                    .w_full()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .p_6()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .font_family(FONT_SANS)
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(ASH))
+                                    .child("DIAGNOSTICS"),
+                            )
+                            .child(
+                                div()
+                                    .font_family(FONT_DISPLAY)
+                                    .text_size(px(26.0))
+                                    .text_color(rgb(BONE))
+                                    .child("Send diagnostic bundle"),
+                            )
+                            .child(
+                                div()
+                                    .font_family(FONT_SANS)
+                                    .text_size(px(14.0))
+                                    .text_color(rgb(ASH))
+                                    .child(
+                                        "Create a redacted troubleshooting archive to share with Lampas staff or save on your computer.",
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .p_3p5()
+                            .bg(rgb(VAULT_DEEP))
+                            .border_1()
+                            .border_color(rgba(HAIRLINE))
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .font_family(FONT_SANS)
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(ASH))
+                                    .child("WHAT IS BUNDLED"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .font_family(FONT_SANS)
+                                    .text_size(px(13.0))
+                                    .text_color(rgb(BONE))
+                                    .child("• Redacted latest.log and recent Minecraft crash reports")
+                                    .child("• Redacted launcher.log")
+                                    .child("• Hardware, OS, Java, and Lampas pack metadata"),
+                            )
+                            .child(
+                                div()
+                                    .pt_1()
+                                    .border_t_1()
+                                    .border_color(rgba(HAIRLINE))
+                                    .font_family(FONT_SANS)
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(ASH))
+                                    .child(
+                                        "Sent to Lampas Portal for staff troubleshooting only and auto-deleted after 14 days. Redaction is best-effort (credentials, chat lines, OS usernames, and tokens are stripped; save a .zip locally first if you want to inspect it).",
+                                    ),
+                            ),
+                    )
+                    .child({
+                        let chk = div()
+                            .id("chk-diagnostics-consent")
+                            .flex()
+                            .items_start()
+                            .gap_2p5()
+                            .child(
+                                div()
+                                    .mt(px(2.0))
+                                    .size(px(14.0))
+                                    .flex_shrink_0()
+                                    .border_1()
+                                    .border_color(if checked {
+                                        rgb(GILT)
+                                    } else {
+                                        rgba(HAIRLINE)
+                                    })
+                                    .bg(if checked {
+                                        rgb(GILT)
+                                    } else {
+                                        rgb(VAULT_DEEP)
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .font_family(FONT_SANS)
+                                    .text_size(px(13.0))
+                                    .text_color(rgb(BONE))
+                                    .child(
+                                        "I understand this sends redacted logs and system info to Lampas Portal for staff troubleshooting.",
+                                    ),
+                            );
+                        if busy {
+                            chk.opacity(0.45).cursor_default()
+                        } else {
+                            chk.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_diagnostics_consent(cx);
+                            }))
+                        }
+                    })
+                    .when(!signed_in, |el| {
+                        el.child(
+                            div()
+                                .font_family(FONT_SANS)
+                                .text_size(px(13.0))
+                                .text_color(rgb(ASH))
+                                .child("Sign in to send to staff, or save a .zip locally."),
+                        )
+                    })
+                    .when_some(error.as_ref(), |el, err| {
+                        el.child(
+                            div()
+                                .p_2p5()
+                                .bg(rgb(VAULT_DEEP))
+                                .border_l_2()
+                                .border_color(rgb(MIASMA))
+                                .font_family(FONT_SANS)
+                                .text_size(px(13.0))
+                                .text_color(rgb(MIASMA))
+                                .child(err.clone()),
+                        )
+                    })
+                    .child(
+                        div()
+                            .pt_4()
+                            .border_t_1()
+                            .border_color(rgba(HAIRLINE))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child({
+                                let btn = btn_secondary_state(
+                                    "btn-diag-cancel",
+                                    "Cancel",
+                                    cancel_state,
+                                );
+                                if cancel_state == ButtonVisual::Enabled {
+                                    btn.on_click(cx.listener(|this, _, _, cx| {
+                                        this.close_diagnostics_modal(cx);
+                                    }))
+                                } else {
+                                    btn
+                                }
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child({
+                                        let btn = btn_secondary_state(
+                                            "btn-diag-save-local",
+                                            if exporting {
+                                                "Saving…"
+                                            } else {
+                                                "Save .zip locally"
+                                            },
+                                            save_state,
+                                        );
+                                        if save_state == ButtonVisual::Enabled {
+                                            btn.on_click(cx.listener(|this, _, _, cx| {
+                                                this.export_diagnostic_bundle(cx);
+                                            }))
+                                        } else {
+                                            btn
+                                        }
+                                    })
+                                    .child({
+                                        let btn = btn_primary_state(
+                                            "btn-diag-send",
+                                            if uploading {
+                                                "Sending…"
+                                            } else {
+                                                "Send to staff"
+                                            },
+                                            send_state,
+                                        );
+                                        if send_state == ButtonVisual::Enabled {
+                                            btn.on_click(cx.listener(|this, _, _, cx| {
+                                                this.upload_diagnostic_bundle(cx);
+                                            }))
+                                        } else {
+                                            btn
+                                        }
+                                    }),
+                            ),
+                    )
+            }
         }
     };
 

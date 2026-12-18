@@ -14,6 +14,8 @@ Copies installed from GitHub Releases check GitHub every few hours for a newer l
 
 **Discord Rich Presence is off by default.** If you enable **Share activity on Discord** in Settings, the launcher communicates locally with the Discord desktop app on your computer (over a Windows named pipe or Linux Unix socket) using the Lampas Discord application ID (`1507103933326295050`). It shares your launcher status, server online count, and spoiler-safe in-game context (dimension, region, World Tier, and party size when on Lampas; only generic multiplayer status on other servers). The launcher never contacts Discord servers directly, never reads or stores Discord credentials, and clears your Discord activity immediately when you turn the setting off, log out, or close the launcher.
 
+**Diagnostic uploads are strictly user-initiated.** The launcher never uploads logs or system information automatically. Only after you open the Diagnostics dialog, check the explicit confirmation box while signed in, and click **Send to staff** does the launcher upload a redacted diagnostic `.zip` bundle to Lampas Portal under your signed-in account. Uploaded bundles are visible only to Lampas staff for troubleshooting and are automatically deleted after 14 days. You can also save the redacted `.zip` bundle locally to review it yourself without contacting the internet.
+
 ## What stays on your computer
 
 The launcher stores settings and saved sign-ins in its application data folder, separately from your game files. Settings are saved in `config.json`; protected sign-ins are saved in `credentials.enc`.
@@ -29,6 +31,10 @@ Launcher logs stay in the application's `logs` folder. There is no automatic dia
 Logs record events such as update results and connection failures. Normal logging omits account profiles, settings values and request or response bodies. The launcher removes recognized credentials and sensitive URL details before displaying or saving messages, and drops excessively long process-output lines.
 
 This filtering cannot recognize every possible secret or everything a mod might print. Check logs before sharing them. Minecraft and mod logs, crash reports, saves and screenshots have separate storage and are not deleted by the launcher's log cleanup. Mods may also make their own network requests.
+
+When you choose to create a diagnostic bundle, the launcher packages an allowlisted `metadata.json` (launcher version, OS, architecture, Store package flag, system RAM, allocated RAM, Java version and managed/custom source, GPU name, installed pack info, custom/disabled mod, shader and resource pack names, and non-sensitive boolean settings) together with bounded, redacted copies of `launcher.log`, Minecraft's `latest.log`, and up to three recent crash reports (`crash-*.txt` and `hs_err_pid*.log`). Diagnostic bundles never include your account profile, `config.json`, or `credentials.enc`. Before archiving, the launcher applies best-effort line-by-line redaction to remove `[CHAT]` lines, JVM `Environment Variables:` sections, recognized tokens and auth headers, OS usernames and home directory paths, and raw IP addresses.
+
+Because automated redaction is best-effort, you can save the `.zip` bundle locally to inspect its contents before sharing it. If you instead confirm and click **Send to staff**, the bundle is uploaded only to Lampas Portal under your signed-in account, is visible only to Lampas staff, and is automatically deleted after 14 days.
 
 ## Logging out and upgrading
 

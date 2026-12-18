@@ -722,3 +722,20 @@ pub struct CosmeticImageResult {
     pub width: u32,
     pub height: u32,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticExportResult {
+    pub path: String,
+    pub size_bytes: u64,
+    pub file_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticUploadResult {
+    pub id: String,
+    pub expires_at: String,
+    pub size_bytes: u64,
+    pub file_count: usize,
+}

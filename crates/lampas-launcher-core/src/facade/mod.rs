@@ -45,14 +45,14 @@ use crate::sync_storage::{
     get_installed_runtime,
 };
 use crate::types::{
-    AuthStorageStatusDto, CosmeticImageResult, CustomShaderPack, DirectoryMoveProgress,
-    DirectoryMoveResult, DirectoryStatus, DirectoryValidationResult, GameFilesRemovalPlanDto,
-    GameFilesRemovalResultDto, GameLogEntry, InstalledRuntimeInfo, KnownLocationId,
-    LAUNCHER_VERSION, LaunchBlockReason, LaunchReadiness, LauncherUpdateInfo, MinecraftServerState,
-    ModCatalogEntry, PresenceFreshness, ReleaseDescriptor, RendererSettingsDto,
-    RendererUserProfile, ResourcePackListing, ServerPlayersInfo, ServerPresenceInfo,
-    ServerStateInfo, ServerStatus, SyncProgress, SyncResult, SyncStatus, UpdateSettingsDto,
-    UserProfile,
+    AuthStorageStatusDto, CosmeticImageResult, CustomShaderPack, DiagnosticExportResult,
+    DiagnosticUploadResult, DirectoryMoveProgress, DirectoryMoveResult, DirectoryStatus,
+    DirectoryValidationResult, GameFilesRemovalPlanDto, GameFilesRemovalResultDto, GameLogEntry,
+    InstalledRuntimeInfo, KnownLocationId, LAUNCHER_VERSION, LaunchBlockReason, LaunchReadiness,
+    LauncherUpdateInfo, MinecraftServerState, ModCatalogEntry, PresenceFreshness,
+    ReleaseDescriptor, RendererSettingsDto, RendererUserProfile, ResourcePackListing,
+    ServerPlayersInfo, ServerPresenceInfo, ServerStateInfo, ServerStatus, SyncProgress, SyncResult,
+    SyncStatus, UpdateSettingsDto, UserProfile,
 };
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1564,6 +1564,37 @@ impl LauncherService {
             let _ = std::process::Command::new("xdg-open").arg(&ext).spawn();
         }
         Ok(())
+    }
+
+    // --- Diagnostics ---
+
+    pub async fn export_diagnostic_bundle(
+        &self,
+        dest_path: PathBuf,
+    ) -> Result<DiagnosticExportResult> {
+        let cfg = ConfigManager::get();
+        let bundle =
+            crate::diagnostics::assemble_diagnostic_bundle(&self.user_data_dir, &cfg).await?;
+        tokio::task::spawn_blocking(move || {
+            crate::diagnostics::write_diagnostic_zip(&dest_path, &bundle)
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("Diagnostic export worker failed: {e}"))?
+    }
+
+    pub async fn upload_diagnostic_bundle(&self) -> Result<DiagnosticUploadResult> {
+        let cfg = ConfigManager::get();
+        let canonical_portal = normalize_portal_url(&cfg.portal_url)?;
+        let sess = self
+            .session_manager
+            .active_session()
+            .filter(|s| is_same_origin(&canonical_portal, &s.portal_url))
+            .ok_or_else(|| {
+                anyhow::anyhow!("Sign in to Lampas Portal before sending diagnostics to staff.")
+            })?;
+        let bundle =
+            crate::diagnostics::assemble_diagnostic_bundle(&self.user_data_dir, &cfg).await?;
+        crate::diagnostics::upload_diagnostic_zip(&canonical_portal, &sess.token, &bundle).await
     }
 }
 

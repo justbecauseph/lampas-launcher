@@ -44,6 +44,9 @@ pub struct ActionGuard {
     pub moving_dir: bool,
     pub planning_remove_files: bool,
     pub removing_files: bool,
+    pub diagnostics_uploading: bool,
+    pub diagnostics_exporting: bool,
+    pub diagnostics_id_copied: bool,
     pub logs_copied: bool,
     pub pending_mod_toggles: HashSet<String>,
     pub pending_mod_removals: HashSet<String>,
@@ -198,6 +201,34 @@ impl ActionGuard {
 
     pub fn finish_rp_remove(&mut self, key: &str) {
         self.pending_rp_removals.remove(key);
+    }
+
+    pub fn is_diagnostics_busy(&self) -> bool {
+        self.diagnostics_uploading || self.diagnostics_exporting
+    }
+
+    pub fn try_begin_diagnostics_upload(&mut self) -> bool {
+        if self.diagnostics_uploading || self.diagnostics_exporting {
+            return false;
+        }
+        self.diagnostics_uploading = true;
+        true
+    }
+
+    pub fn finish_diagnostics_upload(&mut self) {
+        self.diagnostics_uploading = false;
+    }
+
+    pub fn try_begin_diagnostics_export(&mut self) -> bool {
+        if self.diagnostics_uploading || self.diagnostics_exporting {
+            return false;
+        }
+        self.diagnostics_exporting = true;
+        true
+    }
+
+    pub fn finish_diagnostics_export(&mut self) {
+        self.diagnostics_exporting = false;
     }
 }
 
@@ -409,5 +440,25 @@ mod tests {
         assert!(g.is_open_pending(&loc_key));
         g.finish_open(&loc_key);
         assert!(!g.is_open_pending(&loc_key));
+    }
+
+    #[test]
+    fn diagnostics_guards_block_double_click_and_concurrent_upload_export() {
+        let mut g = ActionGuard::default();
+        assert!(!g.is_diagnostics_busy());
+
+        assert!(g.try_begin_diagnostics_upload());
+        assert!(g.is_diagnostics_busy());
+        assert!(!g.try_begin_diagnostics_upload());
+        assert!(!g.try_begin_diagnostics_export());
+        g.finish_diagnostics_upload();
+        assert!(!g.is_diagnostics_busy());
+
+        assert!(g.try_begin_diagnostics_export());
+        assert!(g.is_diagnostics_busy());
+        assert!(!g.try_begin_diagnostics_export());
+        assert!(!g.try_begin_diagnostics_upload());
+        g.finish_diagnostics_export();
+        assert!(!g.is_diagnostics_busy());
     }
 }

@@ -342,6 +342,48 @@ pub fn clean_mod_display_name(filename: Option<&str>, fallback: &str) -> String 
     }
 }
 
+/// Converts a Unix timestamp in seconds into a compact UTC string (`YYYYMMDD-HHMMSS`)
+/// suitable for default diagnostic archive filenames.
+pub fn format_utc_filename_timestamp(unix_secs: u64) -> String {
+    let days = (unix_secs / 86_400) as i64;
+    let secs_of_day = unix_secs % 86_400;
+    let hour = secs_of_day / 3_600;
+    let minute = (secs_of_day % 3_600) / 60;
+    let second = secs_of_day % 60;
+
+    // Howard Hinnant's civil-from-days algorithm (UTC)
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(month <= 2);
+
+    format!("{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}")
+}
+
+pub fn format_iso_expiry(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 16
+        && trimmed.as_bytes().get(4) == Some(&b'-')
+        && trimmed.as_bytes().get(7) == Some(&b'-')
+        && matches!(trimmed.as_bytes().get(10), Some(b'T' | b't' | b' '))
+        && trimmed.as_bytes().get(13) == Some(&b':')
+    {
+        let date = &trimmed[..10];
+        let time = &trimmed[11..16];
+        if trimmed.ends_with('Z') || trimmed.ends_with('z') {
+            return format!("{date} {time} UTC");
+        }
+        return format!("{date} {time}");
+    }
+    trimmed.to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -444,5 +486,19 @@ mod tests {
         assert_eq!(parse_reduced_motion_override(Some("false")), Some(false));
         assert_eq!(parse_reduced_motion_override(Some("auto")), None);
         assert_eq!(parse_reduced_motion_override(None), None);
+    }
+
+    #[test]
+    fn utc_filename_timestamp_and_iso_expiry_format_cleanly() {
+        assert_eq!(format_utc_filename_timestamp(0), "19700101-000000");
+        assert_eq!(
+            format_utc_filename_timestamp(1_735_689_600),
+            "20250101-000000"
+        );
+        assert_eq!(
+            format_iso_expiry("2027-01-01T14:30:00.000Z"),
+            "2027-01-01 14:30 UTC"
+        );
+        assert_eq!(format_iso_expiry("in 14 days"), "in 14 days");
     }
 }
