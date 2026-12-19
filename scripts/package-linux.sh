@@ -24,6 +24,11 @@ if [ -z "$VERSION" ]; then
   exit 1
 fi
 
+if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "Invalid version '$VERSION': expected MAJOR.MINOR.PATCH" >&2
+  exit 1
+fi
+
 TARGET_DIR="${CARGO_TARGET_DIR:-$REPO_ROOT/target}"
 if [ "$SKIP_BUILD" = "true" ] && [ -z "${CARGO_TARGET_DIR:-}" ] && [ ! -f "$TARGET_DIR/release/lampas-launcher-gpui" ] && [ -f "$REPO_ROOT/target-gpui/release/lampas-launcher-gpui" ]; then
   TARGET_DIR="$REPO_ROOT/target-gpui"

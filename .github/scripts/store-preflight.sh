@@ -67,6 +67,8 @@ if [ -z "${AZURE_AD_TENANT_ID:-}" ] || [ -z "${AZURE_AD_APPLICATION_CLIENT_ID:-}
   || [ -z "${AZURE_AD_APPLICATION_SECRET:-}" ] || [ -z "${SELLER_ID:-}" ]; then
   skip "Store credentials are not configured"
 fi
+# msstore reconfigure takes the client secret only as --clientSecret (no documented stdin/file input; the
+# MSSTORE_* env vars were not verified for reconfigure). Callers must run no untrusted steps in the same job.
 if ! msstore reconfigure --tenantId "$AZURE_AD_TENANT_ID" --sellerId "$SELLER_ID" \
   --clientId "$AZURE_AD_APPLICATION_CLIENT_ID" --clientSecret "$AZURE_AD_APPLICATION_SECRET"; then
   skip "msstore reconfigure failed"
@@ -99,6 +101,7 @@ fi
 
 # 4. The Store's public version, from the Display Catalog (public, no credentials).
 catalog=$(mktemp)
+trap 'rm -f "${catalog:-}"' EXIT
 if ! curl -fsS --retry 3 --max-time 30 -o "$catalog" \
   "https://displaycatalog.mp.microsoft.com/v7.0/products?bigIds=$store_product_id&market=US&languages=en-US"; then
   skip "the Display Catalog request failed, so the Store version could not be confirmed"

@@ -23,14 +23,20 @@ if (-not $sdkDir) {
 }
 $env:PATH = "$sdkDir;$env:PATH"
 
-if ([string]::IsNullOrEmpty($env:LAMPAS_DEVCERT_PASSWORD)) {
-    throw "LAMPAS_DEVCERT_PASSWORD must be set."
+# Prefer a store certificate (LAMPAS_CERT_THUMBPRINT); else the dev PFX.
+if (-not [string]::IsNullOrEmpty($env:LAMPAS_CERT_THUMBPRINT)) {
+    $signArgs = @("/sha1", $env:LAMPAS_CERT_THUMBPRINT)
+} else {
+    if ([string]::IsNullOrEmpty($env:LAMPAS_DEVCERT_PASSWORD)) {
+        throw "Set LAMPAS_CERT_THUMBPRINT or LAMPAS_DEVCERT_PASSWORD."
+    }
+    if (-not (Test-Path $devcert)) {
+        throw "devcert.pfx not found at $devcert."
+    }
+    $signArgs = @("/a", "/f", $devcert, "/p", $env:LAMPAS_DEVCERT_PASSWORD)
 }
 if (-not (Test-Path $cliExe)) {
     throw "CLI binary not found at $cliExe. Build lampas-launcher-cli first."
-}
-if (-not (Test-Path $devcert)) {
-    throw "devcert.pfx not found at $devcert."
 }
 
 $makeappx = Join-Path $sdkDir "makeappx.exe"
@@ -58,6 +64,7 @@ if (-not [string]::IsNullOrWhiteSpace($ElectronExe) -and (Test-Path $ElectronExe
     $tempCheckA = Join-Path ([System.IO.Path]::GetTempPath()) ("lampas-dpapi-check-" + [guid]::NewGuid().ToString("N"))
     $electronAppDir = Join-Path $tempCheckA "electron-app"
     $userDataDir = Join-Path $tempCheckA "user-data"
+    try {
     New-Item -ItemType Directory -Force -Path $electronAppDir, $userDataDir | Out-Null
 
     $expectedRecord = [ordered]@{
@@ -104,7 +111,11 @@ app.whenReady().then(() => {
     & $cliExe platform-win verify-dpapi --user-data-dir $userDataDir 2>$null
     $tamperRejected = ($LASTEXITCODE -ne 0)
     if (-not $tamperRejected) { throw "Tampered credentials.enc was NOT rejected!" }
-    Remove-Item -Recurse -Force $tempCheckA
+    }
+    finally {
+        Remove-Item Env:SPIKE_CRED_JSON -ErrorAction SilentlyContinue
+        if (Test-Path $tempCheckA) { Remove-Item -Recurse -Force $tempCheckA -ErrorAction SilentlyContinue }
+    }
 }
 
 Write-Host "=== Check B: Production Manifest Build & Sign Check ===" -ForegroundColor Cyan
@@ -120,7 +131,7 @@ $prodMsix = Join-Path $msixOut "LampasLauncher-Prod-Check.msix"
 if (Test-Path $prodMsix) { Remove-Item -Force $prodMsix }
 & $makeappx pack /d $prodStage /p $prodMsix /o | Out-Host
 if ($LASTEXITCODE -ne 0) { throw "makeappx failed for prod check" }
-& $signtool sign /fd SHA256 /a /f $devcert /p $env:LAMPAS_DEVCERT_PASSWORD $prodMsix | Out-Host
+& $signtool sign /fd SHA256 @signArgs $prodMsix | Out-Host
 if ($LASTEXITCODE -ne 0) { throw "signtool sign failed for prod check" }
 & $signtool verify /pa $prodMsix | Out-Host
 if ($LASTEXITCODE -ne 0) { throw "signtool verify /pa failed for prod check" }
@@ -143,7 +154,7 @@ function Build-SpikeMsix([string]$ver) {
     if (Test-Path $outMsix) { Remove-Item -Force $outMsix }
     & $makeappx pack /d $stage /p $outMsix /o | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "makeappx failed for spike $ver" }
-    & $signtool sign /fd SHA256 /a /f $devcert /p $env:LAMPAS_DEVCERT_PASSWORD $outMsix | Out-Host
+    & $signtool sign /fd SHA256 @signArgs $outMsix | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "signtool failed for spike $ver" }
     Remove-Item -Recurse -Force $stage
     return $outMsix

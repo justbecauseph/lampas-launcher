@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-"""Decompress ui/assets/fonts/*.woff2 into rust/assets/fonts/*.ttf."""
+"""Decompress *.woff2 fonts into *.ttf (default: assets/fonts in place).
+
+Usage: convert-fonts.py [SRC_DIR [DST_DIR]]
+"""
 
 from pathlib import Path
 import struct
+import sys
 from fontTools.ttLib import TTFont
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-SRC_DIR = REPO_ROOT / "ui" / "assets" / "fonts"
-DST_DIR = REPO_ROOT / "rust" / "assets" / "fonts"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SRC_DIR = Path(sys.argv[1]) if len(sys.argv) > 1 else REPO_ROOT / "assets" / "fonts"
+DST_DIR = Path(sys.argv[2]) if len(sys.argv) > 2 else SRC_DIR
 
 
 def main() -> None:

@@ -82,6 +82,7 @@ jobs:
           # Display Catalog is public and needs no credentials. The response is saved to a file and read with stdin
           # redirection, so jq never receives a Windows path as an argument.
           catalog=$(mktemp)
+          trap 'rm -f "${catalog:-}"' EXIT
           curl -fsS --retry 3 --max-time 30 -o "$catalog" \
             "https://displaycatalog.mp.microsoft.com/v7.0/products?bigIds=9P9WWSV7L7RS&market=US&languages=en-US"
 
@@ -133,6 +134,8 @@ jobs:
         run: |
           status=unavailable
           failed=false
+          # msstore reconfigure accepts the secret only via --clientSecret (no verified env/stdin input). This job runs
+          # only first-party and SHA-pinned steps, so no untrusted code follows; keep it that way.
           if msstore reconfigure --tenantId "$AZURE_AD_TENANT_ID" --sellerId "$SELLER_ID" \
             --clientId "$AZURE_AD_APPLICATION_CLIENT_ID" --clientSecret "$AZURE_AD_APPLICATION_SECRET"; then
             output=$(msstore submission status 9P9WWSV7L7RS 2>&1) || true

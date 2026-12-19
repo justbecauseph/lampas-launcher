@@ -37,6 +37,10 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     }
 }
 
+if ($Version -notmatch '^\d+\.\d+\.\d+$') {
+    throw "Invalid version '$Version': expected MAJOR.MINOR.PATCH."
+}
+
 $targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $repoRoot "target" }
 if (-not $env:CARGO_TARGET_DIR -and -not (Test-Path (Join-Path $targetDir "release\lampas-launcher-gpui.exe")) -and (Test-Path (Join-Path $repoRoot "target-gpui\release\lampas-launcher-gpui.exe"))) {
     $targetDir = Join-Path $repoRoot "target-gpui"
@@ -62,9 +66,23 @@ Copy-Item $srcPng (Join-Path $assetsDir "StoreLogo.png") -Force
 Copy-Item $srcPng (Join-Path $assetsDir "Square44x44Logo.png") -Force
 Copy-Item $srcPng (Join-Path $assetsDir "Square150x150Logo.png") -Force
 
-$manifestTpl = Get-Content (Join-Path $repoRoot "packaging\msix\AppxManifest.prod.xml") -Raw
-$manifest = $manifestTpl -creplace '(?<![A-Za-z])Version="[^"]+"', "Version=`"$Version.0`""
-$manifestBytes = [System.Text.UTF8Encoding]::new($false).GetBytes($manifest.Replace("`r`n", "`n"))
+$manifestXml = [xml]::new()
+$manifestXml.PreserveWhitespace = $true
+$manifestXml.Load((Join-Path $repoRoot "packaging\msix\AppxManifest.prod.xml"))
+$identity = $manifestXml.SelectSingleNode("/*[local-name()='Package']/*[local-name()='Identity']")
+if (-not $identity) { throw "Identity element not found in AppxManifest.prod.xml" }
+$identity.SetAttribute("Version", "$Version.0")
+$ms = [System.IO.MemoryStream]::new()
+$xmlSettings = [System.Xml.XmlWriterSettings]::new()
+$xmlSettings.Encoding = [System.Text.UTF8Encoding]::new($false)
+$xmlSettings.NewLineChars = "`n"
+$xw = [System.Xml.XmlWriter]::Create($ms, $xmlSettings)
+try {
+    $manifestXml.Save($xw)
+} finally {
+    $xw.Dispose()
+}
+$manifestBytes = $ms.ToArray()
 [System.IO.File]::WriteAllBytes((Join-Path $stageDir "AppxManifest.xml"), $manifestBytes)
 
 $appxPath = Join-Path $OutputDir "LampasLauncher-$Version-Windows.appx"
@@ -84,15 +102,22 @@ if ($Sign -or $Install) {
 }
 
 if ($Sign) {
-    $devcert = Join-Path $repoRoot "devcert.pfx"
-    if ([string]::IsNullOrEmpty($env:LAMPAS_DEVCERT_PASSWORD)) {
-        throw "LAMPAS_DEVCERT_PASSWORD must be set when -Sign is passed."
-    }
-    if (-not (Test-Path $devcert)) {
-        throw "devcert.pfx not found at $devcert"
+    # Prefer a certificate in the store (LAMPAS_CERT_THUMBPRINT); else dev PFX.
+    $signArgs = $null
+    if (-not [string]::IsNullOrEmpty($env:LAMPAS_CERT_THUMBPRINT)) {
+        $signArgs = @("/sha1", $env:LAMPAS_CERT_THUMBPRINT)
+    } else {
+        $devcert = Join-Path $repoRoot "devcert.pfx"
+        if ([string]::IsNullOrEmpty($env:LAMPAS_DEVCERT_PASSWORD)) {
+            throw "Set LAMPAS_CERT_THUMBPRINT or LAMPAS_DEVCERT_PASSWORD when -Sign is passed."
+        }
+        if (-not (Test-Path $devcert)) {
+            throw "devcert.pfx not found at $devcert"
+        }
+        $signArgs = @("/a", "/f", $devcert, "/p", $env:LAMPAS_DEVCERT_PASSWORD)
     }
     foreach ($pkg in @($appxPath, $msixPath)) {
-        & $signtool sign /fd SHA256 /a /f $devcert /p $env:LAMPAS_DEVCERT_PASSWORD $pkg | Out-Host
+        & $signtool sign /fd SHA256 @signArgs $pkg | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "signtool sign failed for $pkg" }
         & $signtool verify /pa $pkg | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "signtool verify /pa failed for $pkg" }

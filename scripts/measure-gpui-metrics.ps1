@@ -50,14 +50,17 @@ $exeSizeBytes = (Get-Item $exePath).Length
 $exeSizeMb = [math]::Round($exeSizeBytes / 1MB, 2)
 
 $reportDir = Split-Path -Parent $ReportPath
+if ([string]::IsNullOrWhiteSpace($reportDir)) {
+    $reportDir = (Get-Location).Path
+}
 if (-not (Test-Path $reportDir)) {
     New-Item -ItemType Directory -Path $reportDir -Force | Out-Null
 }
 New-Item -ItemType Directory -Path $ScreenshotDir -Force | Out-Null
 
-$proc = Start-Process -FilePath $exePath -ArgumentList "--smoke-benchmark", $ReportPath, "--screenshot-dir", $ScreenshotDir -Wait -PassThru
-if ($proc.ExitCode -ne 0) {
-    throw "lampas-launcher-gpui.exe --smoke-benchmark failed with exit code $($proc.ExitCode)"
+& $exePath --smoke-benchmark $ReportPath --screenshot-dir $ScreenshotDir | Out-Null
+if ($LASTEXITCODE -ne 0) {
+    throw "lampas-launcher-gpui.exe --smoke-benchmark failed with exit code $LASTEXITCODE"
 }
 
 $report = Get-Content $ReportPath -Raw | ConvertFrom-Json
