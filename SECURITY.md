@@ -26,7 +26,7 @@ If a directory move needs recovery, keep both the original and destination folde
 
 ## Report a security problem
 
-Contact the Lampas maintainers through an established private channel. Include your launcher version, operating system, what happened and steps to reproduce it with a test account or harmless sample files where possible.
+Report vulnerabilities privately through [GitHub private vulnerability reporting](https://github.com/justbecauseph/lampas-launcher/security/advisories/new) or by emailing `awkwardusername@gmail.com`. Include your launcher version, operating system, what happened and steps to reproduce it with a test account or harmless sample files where possible.
 
 Do not post passwords, access tokens, account files or unreviewed logs in a public issue. Review any diagnostic files before sharing them.
 
