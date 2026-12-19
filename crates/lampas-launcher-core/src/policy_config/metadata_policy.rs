@@ -13,6 +13,7 @@ use super::path_policy::{
     PathContainmentError, canonicalize_relative_path, is_options_keybind_patch, is_path_protected,
     is_preserved_seed_file, normalize_path_key, validate_digest_string,
 };
+use super::portal_policy::{PortalPolicy, is_approved_remote_host, is_exact_loopback_host};
 
 pub const MAX_SUPPORTED_PROTOCOL: u32 = 3;
 pub const RELEASE_SCHEMA_VERSION: u32 = 1;
@@ -158,7 +159,15 @@ fn integer_value(
 
 fn url_value<'a>(value: &'a Value, context: &str) -> Result<&'a str, MetadataPolicyError> {
     let s = string_value(value, context, 2048)?;
+    if s.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return fail(format!(
+            "{context} must not contain whitespace or control characters."
+        ));
+    }
     if s.starts_with('/') && !s.starts_with("//") {
+        if s.contains('\\') {
+            return fail(format!("{context} must not contain backslashes."));
+        }
         return Ok(s);
     }
     let parsed = Url::parse(s).map_err(|_| {
@@ -168,6 +177,19 @@ fn url_value<'a>(value: &'a Value, context: &str) -> Result<&'a str, MetadataPol
     })?;
     if parsed.scheme() != "https" && parsed.scheme() != "http" {
         return fail(format!("{context} must use HTTP or HTTPS."));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return fail(format!("{context} must not contain embedded credentials."));
+    }
+    let Some(host) = parsed.host_str() else {
+        return fail(format!("{context} must include a host."));
+    };
+    if parsed.scheme() == "http"
+        && !(is_exact_loopback_host(host) && PortalPolicy::is_loopback_allowed())
+    {
+        return fail(format!(
+            "{context} must use HTTPS (plaintext HTTP is limited to permitted loopback development)."
+        ));
     }
     Ok(s)
 }
@@ -193,10 +215,21 @@ fn validate_manifest_url_identity(
     let pathname = if url.starts_with('/') {
         url.to_string()
     } else {
-        Url::parse(url)
-            .map_err(|_| MetadataPolicyError::Schema(format!("{context} is malformed.")))?
-            .path()
-            .to_string()
+        let parsed = Url::parse(url)
+            .map_err(|_| MetadataPolicyError::Schema(format!("{context} is malformed.")))?;
+        let host = parsed.host_str().unwrap_or("");
+        let origin_ok = match parsed.scheme() {
+            "https" => is_approved_remote_host(host),
+            "http" => is_exact_loopback_host(host) && PortalPolicy::is_loopback_allowed(),
+            _ => false,
+        };
+        if !origin_ok {
+            return fail(format!(
+                "{context} origin '{}' is not an approved Portal origin.",
+                parsed.origin().ascii_serialization()
+            ));
+        }
+        parsed.path().to_string()
     };
 
     let Some(rest) = pathname.strip_prefix("/api/v1/releases/") else {
@@ -260,6 +293,133 @@ fn validate_json_value(
             Ok(())
         }
     }
+}
+
+fn plain_file_name<'a>(
+    value: &'a Value,
+    context: &str,
+    max: usize,
+) -> Result<&'a str, MetadataPolicyError> {
+    let s = string_value(value, context, max)?;
+    if s == "." || s == ".." || s.contains(['/', '\\', ':']) {
+        return fail(format!("{context} must be a plain file name."));
+    }
+    Ok(s)
+}
+
+fn validate_launch(value: &Value, context: &str) -> Result<(), MetadataPolicyError> {
+    let launch = record(value, context)?;
+    if let Some(v) = launch.get("autoConnect")
+        && !v.is_null()
+        && !v.is_boolean()
+    {
+        return fail(format!("{context}.autoConnect must be a boolean."));
+    }
+    if let Some(v) = launch.get("server")
+        && !v.is_null()
+    {
+        let server = string_value(v, &format!("{context}.server"), 255)?;
+        if server.chars().any(char::is_whitespace) || server.contains("://") {
+            return fail(format!("{context}.server must be a host[:port] address."));
+        }
+    }
+    if let Some(v) = launch.get("requiredResourcePacks")
+        && !v.is_null()
+    {
+        let Some(packs) = v.as_array() else {
+            return fail(format!("{context}.requiredResourcePacks must be an array."));
+        };
+        if packs.len() > 256 {
+            return fail(format!("{context}.requiredResourcePacks is too large."));
+        }
+        for (idx, pack) in packs.iter().enumerate() {
+            let ctx = format!("{context}.requiredResourcePacks[{idx}]");
+            let obj = record(pack, &ctx)?;
+            string_value(
+                obj.get("id").unwrap_or(&Value::Null),
+                &format!("{ctx}.id"),
+                MAX_ID,
+            )?;
+            plain_file_name(
+                obj.get("filename").unwrap_or(&Value::Null),
+                &format!("{ctx}.filename"),
+                255,
+            )?;
+            let raw_path = string_value(
+                obj.get("path").unwrap_or(&Value::Null),
+                &format!("{ctx}.path"),
+                MAX_STRING,
+            )?;
+            canonicalize_relative_path(raw_path)?;
+            let sha256 = string_value(
+                obj.get("sha256").unwrap_or(&Value::Null),
+                &format!("{ctx}.sha256"),
+                128,
+            )?;
+            validate_digest_string(sha256, true)?;
+            if let Some(sha1) = obj.get("sha1")
+                && !sha1.is_null()
+            {
+                string_value(sha1, &format!("{ctx}.sha1"), 128)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_server_resource_pack(value: &Value, context: &str) -> Result<(), MetadataPolicyError> {
+    match value {
+        Value::String(_) => {
+            url_value(value, context)?;
+        }
+        Value::Object(_) => {
+            let obj = record(value, context)?;
+            validate_json_value(value, context, 0)?;
+            for (key, v) in obj {
+                let lower = key.to_ascii_lowercase();
+                if (lower == "download" || lower.ends_with("url")) && !v.is_null() {
+                    url_value(v, &format!("{context}.{key}"))?;
+                }
+            }
+        }
+        _ => return fail(format!("{context} must be an object or URL string.")),
+    }
+    Ok(())
+}
+
+fn validate_manifest_download(value: &Value, context: &str) -> Result<(), MetadataPolicyError> {
+    match value {
+        Value::Object(_) => {
+            let obj = record(value, context)?;
+            check_keys(obj, &["url", "provider"], context)?;
+            url_value(
+                obj.get("url").unwrap_or(&Value::Null),
+                &format!("{context}.url"),
+            )?;
+            if let Some(p) = obj.get("provider")
+                && !p.is_null()
+            {
+                string_value(p, &format!("{context}.provider"), 64)?;
+            }
+            Ok(())
+        }
+        Value::String(_) => {
+            url_value(value, context)?;
+            Ok(())
+        }
+        _ => fail(format!(
+            "{context} must be an object with 'url' or a URL string."
+        )),
+    }
+}
+
+fn optional_url(obj: &Map<String, Value>, key: &str, ctx: &str) -> Result<(), MetadataPolicyError> {
+    if let Some(v) = obj.get(key)
+        && !v.is_null()
+    {
+        url_value(v, &format!("{ctx}.{key}"))?;
+    }
+    Ok(())
 }
 
 pub fn validate_release_descriptor(
@@ -355,6 +515,24 @@ pub fn validate_release_descriptor(
         release_version,
         "release descriptor.serverManifest",
     )?;
+    if !client_manifest.starts_with('/')
+        && !server_manifest.starts_with('/')
+        && let (Ok(c), Ok(s)) = (Url::parse(client_manifest), Url::parse(server_manifest))
+        && c.origin() != s.origin()
+    {
+        return fail("release descriptor manifests must share the same origin.");
+    }
+
+    if let Some(launch) = release.get("launch")
+        && !launch.is_null()
+    {
+        validate_launch(launch, "release descriptor.launch")?;
+    }
+    if let Some(pack) = release.get("serverResourcePack")
+        && !pack.is_null()
+    {
+        validate_server_resource_pack(pack, "release descriptor.serverResourcePack")?;
+    }
 
     if let Some(status) = release.get("status") {
         string_value(status, "release descriptor.status", 32)?;
@@ -494,6 +672,18 @@ pub fn validate_client_manifest(
             &format!("{ctx}.id"),
             MAX_ID,
         )?;
+        optional_url(obj, "iconUrl", &ctx)?;
+        optional_url(obj, "sourceUrl", &ctx)?;
+        if let Some(v) = obj.get("filename")
+            && !v.is_null()
+        {
+            plain_file_name(v, &format!("{ctx}.filename"), 255)?;
+        }
+        if let Some(v) = obj.get("description")
+            && !v.is_null()
+        {
+            text_value(v, &format!("{ctx}.description"), MAX_STRING)?;
+        }
         let side = match obj.get("side") {
             Some(v) => {
                 let s = string_value(v, &format!("{ctx}.side"), 32)?;
@@ -562,6 +752,36 @@ pub fn validate_client_manifest(
             preserve_paths.insert(key);
         } else {
             non_preserve_paths.insert(key);
+        }
+
+        if let Some(v) = obj.get("download")
+            && !v.is_null()
+        {
+            validate_manifest_download(v, &format!("{ctx}.download"))?;
+        }
+        if let Some(v) = obj.get("side")
+            && !v.is_null()
+        {
+            let s = string_value(v, &format!("{ctx}.side"), 32)?;
+            if !matches!(s, "client" | "server" | "both") {
+                return fail(format!("{ctx}.side has unsupported value '{s}'."));
+            }
+        }
+        if let Some(v) = obj.get("required")
+            && !v.is_null()
+            && !v.is_boolean()
+        {
+            return fail(format!("{ctx}.required must be a boolean."));
+        }
+        if let Some(v) = obj.get("modId")
+            && !v.is_null()
+        {
+            string_value(v, &format!("{ctx}.modId"), MAX_ID)?;
+        }
+        if let Some(v) = obj.get("source")
+            && !v.is_null()
+        {
+            string_value(v, &format!("{ctx}.source"), 256)?;
         }
 
         let hashes = record(

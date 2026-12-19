@@ -30,7 +30,7 @@ use crate::types::{AuthStorageBackend, AuthStorageStatusDto, ClearCredentialsRes
 
 use super::normalize_portal_url;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredCredentialRecord {
     pub version: u32,
@@ -54,6 +54,33 @@ pub struct StoredCredentialRecord {
     pub minecraft_access_token: Option<String>,
     pub created_at: u64,
     pub updated_at: u64,
+}
+
+impl std::fmt::Debug for StoredCredentialRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoredCredentialRecord")
+            .field("version", &self.version)
+            .field("schema_version", &self.schema_version)
+            .field("portal_url", &self.portal_url)
+            .field("portal_account_id", &self.portal_account_id)
+            .field("portal_username", &self.portal_username)
+            .field("minecraft_uuid", &self.minecraft_uuid)
+            .field("minecraft_username", &self.minecraft_username)
+            .field("account_id", &self.account_id)
+            .field("account_username", &self.account_username)
+            .field("token", &"[REDACTED]")
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "minecraft_access_token",
+                &self.minecraft_access_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("created_at", &self.created_at)
+            .field("updated_at", &self.updated_at)
+            .finish()
+    }
 }
 
 impl Zeroize for StoredCredentialRecord {
@@ -143,8 +170,40 @@ fn dpapi_protect(plaintext: &[u8]) -> Result<Vec<u8>> {
 }
 
 #[cfg(windows)]
+static LOCAL_STATE_LOCK: Mutex<()> = Mutex::new(());
+
+#[cfg(windows)]
 fn ensure_windows_os_crypt_key(user_data_dir: &Path) -> Result<Zeroizing<[u8; 32]>> {
-    if let Ok(existing) = read_os_crypt_key(user_data_dir) {
+    // Serialize the Local State read-modify-write so concurrent saves cannot
+    // clobber each other's key or unrelated entries.
+    let _guard = LOCAL_STATE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    let local_state_path = user_data_dir.join("Local State");
+    let mut root = match fs::read_to_string(&local_state_path) {
+        Ok(raw) => serde_json::from_str::<serde_json::Value>(&raw)
+            .with_context(|| format!("failed to parse {}", local_state_path.display()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(e) => {
+            return Err(anyhow!(e))
+                .with_context(|| format!("failed to read {}", local_state_path.display()));
+        }
+    };
+    if !root.is_object() {
+        bail!(
+            "{} is not a JSON object; refusing to overwrite it",
+            local_state_path.display()
+        );
+    }
+
+    let has_key = root
+        .pointer("/os_crypt/encrypted_key")
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| !s.trim().is_empty());
+    if has_key {
+        let existing = read_os_crypt_key(user_data_dir)
+            .context("existing os_crypt key could not be read; refusing to replace it")?;
         return Ok(Zeroizing::new(existing));
     }
 
@@ -156,18 +215,9 @@ fn ensure_windows_os_crypt_key(user_data_dir: &Path) -> Result<Zeroizing<[u8; 32
     prefixed.extend_from_slice(&protected);
     let b64 = BASE64.encode(&prefixed);
 
-    let local_state_path = user_data_dir.join("Local State");
-    let mut root = if local_state_path.exists() {
-        let raw = fs::read_to_string(&local_state_path).unwrap_or_default();
-        serde_json::from_str::<serde_json::Value>(&raw).unwrap_or_else(|_| serde_json::json!({}))
-    } else {
-        serde_json::json!({})
-    };
-
-    if !root.is_object() {
-        root = serde_json::json!({});
-    }
-    let obj = root.as_object_mut().unwrap();
+    let obj = root
+        .as_object_mut()
+        .ok_or_else(|| anyhow!("Local State is not a JSON object"))?;
     let os_crypt = obj
         .entry("os_crypt")
         .or_insert_with(|| serde_json::json!({}));
@@ -176,13 +226,30 @@ fn ensure_windows_os_crypt_key(user_data_dir: &Path) -> Result<Zeroizing<[u8; 32
     }
     os_crypt
         .as_object_mut()
-        .unwrap()
+        .ok_or_else(|| anyhow!("os_crypt is not a JSON object"))?
         .insert("encrypted_key".to_string(), serde_json::Value::String(b64));
 
     write_atomic_bytes(&local_state_path, serde_json::to_string(&root)?.as_bytes())?;
     Ok(key)
 }
 
+/// True when a credential decryption failure means the ciphertext itself is
+/// unusable (as opposed to a transient I/O, lock or key-access failure).
+#[cfg(windows)]
+fn is_corrupt_ciphertext_error(err: &anyhow::Error) -> bool {
+    if err
+        .chain()
+        .any(|e| e.downcast_ref::<std::io::Error>().is_some())
+    {
+        return false;
+    }
+    err.chain().any(|e| {
+        let msg = e.to_string();
+        msg.contains("authentication/decryption failed")
+            || msg.contains("too short")
+            || msg.contains("is not valid")
+    })
+}
 #[cfg(windows)]
 fn write_atomic_bytes(target: &Path, data: &[u8]) -> Result<()> {
     let dir = target
@@ -514,8 +581,12 @@ impl CredentialStore {
                         None
                     }
                 }
-                Err(_) => {
-                    let _ = self.clear_credentials();
+                Err(e) => {
+                    // Only discard the file when the ciphertext is provably corrupt;
+                    // transient read/lock/key errors must not destroy valid credentials.
+                    if is_corrupt_ciphertext_error(&e) {
+                        let _ = self.clear_credentials();
+                    }
                     None
                 }
             }
@@ -640,6 +711,24 @@ impl CredentialStore {
         }
     }
 
+    #[cfg(windows)]
+    fn persisted_session_present(&self) -> Option<bool> {
+        Some(self.credentials_file_path().exists())
+    }
+
+    #[cfg(not(windows))]
+    fn persisted_session_present(&self) -> Option<bool> {
+        let entry = keyring::Entry::new("lampas-launcher", "credentials").ok()?;
+        match entry.get_password() {
+            Ok(pw) => {
+                drop(Zeroizing::new(pw));
+                Some(true)
+            }
+            Err(keyring::Error::NoEntry) => Some(false),
+            Err(_) => None,
+        }
+    }
+
     pub fn get_storage_status(&self) -> AuthStorageStatusDto {
         let backend = self.detect_backend();
         let session_only = backend == AuthStorageBackend::SessionOnly;
@@ -647,7 +736,11 @@ impl CredentialStore {
             backend,
             session_only,
             persistence_available: !session_only,
-            session_persisted: Some(!session_only && self.credentials_file_path().exists()),
+            session_persisted: if session_only {
+                Some(false)
+            } else {
+                self.persisted_session_present()
+            },
             last_persistence_error: self.last_persistence_error.lock().unwrap().clone(),
             last_cleanup_error: self.last_cleanup_error.lock().unwrap().clone(),
         }

@@ -260,7 +260,7 @@ fn check_source_drift(source: &Path, baseline: &DirInventory) -> Result<()> {
     let current = scan_directory(source)?;
     if current.files.len() != baseline.files.len()
         || current.total_bytes != baseline.total_bytes
-        || current.empty_dirs.len() != baseline.empty_dirs.len()
+        || current.empty_dirs != baseline.empty_dirs
     {
         bail!("Source directory changed during move (file/dir count or total bytes drifted)");
     }
@@ -830,7 +830,7 @@ impl GameDirectoryManager {
         let _ = fs::remove_file(target.join(STAGING_MARKER_FILENAME));
         let _ = fs::remove_file(target.join(MOVE_RECEIPT_FILENAME));
         let source_to_remove = source.to_path_buf();
-        let _ = tokio::task::spawn_blocking(move || fs::remove_dir_all(&source_to_remove)).await;
+        let _ = tokio::task::spawn_blocking(move || remove_real_dir(&source_to_remove)).await;
         let _ = fs::remove_file(&journal_path);
 
         if let Some(cb) = progress_cb {
@@ -909,39 +909,67 @@ impl GameDirectoryManager {
             Self::quarantine_journal(user_data_dir, "Source and target are identical")?;
             bail!("Invalid move journal quarantined: overlapping paths");
         }
+        if let Err(reason) = validate_journal_endpoint(&source, "source")
+            .and_then(|()| validate_journal_endpoint(&target, "target"))
+        {
+            Self::quarantine_journal(user_data_dir, &format!("Unsafe move journal: {reason}"))?;
+            bail!("Unsafe move journal quarantined: {reason}");
+        }
+        let s_key = normalize_path_key(&source);
+        let t_key = normalize_path_key(&target);
+        if s_key.starts_with(&format!("{t_key}/")) || t_key.starts_with(&format!("{s_key}/")) {
+            Self::quarantine_journal(user_data_dir, "Source and target overlap")?;
+            bail!("Invalid move journal quarantined: overlapping paths");
+        }
+        let staging_path: Option<PathBuf> = match &journal.staging {
+            Some(st) => {
+                let p = PathBuf::from(st);
+                if let Err(reason) = validate_journal_staging(&p, &target) {
+                    Self::quarantine_journal(
+                        user_data_dir,
+                        &format!("Unsafe move journal staging: {reason}"),
+                    )?;
+                    bail!("Unsafe move journal quarantined: {reason}");
+                }
+                // Only trust (delete or promote) staging that carries our marker.
+                if staging_marker_matches(&p, &journal) {
+                    Some(p)
+                } else {
+                    None
+                }
+            }
+            None => None,
+        };
 
         match journal.phase {
             JournalPhase::Preparing
             | JournalPhase::Renaming
             | JournalPhase::Copying
             | JournalPhase::Verifying => {
-                if let Some(st) = &journal.staging {
-                    let st_path = PathBuf::from(st);
-                    if st_path.exists() {
-                        let _ = fs::remove_dir_all(&st_path);
-                    }
+                if let Some(st_path) = &staging_path {
+                    let _ = remove_real_dir(st_path);
                 }
                 let _ = fs::remove_file(&journal_path);
                 Ok(Some(journal.source))
             }
             JournalPhase::Finalizing => {
                 if !journal.staging_verified {
-                    if let Some(st) = &journal.staging {
-                        let _ = fs::remove_dir_all(st);
+                    if let Some(st_path) = &staging_path {
+                        let _ = remove_real_dir(st_path);
                     }
                     let _ = fs::remove_file(&journal_path);
                     return Ok(Some(journal.source));
                 }
                 if !target.exists()
-                    && let Some(st) = &journal.staging
-                    && Path::new(st).exists()
+                    && let Some(st_path) = &staging_path
+                    && st_path.exists()
                 {
-                    rename_with_lock_retry(Path::new(st), &target)?;
+                    rename_with_lock_retry(st_path, &target)?;
                 }
                 if target.exists() {
                     if source.exists() {
                         verify_target_completeness(&source, &target)?;
-                        fs::remove_dir_all(&source)?;
+                        remove_real_dir(&source)?;
                     }
                     let _ = fs::remove_file(target.join(STAGING_MARKER_FILENAME));
                     let _ = fs::remove_file(target.join(MOVE_RECEIPT_FILENAME));
@@ -957,7 +985,14 @@ impl GameDirectoryManager {
             JournalPhase::Cleaning => {
                 if target.exists() && target.join(".lampas").exists() {
                     if source.exists() {
-                        let _ = fs::remove_dir_all(&source);
+                        if !source.join(".lampas").exists() {
+                            Self::quarantine_journal(
+                                user_data_dir,
+                                "Cleaning phase source directory is missing .lampas",
+                            )?;
+                            bail!("Cleaning recovery failed; journal quarantined");
+                        }
+                        let _ = remove_real_dir(&source);
                     }
                     let _ = fs::remove_file(&journal_path);
                     return Ok(Some(journal.target));
@@ -967,6 +1002,125 @@ impl GameDirectoryManager {
             }
         }
     }
+}
+
+/// Removes a directory tree only when `path` itself is a real directory (never a symlink,
+/// junction or file).
+fn remove_real_dir(path: &Path) -> std::io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if is_reparse_or_symlink(&meta) || !meta.is_dir() {
+        return Err(std::io::Error::other(format!(
+            "refusing to remove non-directory or link '{}'",
+            path.display()
+        )));
+    }
+    fs::remove_dir_all(path)
+}
+
+fn trim_sep_key(p: &Path) -> String {
+    normalize_path_key(p)
+}
+
+fn home_dir_key() -> Option<String> {
+    let raw = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .filter(|v| !v.is_empty())?;
+    let p = PathBuf::from(raw);
+    let canon = fs::canonicalize(&p).unwrap_or(p);
+    let key = trim_sep_key(&canon);
+    Some(key.strip_prefix("//?/").map(str::to_string).unwrap_or(key))
+}
+
+fn journal_path_key(p: &Path) -> String {
+    let canon = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let key = trim_sep_key(&canon);
+    key.strip_prefix("//?/").map(str::to_string).unwrap_or(key)
+}
+
+fn validate_journal_endpoint(p: &Path, label: &str) -> std::result::Result<(), String> {
+    if !p.is_absolute() {
+        return Err(format!("{label} path is not absolute"));
+    }
+    if p.parent().is_none() {
+        return Err(format!("{label} path is a filesystem root"));
+    }
+    if p.components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(format!("{label} path contains '..'"));
+    }
+    if let Some(home) = home_dir_key() {
+        let key = journal_path_key(p);
+        if key == home || home.starts_with(&format!("{key}/")) {
+            return Err(format!("{label} path is or contains the home directory"));
+        }
+    }
+    match fs::symlink_metadata(p) {
+        Ok(meta) => {
+            if is_reparse_or_symlink(&meta) {
+                return Err(format!("{label} path is a symlink or junction"));
+            }
+            if !meta.is_dir() {
+                return Err(format!("{label} path is not a directory"));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{label} path unreadable: {e}")),
+    }
+    Ok(())
+}
+
+fn validate_journal_staging(staging: &Path, target: &Path) -> std::result::Result<(), String> {
+    if !staging.is_absolute() || staging.parent().is_none() {
+        return Err("staging path is not an absolute non-root path".to_string());
+    }
+    if staging
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("staging path contains '..'".to_string());
+    }
+    let name_ok = staging
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with(".lampas-moving-") && n.len() > ".lampas-moving-".len());
+    if !name_ok {
+        return Err("staging directory name is not a .lampas-moving-* directory".to_string());
+    }
+    if let (Some(sp), Some(tp)) = (staging.parent(), target.parent())
+        && normalize_path_key(sp) != normalize_path_key(tp)
+    {
+        return Err("staging is not a sibling of the target".to_string());
+    }
+    match fs::symlink_metadata(staging) {
+        Ok(meta) => {
+            if is_reparse_or_symlink(&meta) || !meta.is_dir() {
+                return Err("staging path is a symlink, junction or not a directory".to_string());
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("staging path unreadable: {e}")),
+    }
+    Ok(())
+}
+
+fn staging_marker_matches(staging: &Path, journal: &DirectoryMoveJournal) -> bool {
+    let marker_path = staging.join(STAGING_MARKER_FILENAME);
+    let Ok(meta) = fs::symlink_metadata(&marker_path) else {
+        return false;
+    };
+    if is_reparse_or_symlink(&meta) || !meta.is_file() || meta.len() > 64 * 1024 {
+        return false;
+    }
+    let Ok(raw) = fs::read_to_string(&marker_path) else {
+        return false;
+    };
+    let Ok(marker) = serde_json::from_str::<StagingMarker>(&raw) else {
+        return false;
+    };
+    marker.operation_id == journal.operation_id
+        && marker.source == journal.source
+        && marker.target == journal.target
 }
 
 fn verify_target_completeness(source: &Path, target: &Path) -> Result<()> {

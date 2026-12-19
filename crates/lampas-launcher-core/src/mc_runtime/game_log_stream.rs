@@ -396,6 +396,11 @@ impl BoundedLogBatchTransport {
             let count = entries.len() as u64;
             st.metrics.dispatched_count += count;
             st.metrics.dispatched_bytes += bytes as u64;
+            st.in_flight = Some(InFlightBatch {
+                batch_id,
+                entries_count: count,
+                bytes: bytes as u64,
+            });
 
             (
                 LogBatch {
@@ -411,16 +416,17 @@ impl BoundedLogBatchTransport {
 
         let batch_id = batch.batch_id;
         let dropped = batch.dropped;
+        let _ = (batch_entries_count, batch_bytes);
         let sent = sender(batch);
-        let mut st = state.lock().unwrap();
-        if sent {
-            st.in_flight = Some(InFlightBatch {
-                batch_id,
-                entries_count: batch_entries_count,
-                bytes: batch_bytes,
-            });
-        } else {
-            st.in_flight = None;
+        if !sent {
+            let mut st = state.lock().unwrap();
+            if st
+                .in_flight
+                .as_ref()
+                .is_some_and(|f| f.batch_id == batch_id)
+            {
+                st.in_flight = None;
+            }
             st.dropped_since_dispatch += dropped;
         }
     }

@@ -421,13 +421,25 @@ fn read_windows_command_line(pid: u32) -> Option<String> {
             return None;
         }
 
-        let us = &*(buf.as_ptr() as *const UnicodeString);
-        if us.length == 0 || us.buffer.is_null() {
+        let us: UnicodeString = std::ptr::read_unaligned(buf.as_ptr() as *const UnicodeString);
+        if us.length == 0 || !us.length.is_multiple_of(2) || us.buffer.is_null() {
             return None;
         }
-        let char_len = (us.length as usize) / 2;
-        let slice = std::slice::from_raw_parts(us.buffer, char_len);
-        let text = String::from_utf16_lossy(slice).trim().to_string();
+        let base = buf.as_ptr() as usize;
+        let end_of_buf = base.checked_add(buf.len().min(needed as usize))?;
+        let start = us.buffer as usize;
+        let end = start.checked_add(us.length as usize)?;
+        if start < base || end > end_of_buf {
+            return None;
+        }
+        let offset = start - base;
+        let units: Vec<u16> = buf[offset..offset + us.length as usize]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        let text = String::from_utf16_lossy(&units).trim().to_string();
         if text.is_empty() { None } else { Some(text) }
     }
 }

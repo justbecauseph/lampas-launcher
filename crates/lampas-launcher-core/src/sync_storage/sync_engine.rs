@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -17,9 +17,15 @@ use crate::types::{
     SyncStatus,
 };
 
+use crate::policy_config::path_policy::{
+    PathOwnershipCategory, PhysicalAncestryOptions, canonicalize_relative_path,
+    check_physical_ancestry_sync, get_ownership_category, is_path_protected,
+};
+
 use super::file_transfer::{
     HashAlgorithm, TRANSFER_LIMITS, download_verified, is_reparse_or_symlink,
-    place_seed_file_if_absent, run_bounded_pool, write_atomic_file,
+    normalize_expected_digest, place_seed_file_if_absent, replace_file_atomic, run_bounded_pool,
+    write_atomic_file,
 };
 use super::sync_safety::{SyncBlockReason, SyncSafety};
 
@@ -192,24 +198,73 @@ pub fn search_mod_catalog<'a>(
 }
 
 pub fn canonicalize_rel_path(rel: &str) -> Result<String> {
-    if rel.is_empty() || rel.chars().any(|c| c.is_control()) {
-        bail!("Invalid path '{rel}'");
-    }
-    let normalized = rel.replace('\\', "/");
-    if normalized.starts_with('/') || normalized.contains("//") || normalized.contains(':') {
+    if rel.ends_with('/') || rel.ends_with('\\') {
         bail!("Unsafe path '{rel}'");
     }
-    let parts: Vec<&str> = normalized.split('/').collect();
-    for p in &parts {
-        if p.is_empty()
-            || *p == "."
-            || *p == ".."
-            || matches!(*p, "__proto__" | "constructor" | "prototype")
-        {
-            bail!("Unsafe path segment '{p}' in '{rel}'");
-        }
+    let canonical =
+        canonicalize_relative_path(rel).map_err(|e| anyhow!("Unsafe path '{rel}': {e}"))?;
+    if get_ownership_category(&canonical) == PathOwnershipCategory::ReservedInternal {
+        bail!("Path '{rel}' targets the reserved .lampas namespace");
     }
-    Ok(parts.join("/"))
+    Ok(canonical)
+}
+
+fn ancestry_opts() -> PhysicalAncestryOptions {
+    PhysicalAncestryOptions {
+        disallow_symlinks: true,
+        ..Default::default()
+    }
+}
+
+/// True when `canonical` is a direct child of `mods/` (case-insensitive).
+fn is_direct_mods_child(canonical: &str) -> bool {
+    let lower = canonical.to_ascii_lowercase();
+    lower
+        .strip_prefix("mods/")
+        .is_some_and(|rest| !rest.is_empty() && !rest.contains('/'))
+}
+
+fn ancestry_of_parent(game_dir: &Path, dest: &Path) -> Result<()> {
+    let parent = dest.parent().unwrap_or(game_dir);
+    check_physical_ancestry_sync(game_dir, parent, &ancestry_opts())
+        .map_err(|e| anyhow!("Unsafe path ancestry for '{}': {e}", dest.display()))
+}
+
+fn stream_copy_atomic(src: &Path, dest: &Path) -> Result<()> {
+    use std::io::Write;
+    let meta = std::fs::symlink_metadata(src)?;
+    if is_reparse_or_symlink(&meta) || !meta.is_file() {
+        bail!("Refusing non-regular cache blob '{}'", src.display());
+    }
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file_name = dest.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let staging = dest.with_file_name(format!(
+        ".{file_name}.tmp.{}.{}",
+        std::process::id(),
+        rand::random::<u32>()
+    ));
+    let copy_res = (|| -> std::io::Result<()> {
+        let mut input = std::fs::File::open(src)?;
+        let mut out = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&staging)?;
+        std::io::copy(&mut input, &mut out)?;
+        out.flush()?;
+        out.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = copy_res {
+        let _ = std::fs::remove_file(&staging);
+        return Err(e.into());
+    }
+    if let Err(e) = replace_file_atomic(&staging, dest) {
+        let _ = std::fs::remove_file(&staging);
+        return Err(e.into());
+    }
+    Ok(())
 }
 
 pub fn is_protected_player_data(canonical: &str) -> bool {
@@ -230,9 +285,17 @@ fn compute_sha256_file(path: &Path) -> Result<(u64, String, f64)> {
     if is_reparse_or_symlink(&meta) || !meta.is_file() {
         bail!("Refusing non-regular file '{}'", path.display());
     }
-    let bytes = std::fs::read(path)?;
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();
-    hasher.update(&bytes);
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
     let hex = format!("{:x}", hasher.finalize());
     let mtime_ms = meta
         .modified()
@@ -292,6 +355,7 @@ fn path_key(rel: &str) -> String {
 
 pub fn get_installed_runtime(game_dir: &Path) -> Option<InstalledRuntimeInfo> {
     let release_path = game_dir.join(".lampas").join("release.json");
+    check_physical_ancestry_sync(game_dir, &release_path, &ancestry_opts()).ok()?;
     let raw = std::fs::read_to_string(release_path).ok()?;
     let rel: ReleaseDescriptor = serde_json::from_str(&raw).ok()?;
     Some(InstalledRuntimeInfo {
@@ -367,7 +431,11 @@ impl LauncherSync {
         }
 
         let lampas_dir = opts.game_dir.join(".lampas");
+        check_physical_ancestry_sync(opts.game_dir, &lampas_dir, &ancestry_opts())
+            .map_err(|e| anyhow!("Unsafe .lampas directory: {e}"))?;
         std::fs::create_dir_all(&lampas_dir)?;
+        check_physical_ancestry_sync(opts.game_dir, &lampas_dir, &ancestry_opts())
+            .map_err(|e| anyhow!("Unsafe .lampas directory: {e}"))?;
 
         let state_path = lampas_dir.join("installation.json");
         let prev_state: InstallationState = std::fs::read_to_string(&state_path)
@@ -420,18 +488,23 @@ impl LauncherSync {
         let mut manifest_paths: HashSet<String> = HashSet::new();
         for f in &opts.manifest.files {
             let canonical = canonicalize_rel_path(&f.path)?;
-            if let Some(basename) = Path::new(&canonical).file_name().and_then(|n| n.to_str())
+            if is_direct_mods_child(&canonical)
+                && let Some(basename) = Path::new(&canonical).file_name().and_then(|n| n.to_str())
                 && disabled_filenames.contains(&path_key(basename))
             {
                 continue;
             }
-            if is_protected_player_data(&canonical)
+            if (is_protected_player_data(&canonical) || is_path_protected(&canonical))
                 && !is_preserved_seed_file(&canonical, &f.policy)
             {
                 bail!("Manifest targets protected player data path '{canonical}'");
             }
+            let digest = normalize_expected_digest(HashAlgorithm::Sha256, &f.hashes.sha256)
+                .map_err(|e| anyhow!("Invalid sha256 for '{canonical}': {e}"))?;
+            let mut entry = f.clone();
+            entry.hashes.sha256 = digest;
             manifest_paths.insert(path_key(&canonical));
-            manifest_entries.push((canonical, f.clone()));
+            manifest_entries.push((canonical, entry));
         }
 
         // Phase 1: Classify which files need downloading
@@ -442,6 +515,7 @@ impl LauncherSync {
             dest_path: PathBuf,
             prev_entry: Option<InstalledFileEntry>,
             full_repair: bool,
+            game_dir: PathBuf,
         }
 
         let check_items: Vec<CheckItem> = manifest_entries
@@ -452,6 +526,7 @@ impl LauncherSync {
                 dest_path: opts.game_dir.join(canonical),
                 prev_entry: prev_state.files.get(canonical).cloned(),
                 full_repair: opts.full_repair,
+                game_dir: opts.game_dir.to_path_buf(),
             })
             .collect();
 
@@ -466,6 +541,7 @@ impl LauncherSync {
             async move {
                 let res = tokio::task::spawn_blocking(move || -> Result<_> {
                     let policy = item.entry.policy.as_str();
+                    ancestry_of_parent(&item.game_dir, &item.dest_path)?;
                     let meta = match std::fs::symlink_metadata(&item.dest_path) {
                         Ok(m) => {
                             if is_reparse_or_symlink(&m) {
@@ -589,8 +665,9 @@ impl LauncherSync {
         let dl_items: Vec<DlItem> = to_download
             .iter()
             .map(|(canonical, entry)| {
+                // Digest was validated and normalized during manifest canonicalization.
                 let sha = entry.hashes.sha256.to_ascii_lowercase();
-                let prefix = &sha[..2.min(sha.len())];
+                let prefix = &sha[..2];
                 let cache_path = cache_root.join(prefix).join(&sha);
                 let url = if entry.download.url.starts_with("http://")
                     || entry.download.url.starts_with("https://")
@@ -622,6 +699,13 @@ impl LauncherSync {
                 bytes_downloaded: 0,
                 total_bytes: total_dl_bytes,
             });
+        }
+
+        for item in &dl_items {
+            if let Some(parent) = item.cache_path.parent() {
+                check_physical_ancestry_sync(opts.game_dir, parent, &ancestry_opts())
+                    .map_err(|e| anyhow!("Unsafe cache path ancestry: {e}"))?;
+            }
         }
 
         let client_ref = client.clone();
@@ -699,9 +783,26 @@ impl LauncherSync {
         // Phase 3: Place downloaded files ONLY after all downloads succeed
         for (idx, item) in dl_items.iter().enumerate() {
             let dest = opts.game_dir.join(&item.canonical);
-            let bytes = std::fs::read(&item.cache_path)
-                .with_context(|| format!("reading cached blob for {}", item.canonical))?;
+            ancestry_of_parent(opts.game_dir, &dest)?;
             if item.entry.policy == "PRESERVE" {
+                use std::io::Read;
+                const MAX_SEED_BYTES: u64 = 64 * 1024 * 1024;
+                let cache_meta = std::fs::symlink_metadata(&item.cache_path)
+                    .with_context(|| format!("reading cached blob for {}", item.canonical))?;
+                if is_reparse_or_symlink(&cache_meta)
+                    || !cache_meta.is_file()
+                    || cache_meta.len() > MAX_SEED_BYTES
+                {
+                    bail!("Refusing cached seed blob for {}", item.canonical);
+                }
+                let mut bytes = Vec::new();
+                std::fs::File::open(&item.cache_path)
+                    .with_context(|| format!("reading cached blob for {}", item.canonical))?
+                    .take(MAX_SEED_BYTES + 1)
+                    .read_to_end(&mut bytes)?;
+                if bytes.len() as u64 > MAX_SEED_BYTES {
+                    bail!("Refusing oversized cached seed blob for {}", item.canonical);
+                }
                 place_seed_file_if_absent(&dest, &bytes)?;
                 if !is_preserved_seed_file(&item.canonical, &item.entry.policy) {
                     let (sz, sha, mt) = compute_sha256_file(&dest)?;
@@ -717,7 +818,8 @@ impl LauncherSync {
                     );
                 }
             } else {
-                write_atomic_file(&dest, &bytes)?;
+                stream_copy_atomic(&item.cache_path, &dest)
+                    .with_context(|| format!("installing {}", item.canonical))?;
                 let (sz, sha, mt) = compute_sha256_file(&dest)?;
                 next_files.insert(
                     item.canonical.clone(),
@@ -766,7 +868,15 @@ impl LauncherSync {
             }
         }
 
-        for (old_rel, old_entry) in &prev_state.files {
+        for (old_rel_raw, old_entry) in &prev_state.files {
+            // installation.json is untrusted on disk: re-validate every recorded path.
+            let Ok(old_rel_owned) = canonicalize_rel_path(old_rel_raw) else {
+                continue;
+            };
+            let old_rel = old_rel_owned.as_str();
+            if is_path_protected(old_rel) {
+                continue;
+            }
             let old_key = path_key(old_rel);
             let old_basename = Path::new(old_rel)
                 .file_name()
@@ -775,8 +885,9 @@ impl LauncherSync {
             let old_base_jar = old_basename
                 .strip_suffix(".disabled")
                 .unwrap_or(old_basename);
-            let is_custom_mod = custom_mod_keys.contains(&path_key(old_basename))
-                || custom_mod_keys.contains(&path_key(old_base_jar));
+            let is_custom_mod = is_direct_mods_child(old_rel)
+                && (custom_mod_keys.contains(&path_key(old_basename))
+                    || custom_mod_keys.contains(&path_key(old_base_jar)));
             if old_entry.policy != "MANAGED"
                 || manifest_paths.contains(&old_key)
                 || is_protected_player_data(old_rel)
@@ -786,6 +897,9 @@ impl LauncherSync {
                 continue;
             }
             let full = opts.game_dir.join(old_rel);
+            check_physical_ancestry_sync(opts.game_dir, &full, &ancestry_opts()).map_err(|e| {
+                anyhow!("Refusing to delete obsolete managed path '{old_rel}': {e}")
+            })?;
             if let Ok(meta) = std::fs::symlink_metadata(&full) {
                 if is_reparse_or_symlink(&meta) {
                     bail!("Refusing to delete symlink at obsolete managed path '{old_rel}'");
@@ -797,7 +911,19 @@ impl LauncherSync {
         }
 
         let mods_dir = opts.game_dir.join("mods");
-        if mods_dir.exists() {
+        check_physical_ancestry_sync(opts.game_dir, &mods_dir, &ancestry_opts())
+            .map_err(|e| anyhow!("Unsafe mods/ directory: {e}"))?;
+        let mods_is_dir = match std::fs::symlink_metadata(&mods_dir) {
+            Ok(m) => {
+                if is_reparse_or_symlink(&m) {
+                    bail!("Refusing to clean symlinked mods/ directory");
+                }
+                m.is_dir()
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => return Err(e.into()),
+        };
+        if mods_is_dir {
             for entry in std::fs::read_dir(&mods_dir)? {
                 let entry = entry?;
                 let file_name = entry.file_name().to_string_lossy().to_string();

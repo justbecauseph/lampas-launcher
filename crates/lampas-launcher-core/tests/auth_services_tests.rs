@@ -1,5 +1,5 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use lampas_launcher_core::auth_services::auth::{BrowserOpener, LauncherAuth};
 use lampas_launcher_core::auth_services::callback_page::{
@@ -16,10 +16,60 @@ use lampas_launcher_core::auth_services::session_manager::SessionManager;
 use lampas_launcher_core::auth_services::update_check::{
     LauncherUpdateChecker, interpret_latest_release, interpret_store_catalog,
 };
+use lampas_launcher_core::policy_config::{DevelopmentPortalPolicy, PortalPolicy};
 use lampas_launcher_core::types::{MinecraftServerState, UpdateSource};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+
+static POLICY_LOCK: Mutex<()> = Mutex::new(());
+
+/// Serializes tests that touch the process-wide Portal policy and restores
+/// `PortalPolicy::reset_for_testing()` when dropped.
+struct PolicyGuard {
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl PolicyGuard {
+    fn loopback_enabled() -> Self {
+        let guard = Self::disabled();
+        PortalPolicy::configure_development_policy(Some(DevelopmentPortalPolicy {
+            allow_loopback: true,
+            allowed_remote_hosts: vec![],
+        }));
+        guard
+    }
+
+    fn disabled() -> Self {
+        let lock = POLICY_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        PortalPolicy::reset_for_testing();
+        Self { _lock: lock }
+    }
+}
+
+impl Drop for PolicyGuard {
+    fn drop(&mut self) {
+        PortalPolicy::reset_for_testing();
+    }
+}
+
+fn sample_user(id: &str) -> lampas_launcher_core::types::UserProfile {
+    lampas_launcher_core::types::UserProfile {
+        id: id.to_string(),
+        name: "PlayerOne".to_string(),
+        discord_id: None,
+        discord_tag: None,
+        minecraft_uuid: Some("11111111222233334444555566667777".to_string()),
+        minecraft_username: Some("PlayerOne".to_string()),
+        minecraft_access_token: Some("mc-user-secret".to_string()),
+        is_admin: false,
+        is_tech: false,
+        roles: vec![],
+        allowed_channels: vec![],
+    }
+}
 
 fn sample_record(portal_url: &str) -> StoredCredentialRecord {
     StoredCredentialRecord {
@@ -142,6 +192,7 @@ fn callback_page_escapes_html_and_renders_maraha() {
 
 #[tokio::test]
 async fn auth_loopback_pkce_guards_and_exchange() {
+    let _policy = PolicyGuard::loopback_enabled();
     // Mock portal /api/v1/auth/exchange, /api/v1/auth/verify, /api/v1/auth/refresh
     let portal_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let portal_port = portal_listener.local_addr().unwrap().port();
@@ -300,6 +351,7 @@ async fn auth_loopback_pkce_guards_and_exchange() {
 
 #[tokio::test]
 async fn session_manager_coalesces_concurrent_refreshes() {
+    let _policy = PolicyGuard::loopback_enabled();
     let dir = TempDir::new().unwrap();
     let store = Arc::new(CredentialStore::new(dir.path().to_path_buf()));
 
@@ -376,6 +428,7 @@ async fn session_manager_coalesces_concurrent_refreshes() {
 
 #[tokio::test]
 async fn cosmetics_validates_png_and_clears_on_logout() {
+    let _policy = PolicyGuard::loopback_enabled();
     // 1x1 valid PNG bytes
     let png_1x1: Vec<u8> = vec![
         137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6,
@@ -419,6 +472,7 @@ async fn cosmetics_validates_png_and_clears_on_logout() {
 
 #[tokio::test]
 async fn server_status_client_parses_status_and_rejects_redirects() {
+    let _policy = PolicyGuard::loopback_enabled();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let portal_url = format!("http://127.0.0.1:{port}");
@@ -498,6 +552,7 @@ fn update_check_interprets_store_and_github_payloads() {
 fn external_web_url_validation_blocks_dangerous_schemes_and_control_chars() {
     use lampas_launcher_core::auth_services::validate_external_web_url;
 
+    let _policy = PolicyGuard::loopback_enabled();
     assert!(validate_external_web_url("https://portal.lampas.town/auth/launcher").is_ok());
     assert!(validate_external_web_url("http://127.0.0.1:8080/callback").is_ok());
     assert!(validate_external_web_url("http://localhost:3000").is_ok());
@@ -512,6 +567,7 @@ fn external_web_url_validation_blocks_dangerous_schemes_and_control_chars() {
 
 #[tokio::test]
 async fn auth_loopback_invalid_state_probe_does_not_abort_login() {
+    let _policy = PolicyGuard::loopback_enabled();
     let portal_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let portal_port = portal_listener.local_addr().unwrap().port();
     let portal_url = format!("http://127.0.0.1:{portal_port}");
@@ -577,4 +633,204 @@ async fn auth_loopback_invalid_state_probe_does_not_abort_login() {
     let auth = LauncherAuth::with_browser_opener(opener);
     let res = auth.login(&portal_url).await.unwrap();
     assert_eq!(res.token, "exchanged-jwt");
+}
+
+#[test]
+fn external_web_url_rejects_loopback_without_dev_policy() {
+    use lampas_launcher_core::auth_services::validate_external_web_url;
+
+    let _policy = PolicyGuard::disabled();
+    assert!(validate_external_web_url("https://portal.lampas.town/").is_ok());
+    assert!(validate_external_web_url("http://127.0.0.1:8080/callback").is_err());
+    assert!(validate_external_web_url("http://localhost:3000").is_err());
+
+    PortalPolicy::configure_development_policy(Some(DevelopmentPortalPolicy {
+        allow_loopback: true,
+        allowed_remote_hosts: vec![],
+    }));
+    assert!(validate_external_web_url("http://127.0.0.1:8080/callback").is_ok());
+    PortalPolicy::set_production_override(Some(true));
+    assert!(validate_external_web_url("http://127.0.0.1:8080/callback").is_err());
+}
+
+#[test]
+fn portal_url_normalization_rejects_unapproved_hosts_and_loopback() {
+    use lampas_launcher_core::auth_services::normalize_portal_url;
+
+    let _policy = PolicyGuard::disabled();
+    assert!(normalize_portal_url("").is_err());
+    assert!(normalize_portal_url("   ").is_err());
+    assert_eq!(
+        normalize_portal_url("https://dev.lampas.town").unwrap(),
+        "https://dev.lampas.town"
+    );
+    assert!(normalize_portal_url("https://evil.example.com").is_err());
+    assert!(normalize_portal_url("http://127.0.0.1:3000").is_err());
+
+    PortalPolicy::configure_development_policy(Some(DevelopmentPortalPolicy {
+        allow_loopback: true,
+        allowed_remote_hosts: vec![],
+    }));
+    assert_eq!(
+        normalize_portal_url("http://127.0.0.1:3000").unwrap(),
+        "http://127.0.0.1:3000"
+    );
+    assert!(normalize_portal_url("https://evil.example.com").is_err());
+}
+
+#[tokio::test]
+async fn cosmetics_reject_unapproved_hosts_and_private_redirects() {
+    let _policy = PolicyGuard::loopback_enabled();
+    let broker = CosmeticImageBroker::new(true);
+    assert!(
+        broker
+            .get_or_fetch("evil:host", "https://evil.example.com/icon.png")
+            .await
+            .is_none()
+    );
+    assert!(
+        broker
+            .get_or_fetch("evil:scheme", "http://dev.lampas.town/icon.png")
+            .await
+            .is_none()
+    );
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_clone = hits.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            hits_clone.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 2048];
+            let _ = stream.read(&mut buf).await;
+            let resp = "HTTP/1.1 302 Found\r\nLocation: http://10.0.0.1/internal.png\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(resp.as_bytes()).await;
+        }
+    });
+    let url = format!("http://127.0.0.1:{port}/redirect.png");
+    assert!(broker.get_or_fetch("redir:private", &url).await.is_none());
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    drop(_policy);
+    let _policy = PolicyGuard::disabled();
+    let broker = CosmeticImageBroker::new(true);
+    assert!(broker.get_or_fetch("loop:off", &url).await.is_none());
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn secrets_are_redacted_from_debug_output() {
+    let rec = sample_record("https://dev.lampas.town");
+    let dbg = format!("{rec:?}");
+    assert!(dbg.contains("[REDACTED]"));
+    for secret in ["jwt-token-secret", "refresh-secret", "mc-secret"] {
+        assert!(!dbg.contains(secret), "debug leaked {secret}");
+    }
+
+    let user = sample_user("u1");
+    let dbg = format!("{user:?}");
+    assert!(!dbg.contains("mc-user-secret"));
+    assert!(dbg.contains("[REDACTED]"));
+
+    let dir = TempDir::new().unwrap();
+    let store = Arc::new(CredentialStore::new(dir.path().to_path_buf()).with_session_only(true));
+    let _policy = PolicyGuard::disabled();
+    let mgr = SessionManager::new(store, "https://dev.lampas.town").unwrap();
+    mgr.save_login_result(
+        "https://dev.lampas.town",
+        &user,
+        "session-jwt-secret",
+        Some("session-refresh-secret"),
+    )
+    .unwrap();
+    let dbg = format!("{:?}", mgr.active_session().unwrap());
+    for secret in [
+        "session-jwt-secret",
+        "session-refresh-secret",
+        "mc-user-secret",
+    ] {
+        assert!(!dbg.contains(secret), "debug leaked {secret}");
+    }
+}
+
+#[test]
+fn save_login_result_advances_session_epoch() {
+    let _policy = PolicyGuard::disabled();
+    let dir = TempDir::new().unwrap();
+    let store = Arc::new(CredentialStore::new(dir.path().to_path_buf()).with_session_only(true));
+    let mgr = SessionManager::new(store, "https://dev.lampas.town").unwrap();
+    let before = mgr.session_epoch();
+    mgr.save_login_result("https://dev.lampas.town", &sample_user("u1"), "jwt", None)
+        .unwrap();
+    assert!(mgr.session_epoch() > before);
+}
+
+#[tokio::test]
+async fn coalesced_refresh_errors_and_does_not_resurrect_after_logout() {
+    let _policy = PolicyGuard::loopback_enabled();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let portal_url = format!("http://127.0.0.1:{port}");
+
+    let (req_seen_tx, req_seen_rx) = tokio::sync::oneshot::channel::<()>();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        if let Ok((mut stream, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf).await;
+            let _ = req_seen_tx.send(());
+            let _ = release_rx.await;
+            let body = serde_json::json!({
+                "user": {
+                    "id": "u1",
+                    "name": "PlayerOne",
+                    "minecraftUuid": "11111111222233334444555566667777",
+                    "minecraftUsername": "PlayerOne",
+                    "isAdmin": false,
+                    "isTech": false,
+                    "roles": [],
+                    "allowedChannels": []
+                },
+                "token": "new-jwt",
+                "refreshToken": "new-refresh"
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let dir = TempDir::new().unwrap();
+    let store = Arc::new(CredentialStore::new(dir.path().to_path_buf()).with_session_only(true));
+    let mgr = Arc::new(SessionManager::new(store, &portal_url).unwrap());
+    mgr.save_login_result(
+        &portal_url,
+        &sample_user("u1"),
+        "old-jwt",
+        Some("old-refresh"),
+    )
+    .unwrap();
+
+    let auth = Arc::new(LauncherAuth::new());
+    let mgr_task = mgr.clone();
+    let auth_task = auth.clone();
+    let refresh_handle = tokio::spawn(async move { mgr_task.coalesced_refresh(&auth_task).await });
+
+    req_seen_rx.await.unwrap();
+    mgr.logout().unwrap();
+    let _ = release_tx.send(());
+
+    let res = refresh_handle.await.unwrap();
+    assert!(
+        res.is_err(),
+        "refresh completing after logout must fail, got {res:?}"
+    );
+    assert!(
+        mgr.active_session().is_none(),
+        "logout must not be undone by an in-flight refresh"
+    );
 }

@@ -102,6 +102,35 @@ fn line_by_line_redaction_handles_files_over_64kib_and_oversized_single_line() {
 }
 
 #[test]
+fn chat_continuation_with_bracket_prefix_is_dropped_until_next_timestamp() {
+    let ctx = ScrubContext::default();
+    let log = "\
+[12:00:01] [Render thread/INFO]: [CHAT] <Alice> hi
+[not a timestamp] leaked continuation
+[12:00:02] [Render thread/INFO]: Kept line
+";
+    let scrubbed = scrub_diagnostic_text(log, DiagnosticFileKind::LatestLog, &ctx);
+    assert!(!scrubbed.contains("leaked continuation"));
+    assert!(scrubbed.contains("Kept line"));
+}
+
+#[test]
+fn extra_secret_keys_are_redacted_with_colon_and_equals() {
+    let ctx = ScrubContext::default();
+    for line in [
+        "access_token=abc123secret",
+        "refresh_token: abc123secret",
+        "client_secret = abc123secret",
+        "api_key=abc123secret",
+        "password: abc123secret",
+        "code_verifier=abc123secret",
+    ] {
+        let out = scrub_diagnostic_line(line, &ctx);
+        assert!(!out.contains("abc123secret"), "leaked in {line:?}: {out:?}");
+    }
+}
+
+#[test]
 fn hs_err_pid_strips_environment_variables_section_and_preserves_rest() {
     let ctx = ScrubContext::new(vec!["/home/bob".to_string()], vec!["bob".to_string()]);
     let hs_err = "\

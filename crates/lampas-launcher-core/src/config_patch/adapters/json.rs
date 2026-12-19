@@ -7,6 +7,9 @@ use crate::config_patch::types::{ConfigOperation, ConfigPatchAdapter, PatchResul
 
 pub struct JsonConfigAdapter;
 
+/// Maximum operations accepted in one patch.
+const MAX_OPERATIONS: usize = 1024;
+
 fn parse_options() -> ParseOptions {
     ParseOptions {
         allow_comments: true,
@@ -155,22 +158,42 @@ fn remove_cst_path(obj: &CstObject, path: &[PathSegment]) -> bool {
     false
 }
 
-fn strip_orphan_comment_before_close(s: &str) -> String {
+/// Drops a standalone `//` comment left directly before a closing brace, but only
+/// in the vicinity of the edit (between `before` and `s`'s changed region), so
+/// unrelated comments elsewhere in the file are preserved.
+fn strip_orphan_comment_before_close(before: &str, s: &str) -> String {
+    let old_lines: Vec<&str> = before.split('\n').collect();
     let lines: Vec<&str> = s.split('\n').collect();
+    let prefix = old_lines
+        .iter()
+        .zip(lines.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let max_suffix =
+        old_lines.len().min(lines.len()) - prefix.min(old_lines.len().min(lines.len()));
+    let suffix = old_lines
+        .iter()
+        .rev()
+        .zip(lines.iter().rev())
+        .take(max_suffix)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let window_start = prefix.saturating_sub(1);
+    let window_end = lines.len().saturating_sub(suffix);
+
     let mut out = Vec::with_capacity(lines.len());
     for i in 0..lines.len() {
         let trimmed = lines[i].trim();
         let next_is_close = lines
             .get(i + 1)
             .is_some_and(|n| matches!(n.trim(), "}" | "},"));
-        if trimmed.starts_with("//") && next_is_close {
+        if trimmed.starts_with("//") && next_is_close && i >= window_start && i <= window_end {
             continue;
         }
         out.push(lines[i]);
     }
     out.join("\n")
 }
-
 impl ConfigPatchAdapter for JsonConfigAdapter {
     fn can_create(&self) -> bool {
         true
@@ -194,6 +217,9 @@ impl ConfigPatchAdapter for JsonConfigAdapter {
         };
         let mut changed = false;
         let mut details = Vec::new();
+        if operations.len() > MAX_OPERATIONS {
+            bail!("JSON patch has more than {MAX_OPERATIONS} operations");
+        }
 
         for op in operations {
             let path = match op {
@@ -258,7 +284,7 @@ impl ConfigPatchAdapter for JsonConfigAdapter {
                         let rendered = root.to_string();
                         // TypeScript jsonc-parser modify(..., undefined) also drops a standalone
                         // line comment immediately preceding the removed property.
-                        current = strip_orphan_comment_before_close(&rendered);
+                        current = strip_orphan_comment_before_close(&current, &rendered);
                         changed = true;
                     }
                 }

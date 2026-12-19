@@ -18,8 +18,7 @@ use zip::write::{SimpleFileOptions, ZipWriter};
 use crate::mc_runtime::internal::{is_reparse_or_symlink, write_atomic_file_sync};
 use crate::platform_win;
 use crate::policy_config::{
-    TransportKind, TransportPolicyOptions, normalize_portal_url, sanitize_log_text,
-    validate_transport_url,
+    TransportKind, TransportPolicyOptions, normalize_portal_url, validate_transport_url,
 };
 use crate::types::{
     DiagnosticExportResult, DiagnosticUploadResult, LAUNCHER_VERSION, LauncherConfig,
@@ -540,7 +539,7 @@ fn extract_short_error_detail(body: &[u8]) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let mut clean = sanitize_log_text(trimmed);
+    let mut clean = scrub_diagnostic_line(trimmed, &ScrubContext::from_env());
     if clean.len() > 180 {
         let mut end = 180;
         while end > 0 && !clean.is_char_boundary(end) {

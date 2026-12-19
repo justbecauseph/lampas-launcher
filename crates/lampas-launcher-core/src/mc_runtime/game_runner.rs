@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -444,13 +444,17 @@ impl GameRunner {
         let _ = scrub_jvm_crash_files(&resolve_store_game_dir(game_dir));
         sweep_stale_launch_argfiles(None, Duration::from_secs(120));
 
-        if self.is_game_running() {
-            return None;
-        }
         let record = read_game_session(user_data_dir)?;
 
         {
             let mut st = self.state.lock().unwrap();
+            if st.is_starting
+                || st.adoption_pending
+                || st.running_pid.is_some()
+                || st.adopted_pid.is_some()
+            {
+                return None;
+            }
             st.adoption_pending = true;
         }
 
@@ -477,6 +481,7 @@ impl GameRunner {
             let mut st = self.state.lock().unwrap();
             st.adoption_pending = false;
             if verdict != GameSessionVerdict::Adoptable
+                || st.is_starting
                 || st.running_pid.is_some()
                 || st.adopted_pid.is_some()
             {
@@ -760,7 +765,13 @@ impl GameRunner {
         // Keep @argfile disabled on Windows: Windows process command lines are not
         // world-readable to other local users, whereas writing a plaintext argfile
         // into %TEMP% would introduce a new local-disk exposure (per 8470aa8:src/game-runner.ts).
-        if cfg!(not(windows)) && !custom_java_args.iter().any(|a| a == "--disable-@files") {
+        #[cfg(not(windows))]
+        if custom_java_args.iter().any(|a| a == "--disable-@files") {
+            return Err(RuntimeError::InstallationState(
+                "The --disable-@files Java argument is not supported on this platform.".to_string(),
+            ));
+        }
+        if cfg!(not(windows)) {
             let af = write_launch_argfile(&parts.app, None)?;
             spawn_args.push(format!("@{}", af.path.display()));
             self.state.lock().unwrap().pending_argfile = Some(af);
@@ -1027,6 +1038,8 @@ async fn wait_pid_exit(probe: &dyn ProcessProbe, pid: u32, max_wait: Duration) {
     }
 }
 
+const TAIL_MAX_LINE_BYTES: usize = 16 * 1024;
+
 pub fn tail_log_file<F>(path: &Path, offset: u64, on_log: &F) -> Option<u64>
 where
     F: Fn(GameLogEntry),
@@ -1041,7 +1054,15 @@ where
     f.seek(SeekFrom::Start(start)).ok()?;
     let mut reader = BufReader::new(f);
     let mut buf = Vec::new();
-    while let Ok(n) = reader.read_until(b'\n', &mut buf) {
+    loop {
+        buf.clear();
+        let n = match std::io::Read::by_ref(&mut reader)
+            .take(TAIL_MAX_LINE_BYTES as u64)
+            .read_until(b'\n', &mut buf)
+        {
+            Ok(n) => n,
+            Err(_) => break,
+        };
         if n == 0 {
             break;
         }
@@ -1052,7 +1073,7 @@ where
             on_log(GameLogEntry {
                 timestamp: current_time_hms(),
                 level: GameLogLevel::Info,
-                message: trimmed.to_string(),
+                message: super::internal::sanitize_log_text(trimmed),
             });
         }
         buf.clear();

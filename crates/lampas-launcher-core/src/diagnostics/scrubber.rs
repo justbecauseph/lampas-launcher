@@ -131,7 +131,7 @@ static ACCESS_TOKEN_ARRAY_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 static EXTRA_TOKEN_KV_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?i)\b(xbl[-_]?token|xsts[-_]?token|mc[-_]?token|minecraft[-_]?token|minecraft[-_]?access[-_]?token|session[-_]?token|session[-_]?id)\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s"',;}\]]+)"#,
+        r#"(?i)\b(xbl[-_]?token|xsts[-_]?token|mc[-_]?token|minecraft[-_]?token|minecraft[-_]?access[-_]?token|session[-_]?token|session[-_]?id|access[-_]?token|refresh[-_]?token|id[-_]?token|client[-_]?secret|api[-_]?key|password|passwd|code[-_]?verifier)["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s"',;}\]]+)"#,
     )
     .expect("valid extra token kv regex")
 });
@@ -171,6 +171,17 @@ static IPV4_CANDIDATE_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 static ENV_KV_LINE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*=").expect("valid env kv line regex"));
+
+/// True when a line starts with a Minecraft log timestamp `[HH:MM:SS]`.
+fn is_mc_log_timestamp_line(line: &str) -> bool {
+    let b = line.as_bytes();
+    b.len() >= 10
+        && b[0] == b'['
+        && b[3] == b':'
+        && b[6] == b':'
+        && b[9] == b']'
+        && [1, 2, 4, 5, 7, 8].iter().all(|&i| b[i].is_ascii_digit())
+}
 
 fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
     if s.len() <= max_bytes {
@@ -327,7 +338,7 @@ pub fn scrub_diagnostic_text(text: &str, kind: DiagnosticFileKind, ctx: &ScrubCo
             if in_chat_continuation {
                 // Standard Minecraft log entries start with `[HH:MM:SS]`.
                 // Drop immediate multiline continuations of a `[CHAT]` line.
-                if !line.starts_with('[') {
+                if !is_mc_log_timestamp_line(line) {
                     continue;
                 }
                 in_chat_continuation = false;

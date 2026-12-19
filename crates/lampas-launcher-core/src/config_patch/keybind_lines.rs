@@ -1,9 +1,18 @@
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 const MIN_NAMED_KEY_VERSION: u64 = 1344;
+
+// Same strict contract as `policy_config::path_policy::is_options_keybind_patch`.
+static KEY_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^key_[A-Za-z0-9_.-]+$").expect("valid regex"));
+static VALUE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^key\.(keyboard|mouse)\.[A-Za-z0-9_.-]+$").expect("valid regex"));
+static VERSION_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^version:(\d+)$").expect("valid regex"));
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeybindUpdate {
@@ -27,9 +36,9 @@ struct SourceLine {
 }
 
 fn has_named_key_version(lines: &[SourceLine]) -> bool {
-    let re = Regex::new(r"^version:(\d+)$").expect("valid regex");
     lines.iter().any(|line| {
-        re.captures(&line.body)
+        VERSION_RE
+            .captures(&line.body)
             .and_then(|caps| caps.get(1))
             .and_then(|m| m.as_str().parse::<u64>().ok())
             .is_some_and(|v| v >= MIN_NAMED_KEY_VERSION)
@@ -82,6 +91,22 @@ fn append_key_line(lines: &mut Vec<SourceLine>, key: &str, value: &str, crlf: bo
 }
 
 pub fn plan_keybind_rewrite(source: &str, updates: &[KeybindUpdate]) -> KeybindPlan {
+    for u in updates {
+        let has_line_break = |s: &str| s.contains('\r') || s.contains('\n');
+        if has_line_break(&u.key)
+            || has_line_break(&u.value)
+            || !KEY_RE.is_match(&u.key)
+            || !VALUE_RE.is_match(&u.value)
+        {
+            return KeybindPlan {
+                malformed_key: Some(u.key.clone()),
+                missing_version_for_append: None,
+                changed: false,
+                output: source.to_string(),
+                details: Vec::new(),
+            };
+        }
+    }
     let mut order: Vec<String> = Vec::new();
     let mut last_values: HashMap<String, String> = HashMap::new();
     for u in updates {

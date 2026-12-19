@@ -95,6 +95,7 @@ impl ConfigPatchAdapter for PropertiesConfigAdapter {
             }
 
             let key = path[0].as_str();
+            validate_properties_key(&key)?;
             let lines: Vec<&str> = current.split("\r\n").flat_map(|s| s.split('\n')).collect();
             let mut key_found = false;
 
@@ -194,6 +195,22 @@ impl ConfigPatchAdapter for PropertiesConfigAdapter {
             details,
         })
     }
+}
+
+fn validate_properties_key(key: &str) -> Result<()> {
+    if key.is_empty()
+        || key
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '=' || c == ':')
+        || key.starts_with('#')
+        || key.starts_with('!')
+    {
+        bail!(
+            "Properties key '{}' must be non-empty with no control characters, whitespace, '=', ':' or leading '#'/'!'",
+            key.escape_debug()
+        );
+    }
+    Ok(())
 }
 
 fn json_val_to_string(val: &serde_json::Value) -> String {

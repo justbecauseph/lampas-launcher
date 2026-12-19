@@ -10,7 +10,10 @@ use tokio::sync::{Semaphore, broadcast};
 
 use crate::types::{CosmeticImageResult, ModCatalogEntry, UserProfile};
 
-use super::{build_limited_redirect_client, read_response_bytes_capped};
+use super::{build_no_redirect_client, read_response_bytes_capped};
+use crate::policy_config::transport_policy::{
+    TransportKind, TransportPolicyOptions, fetch_with_client_and_redirect_policy,
+};
 
 pub const MAX_COSMETIC_BYTES: usize = 256 * 1024;
 pub const MAX_COSMETIC_WIDTH: u32 = 2048;
@@ -222,8 +225,7 @@ impl Default for CosmeticImageBroker {
 impl CosmeticImageBroker {
     pub fn new(external_images: bool) -> Self {
         let (cancel_tx, _) = broadcast::channel(8);
-        let client =
-            build_limited_redirect_client(COSMETIC_TIMEOUT, 2).expect("cosmetic HTTP client");
+        let client = build_no_redirect_client(COSMETIC_TIMEOUT).expect("cosmetic HTTP client");
         Self {
             state: Arc::new(Mutex::new(BrokerState {
                 generation: 0,
@@ -381,21 +383,20 @@ impl CosmeticImageBroker {
 
     async fn fetch_with_limit(&self, url: &str) -> Option<CosmeticImageResult> {
         let _permit = self.semaphore.acquire().await.ok()?;
-        let parsed = url::Url::parse(url).ok()?;
-        let is_loopback = matches!(
-            parsed.host_str(),
-            Some("localhost" | "127.0.0.1" | "::1" | "[::1]")
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            reqwest::header::ACCEPT,
+            reqwest::header::HeaderValue::from_static("image/png,image/jpeg,image/webp"),
         );
-        if parsed.scheme() != "https" && !(parsed.scheme() == "http" && is_loopback) {
-            return None;
-        }
-        let resp = self
-            .client
-            .get(parsed)
-            .header("Accept", "image/png,image/jpeg,image/webp")
-            .send()
-            .await
-            .ok()?;
+        let options = TransportPolicyOptions {
+            kind: TransportKind::Cosmetic,
+            max_redirects: Some(2),
+            ..TransportPolicyOptions::new(TransportKind::Cosmetic)
+        };
+        let resp =
+            fetch_with_client_and_redirect_policy(&self.client, url, Some(headers), &options)
+                .await
+                .ok()?;
         if !resp.status().is_success() {
             return None;
         }

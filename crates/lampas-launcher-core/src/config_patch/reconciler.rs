@@ -5,7 +5,9 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use crate::policy_config::path_policy::{
-    PathOwnershipCategory, PhysicalAncestryOptions, check_physical_ancestry_sync,
+    PathOwnershipCategory, PhysicalAncestryOptions, canonicalize_relative_path,
+    check_physical_ancestry_sync, get_ownership_category,
+    is_options_keybind_patch as path_policy_is_options_keybind_patch,
 };
 use crate::sync_storage::file_transfer::is_reparse_or_symlink;
 use crate::sync_storage::sync_engine::now_utc_iso;
@@ -18,15 +20,6 @@ use super::types::{
 };
 
 const MAX_CONFIG_PATCH_FILE_BYTES: u64 = 8 * 1024 * 1024;
-
-const PROTECTED_ROOT_DIRS: &[&str] = &["saves", "screenshots", "logs", "crash-reports"];
-const PROTECTED_ROOT_FILES: &[&str] = &[
-    "options.txt",
-    "servers.dat",
-    "usercache.json",
-    "hotbar.nbt",
-    "realms_persistence.json",
-];
 
 #[derive(Debug, Clone)]
 pub struct ReconcileOptions<'a> {
@@ -45,73 +38,25 @@ pub struct ReconcileResult {
 }
 
 fn canonicalize_rel_path(rel: &str) -> Result<String> {
-    if rel.is_empty() || rel.chars().any(|c| c.is_control()) {
-        bail!("Invalid path");
-    }
-    let normalized = rel.replace('\\', "/");
-    if normalized.starts_with('/') || normalized.contains("//") || normalized.contains(':') {
-        bail!("Unsafe path '{rel}'");
-    }
-    let parts: Vec<&str> = normalized.split('/').collect();
-    for p in &parts {
-        if p.is_empty()
-            || *p == "."
-            || *p == ".."
-            || matches!(*p, "__proto__" | "constructor" | "prototype")
-        {
-            bail!("Unsafe path segment '{p}'");
-        }
-    }
-    Ok(parts.join("/"))
-}
-
-fn is_path_protected(canonical: &str) -> bool {
-    let lower = canonical.to_ascii_lowercase();
-    if PROTECTED_ROOT_FILES.contains(&lower.as_str()) {
-        return true;
-    }
-    let first = lower.split('/').next().unwrap_or("");
-    PROTECTED_ROOT_DIRS.contains(&first)
+    canonicalize_relative_path(rel).map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 pub fn is_safe_config_patch_path(target_path: &str) -> bool {
     let Ok(canonical) = canonicalize_rel_path(target_path) else {
         return false;
     };
-    if is_path_protected(&canonical) {
-        return false;
-    }
-    if canonical == ".lampas" || canonical.starts_with(".lampas/") {
-        return false;
-    }
-    true
+    !matches!(
+        get_ownership_category(&canonical),
+        PathOwnershipCategory::ReservedInternal | PathOwnershipCategory::ProtectedPlayerData
+    )
 }
 
 pub fn is_options_keybind_patch(patch: &ConfigPatch) -> bool {
-    let Ok(canonical) = canonicalize_rel_path(&patch.path) else {
-        return false;
-    };
-    if canonical != "options.txt"
-        || patch.adapter != "properties"
-        || patch.mode != ConfigPatchMode::Once
-        || patch.missing_file != MissingFilePolicy::Defer
-        || patch.operations.is_empty()
-    {
-        return false;
+    match serde_json::to_value(patch) {
+        Ok(value) => path_policy_is_options_keybind_patch(&value),
+        Err(_) => false,
     }
-    patch.operations.iter().all(|op| match op {
-        ConfigOperation::Set { path, value } if path.len() == 1 => {
-            let key = path[0].as_str();
-            let Some(val_str) = value.as_str() else {
-                return false;
-            };
-            key.starts_with("key_")
-                && (val_str.starts_with("key.keyboard.") || val_str.starts_with("key.mouse."))
-        }
-        _ => false,
-    })
 }
-
 fn resolve_contained_path(game_dir: &Path, rel: &str) -> Result<PathBuf> {
     let canonical = canonicalize_rel_path(rel)?;
     let mut out = game_dir.to_path_buf();
@@ -281,9 +226,8 @@ pub fn reconcile_config_patches(opts: ReconcileOptions<'_>) -> Result<ReconcileR
             if !plan.changed {
                 unchanged_count += 1;
             } else {
-                atomic_write_config(&target_full_path, &plan.output)?;
-                let written = fs::read_to_string(&target_full_path)?;
-                let check = plan_keybind_rewrite(&written, &updates);
+                // Verify idempotency in memory before touching the disk.
+                let check = plan_keybind_rewrite(&plan.output, &updates);
                 if check.malformed_key.is_some()
                     || check.missing_version_for_append.is_some()
                     || check.changed
@@ -293,6 +237,7 @@ pub fn reconcile_config_patches(opts: ReconcileOptions<'_>) -> Result<ReconcileR
                         patch.id
                     );
                 }
+                atomic_write_config(&target_full_path, &plan.output)?;
                 applied_count += 1;
             }
             applied_state.insert(
@@ -326,18 +271,15 @@ pub fn reconcile_config_patches(opts: ReconcileOptions<'_>) -> Result<ReconcileR
             continue;
         }
 
-        atomic_write_config(&target_full_path, &res.output)?;
-
-        // Post-patch idempotency verification
-        let written = fs::read_to_string(&target_full_path)?;
-        adapter.validate(&written)?;
-        let reapply = adapter.apply(&written, &patch.operations)?;
+        // Idempotency verification in memory, before anything is written.
+        let reapply = adapter.apply(&res.output, &patch.operations)?;
         if reapply.changed {
             bail!(
                 "[Config Patch] ✗ {}: post-patch verification failed: reconciliation was not idempotent",
                 patch.id
             );
         }
+        atomic_write_config(&target_full_path, &res.output)?;
 
         applied_count += 1;
         if patch.mode == ConfigPatchMode::Once {

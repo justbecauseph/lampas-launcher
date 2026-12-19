@@ -64,11 +64,11 @@ pub struct DiagnosticMetadata {
 }
 
 fn safe_basename(raw: &str) -> Option<String> {
-    let name = Path::new(raw)
-        .file_name()
-        .and_then(|s| s.to_str())
+    let name = raw
+        .rsplit(['/', '\\'])
+        .next()
         .map(str::trim)
-        .filter(|s| !s.is_empty())?;
+        .filter(|s| !s.is_empty() && *s != "." && *s != "..")?;
     Some(name.to_string())
 }
 
@@ -394,5 +394,23 @@ pub fn build_diagnostic_metadata(
         custom_shader_filenames,
         custom_resource_pack_filenames,
         settings,
+    }
+}
+
+#[cfg(test)]
+mod basename_tests {
+    use super::safe_basename;
+
+    #[test]
+    fn safe_basename_splits_on_both_separators() {
+        assert_eq!(
+            safe_basename("C:\\Users\\bob\\mods\\a.jar").as_deref(),
+            Some("a.jar")
+        );
+        assert_eq!(
+            safe_basename("/home/bob/mods/a.jar").as_deref(),
+            Some("a.jar")
+        );
+        assert_eq!(safe_basename("dir/"), None);
     }
 }

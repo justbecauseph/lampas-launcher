@@ -110,13 +110,19 @@ pub fn measure_entry_bytes(path: &Path) -> u64 {
 }
 
 fn is_home_dir(p: &Path) -> bool {
+    fn norm(path: &Path) -> String {
+        let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let s = resolved.to_string_lossy().replace('\\', "/");
+        let s = s.strip_prefix("//?/").unwrap_or(&s);
+        let trimmed = s.trim_end_matches('/');
+        let base = if trimmed.is_empty() { "/" } else { trimmed };
+        base.to_ascii_lowercase()
+    }
     let home = std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
+        .filter(|h| !h.is_empty())
         .map(PathBuf::from);
-    home.is_some_and(|h| {
-        h.to_string_lossy()
-            .eq_ignore_ascii_case(&p.to_string_lossy())
-    })
+    home.is_some_and(|h| norm(&h) == norm(p))
 }
 
 fn remove_entry_safe(path: &Path) -> Result<(u64, u64)> {

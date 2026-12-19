@@ -5,7 +5,7 @@ use serde_json::Value;
 
 pub const LAUNCHER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct UserProfile {
     pub id: String,
@@ -24,6 +24,67 @@ pub struct UserProfile {
     pub is_tech: bool,
     pub roles: Vec<String>,
     pub allowed_channels: Vec<String>,
+}
+
+fn redacted(v: &Option<String>) -> Option<&'static str> {
+    v.as_ref().map(|_| "[REDACTED]")
+}
+
+impl std::fmt::Debug for UserProfile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UserProfile")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("discord_id", &self.discord_id)
+            .field("discord_tag", &self.discord_tag)
+            .field("minecraft_uuid", &self.minecraft_uuid)
+            .field("minecraft_username", &self.minecraft_username)
+            .field(
+                "minecraft_access_token",
+                &redacted(&self.minecraft_access_token),
+            )
+            .field("is_admin", &self.is_admin)
+            .field("is_tech", &self.is_tech)
+            .field("roles", &self.roles)
+            .field("allowed_channels", &self.allowed_channels)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for LauncherConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LauncherConfig")
+            .field("portal_url", &self.portal_url)
+            .field("selected_channel", &self.selected_channel)
+            .field("allocated_ram_gb", &self.allocated_ram_gb)
+            .field("game_dir", &self.game_dir)
+            .field("game_dir_configured", &self.game_dir_configured)
+            .field(
+                "game_dir_preexisting_entries",
+                &self.game_dir_preexisting_entries,
+            )
+            .field("java_path", &self.java_path)
+            .field("java_args", &self.java_args)
+            .field("disabled_client_mods", &self.disabled_client_mods)
+            .field("custom_client_mods", &self.custom_client_mods)
+            .field("custom_shader_packs", &self.custom_shader_packs)
+            .field("custom_resource_packs", &self.custom_resource_packs)
+            .field("no_sync", &self.no_sync)
+            .field("external_images", &self.external_images)
+            .field("discord_presence", &self.discord_presence)
+            .field("close_on_game_start", &self.close_on_game_start)
+            .field("tray_on_game_start", &self.tray_on_game_start)
+            .field("minimize_to_tray", &self.minimize_to_tray)
+            .field("skip_auto_join", &self.skip_auto_join)
+            .field("token", &redacted(&self.token))
+            .field("refresh_token", &redacted(&self.refresh_token))
+            .field(
+                "minecraft_access_token",
+                &redacted(&self.minecraft_access_token),
+            )
+            .field("session_portal_url", &self.session_portal_url)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -134,7 +195,7 @@ impl SelectedChannel {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LauncherConfig {
     pub portal_url: String,

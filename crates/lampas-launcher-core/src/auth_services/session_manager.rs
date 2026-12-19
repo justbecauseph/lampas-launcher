@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, bail};
+use rand::RngCore;
 use serde_json::Value;
 use tokio::sync::broadcast;
 use zeroize::Zeroize;
@@ -43,7 +44,7 @@ impl RefreshKey {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ActiveSession {
     pub portal_url: String,
     pub account_id: String,
@@ -52,6 +53,26 @@ pub struct ActiveSession {
     pub refresh_token: Option<String>,
     pub minecraft_access_token: Option<String>,
     pub user: Option<UserProfile>,
+}
+
+impl std::fmt::Debug for ActiveSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ActiveSession")
+            .field("portal_url", &self.portal_url)
+            .field("account_id", &self.account_id)
+            .field("account_username", &self.account_username)
+            .field("token", &"[REDACTED]")
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "minecraft_access_token",
+                &self.minecraft_access_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("user", &self.user)
+            .finish()
+    }
 }
 
 impl Zeroize for ActiveSession {
@@ -82,6 +103,7 @@ pub struct SessionManager {
     active_portal_url: Mutex<String>,
     session_epoch: Mutex<u64>,
     active_session: Mutex<Option<ActiveSession>>,
+    persistence_lock: Mutex<()>,
     inflight_refreshes:
         Mutex<HashMap<String, broadcast::Sender<Result<SessionCheckResult, String>>>>,
 }
@@ -94,6 +116,7 @@ impl SessionManager {
             active_portal_url: Mutex::new(canonical),
             session_epoch: Mutex::new(1),
             active_session: Mutex::new(None),
+            persistence_lock: Mutex::new(()),
             inflight_refreshes: Mutex::new(HashMap::new()),
         })
     }
@@ -128,8 +151,12 @@ impl SessionManager {
     }
 
     pub fn logout(&self) -> Result<ClearCredentialsResult> {
-        *self.session_epoch.lock().unwrap() += 1;
-        *self.active_session.lock().unwrap() = None;
+        let _persist_guard = self.persistence_lock.lock().unwrap();
+        {
+            let mut session = self.active_session.lock().unwrap();
+            *self.session_epoch.lock().unwrap() += 1;
+            *session = None;
+        }
         self.inflight_refreshes.lock().unwrap().clear();
         Ok(self.store.clear_credentials())
     }
@@ -248,13 +275,32 @@ impl SessionManager {
 
         let clean_json = serde_json::to_string_pretty(&parsed)?;
         let parent = config_path.parent().unwrap_or_else(|| Path::new("."));
-        let tmp = parent.join(format!("config.json.scrub.{}.tmp", std::process::id()));
-        {
-            let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        let mut suffix_bytes = [0u8; 8];
+        rand::rng().fill_bytes(&mut suffix_bytes);
+        let suffix: String = suffix_bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let tmp = parent.join(format!(
+            "config.json.scrub.{}.{suffix}.tmp",
+            std::process::id()
+        ));
+        let write_res = (|| -> Result<()> {
+            let mut opts = OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut f = opts.open(&tmp)?;
             f.write_all(clean_json.as_bytes())?;
             f.sync_all()?;
+            drop(f);
+            fs::rename(&tmp, config_path)?;
+            Ok(())
+        })();
+        if let Err(e) = write_res {
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
         }
-        fs::rename(&tmp, config_path)?;
 
         // Read-back verification: ensure none of the legacy secret keys remain
         let verify_raw = fs::read_to_string(config_path)?;
@@ -297,6 +343,20 @@ impl SessionManager {
         token: &str,
         refresh_token: Option<&str>,
     ) -> Result<()> {
+        self.save_login_result_at_epoch(portal_url, user, token, refresh_token, None)
+    }
+
+    /// Persists a login result and installs the session. When `expected_epoch` is set,
+    /// the epoch check and persistence happen serialized under `persistence_lock`, without
+    /// holding `active_session` across disk/keyring I/O.
+    fn save_login_result_at_epoch(
+        &self,
+        portal_url: &str,
+        user: &UserProfile,
+        token: &str,
+        refresh_token: Option<&str>,
+        expected_epoch: Option<u64>,
+    ) -> Result<()> {
         let canonical = normalize_portal_url(portal_url)?;
         if canonical != self.active_portal_url() {
             bail!("Portal URL changed during sign-in");
@@ -318,6 +378,12 @@ impl SessionManager {
             created_at: ts,
             updated_at: ts,
         };
+        let _persist_guard = self.persistence_lock.lock().unwrap();
+        if let Some(expected) = expected_epoch
+            && self.session_epoch() != expected
+        {
+            bail!("Session changed during refresh");
+        }
         let save_res = self.store.save_credentials(&rec);
         if !save_res.success {
             bail!(
@@ -327,7 +393,9 @@ impl SessionManager {
                     .unwrap_or_else(|| "unknown error".to_string())
             );
         }
-        *self.active_session.lock().unwrap() = Some(ActiveSession {
+        let mut session_guard = self.active_session.lock().unwrap();
+        *self.session_epoch.lock().unwrap() += 1;
+        *session_guard = Some(ActiveSession {
             portal_url: canonical,
             account_id: user.id.clone(),
             account_username: user.name.clone(),
@@ -377,9 +445,17 @@ impl SessionManager {
         }
         .as_string();
 
-        let existing_rx = {
-            let map = self.inflight_refreshes.lock().unwrap();
-            map.get(&key).map(|tx| tx.subscribe())
+        // Lookup and insert under a single lock so concurrent callers cannot both
+        // start a refresh for the same key.
+        let (existing_rx, own_tx) = {
+            let mut map = self.inflight_refreshes.lock().unwrap();
+            if let Some(tx) = map.get(&key) {
+                (Some(tx.subscribe()), None)
+            } else {
+                let (tx, _) = broadcast::channel(4);
+                map.insert(key.clone(), tx.clone());
+                (None, Some(tx))
+            }
         };
 
         if let Some(mut rx) = existing_rx {
@@ -390,11 +466,7 @@ impl SessionManager {
             return res.map_err(|msg| anyhow::anyhow!(msg));
         }
 
-        let (tx, _) = broadcast::channel(4);
-        {
-            let mut map = self.inflight_refreshes.lock().unwrap();
-            map.insert(key.clone(), tx.clone());
-        }
+        let tx = own_tx.ok_or_else(|| anyhow::anyhow!("Refresh coordination failed"))?;
 
         let res = auth
             .refresh_session(&session.portal_url, Some(&session.token), &refresh_tok)
@@ -405,38 +477,45 @@ impl SessionManager {
             map.remove(&key);
         }
 
-        match &res {
+        match res {
             Ok(check) => {
-                if self.session_epoch() == epoch {
-                    if !check.valid && check.cleared {
-                        let _ = self.logout();
-                    } else if check.valid
-                        && let (Some(u), Some(tok)) = (&check.user, &check.token)
-                    {
-                        let mut merged_user = u.clone();
-                        if merged_user.minecraft_access_token.is_none() {
-                            merged_user.minecraft_access_token =
-                                session.minecraft_access_token.clone();
-                        }
-                        let next_refresh = check
-                            .refresh_token
-                            .as_deref()
-                            .or(session.refresh_token.as_deref());
-                        let _ = self.save_login_result(
-                            &session.portal_url,
-                            &merged_user,
-                            tok,
-                            next_refresh,
-                        );
+                if self.session_epoch() != epoch {
+                    let msg = "Session changed during refresh".to_string();
+                    let _ = tx.send(Err(msg.clone()));
+                    return Err(anyhow::anyhow!(msg));
+                }
+                if !check.valid && check.cleared {
+                    let _ = self.logout();
+                } else if check.valid
+                    && let (Some(u), Some(tok)) = (&check.user, &check.token)
+                {
+                    let mut merged_user = u.clone();
+                    if merged_user.minecraft_access_token.is_none() {
+                        merged_user.minecraft_access_token = session.minecraft_access_token.clone();
+                    }
+                    let next_refresh = check
+                        .refresh_token
+                        .as_deref()
+                        .or(session.refresh_token.as_deref());
+                    if let Err(e) = self.save_login_result_at_epoch(
+                        &session.portal_url,
+                        &merged_user,
+                        tok,
+                        next_refresh,
+                        Some(epoch),
+                    ) {
+                        let msg = e.to_string();
+                        let _ = tx.send(Err(msg));
+                        return Err(e);
                     }
                 }
                 let _ = tx.send(Ok(check.clone()));
+                Ok(check)
             }
             Err(e) => {
                 let _ = tx.send(Err(e.to_string()));
+                Err(e)
             }
         }
-
-        res
     }
 }

@@ -790,3 +790,21 @@ fn test_tail_log_file_recovers_from_non_utf8_bytes() {
     assert_eq!(collected.len(), 4);
     assert_eq!(collected[3], "fourth line");
 }
+
+#[test]
+fn tail_log_file_bounds_long_lines() {
+    use lampas_launcher_core::mc_runtime::game_runner::tail_log_file;
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("latest.log");
+    let mut data = vec![b'a'; 100_000];
+    data.push(b'\n');
+    data.extend_from_slice(b"short line\n");
+    fs::write(&path, &data).unwrap();
+    let lines: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let off = tail_log_file(&path, 0, &|e| lines.lock().unwrap().push(e.message));
+    assert_eq!(off, Some(data.len() as u64));
+    let lines = lines.into_inner().unwrap();
+    assert!(lines.len() > 2);
+    assert!(lines.iter().all(|l| l.len() <= 16 * 1024));
+    assert_eq!(lines.last().unwrap(), "short line");
+}

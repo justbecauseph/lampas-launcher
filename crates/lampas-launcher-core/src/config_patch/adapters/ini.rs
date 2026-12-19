@@ -56,6 +56,7 @@ impl ConfigPatchAdapter for IniConfigAdapter {
             } else {
                 path[0].as_str()
             };
+            validate_ini_names(&section, &key)?;
             let lines: Vec<&str> = current.split("\r\n").flat_map(|s| s.split('\n')).collect();
 
             let mut in_section = section.is_empty();
@@ -66,6 +67,9 @@ impl ConfigPatchAdapter for IniConfigAdapter {
             match op {
                 ConfigOperation::Set { value, .. } => {
                     let target_val = json_val_to_string(value);
+                    if target_val.contains('\r') || target_val.contains('\n') {
+                        bail!("INI value for '{key}' must not contain line breaks");
+                    }
                     let mut new_lines: Vec<String> = Vec::with_capacity(lines.len() + 2);
 
                     for line in &lines {
@@ -202,6 +206,19 @@ impl ConfigPatchAdapter for IniConfigAdapter {
             details,
         })
     }
+}
+
+fn validate_ini_names(section: &str, key: &str) -> Result<()> {
+    if section.contains(['\r', '\n']) || key.contains(['\r', '\n']) {
+        bail!("INI section and key must not contain line breaks");
+    }
+    if section.contains(['[', ']']) {
+        bail!("INI section '{section}' must not contain '[' or ']'");
+    }
+    if key.is_empty() || key.contains(['=', ':']) || key.chars().any(char::is_whitespace) {
+        bail!("INI key '{key}' must be non-empty and contain no '=', ':' or whitespace");
+    }
+    Ok(())
 }
 
 fn json_val_to_string(val: &serde_json::Value) -> String {

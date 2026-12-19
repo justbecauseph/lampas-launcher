@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,8 +14,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::sync::{Semaphore, oneshot};
+use tokio::task::JoinSet;
 use url::Url;
+use zeroize::Zeroize;
 
 use crate::types::UserProfile;
 
@@ -29,11 +32,13 @@ pub const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(15);
 pub const CLOSE_CAP: Duration = Duration::from_secs(1);
 pub const MAX_URI_BYTES: usize = 2048;
 pub const MAX_AUTH_RESPONSE_BYTES: usize = 1024 * 1024;
+pub const MAX_CALLBACK_CONCURRENCY: usize = 16;
+pub const MAX_CALLBACK_REQUEST_BYTES: usize = 8192;
 
 static AUTH_HTTP_CLIENT: LazyLock<reqwest::Client> =
     LazyLock::new(|| build_no_redirect_client(EXCHANGE_TIMEOUT).expect("auth HTTP client"));
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AuthExchangeResult {
     pub user: UserProfile,
@@ -42,6 +47,44 @@ pub struct AuthExchangeResult {
     pub refresh_token: Option<String>,
     #[serde(default)]
     pub minecraft_access_token: Option<String>,
+}
+
+impl fmt::Debug for AuthExchangeResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthExchangeResult")
+            .field("user", &self.user)
+            .field("token", &"[REDACTED]")
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "minecraft_access_token",
+                &self.minecraft_access_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
+}
+
+impl Zeroize for AuthExchangeResult {
+    fn zeroize(&mut self) {
+        self.token.zeroize();
+        if let Some(rt) = self.refresh_token.as_mut() {
+            rt.zeroize();
+        }
+        if let Some(mc) = self.minecraft_access_token.as_mut() {
+            mc.zeroize();
+        }
+        if let Some(mc) = self.user.minecraft_access_token.as_mut() {
+            mc.zeroize();
+        }
+    }
+}
+
+impl Drop for AuthExchangeResult {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -190,7 +233,13 @@ impl LauncherAuth {
         let verifier_clone = verifier.clone();
 
         let server_task = tokio::spawn(async move {
+            let permits = Arc::new(Semaphore::new(MAX_CALLBACK_CONCURRENCY));
+            let mut handlers: JoinSet<()> = JoinSet::new();
             loop {
+                while handlers.try_join_next().is_some() {}
+                let Ok(permit) = permits.clone().acquire_owned().await else {
+                    break;
+                };
                 let accept_res = listener.accept().await;
                 let (mut stream, _) = match accept_res {
                     Ok(s) => s,
@@ -203,16 +252,12 @@ impl LauncherAuth {
                 let portal_conn = portal_clone.clone();
                 let verifier_conn = verifier_clone.clone();
 
-                tokio::spawn(async move {
-                    let mut buf = vec![0u8; 8192];
-                    let n =
-                        match tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf))
-                            .await
-                        {
-                            Ok(Ok(n)) if n > 0 => n,
-                            _ => return,
-                        };
-                    let req_text = String::from_utf8_lossy(&buf[..n]);
+                handlers.spawn(async move {
+                    let _permit = permit;
+                    let Some(raw_request) = read_request_head(&mut stream).await else {
+                        return;
+                    };
+                    let req_text = String::from_utf8_lossy(&raw_request);
                     let mut lines = req_text.lines();
                     let request_line = match lines.next() {
                         Some(l) => l.trim_end_matches('\r'),
@@ -390,6 +435,7 @@ impl LauncherAuth {
                     }
                 });
             }
+            handlers.abort_all();
         });
 
         if let Err(e) = (opener)(&auth_url_str).await {
@@ -449,8 +495,9 @@ impl LauncherAuth {
 
         let bytes = read_response_bytes_capped(resp, MAX_AUTH_RESPONSE_BYTES).await?;
         let mut parsed: AuthExchangeResult = serde_json::from_slice(&bytes)?;
+        let top_mc = parsed.minecraft_access_token.clone();
         if parsed.user.minecraft_access_token.is_none() {
-            parsed.user.minecraft_access_token = parsed.minecraft_access_token.clone();
+            parsed.user.minecraft_access_token = top_mc.clone();
         }
         if parsed
             .user
@@ -469,12 +516,14 @@ impl LauncherAuth {
             });
         }
 
+        validate_auth_user(&mut parsed.user, top_mc.as_deref())?;
+
         Ok(SessionCheckResult {
             valid: true,
             cleared: false,
-            user: Some(parsed.user),
-            token: Some(parsed.token),
-            refresh_token: parsed.refresh_token,
+            user: Some(parsed.user.clone()),
+            token: Some(std::mem::take(&mut parsed.token)),
+            refresh_token: parsed.refresh_token.take(),
         })
     }
 
@@ -510,7 +559,7 @@ impl LauncherAuth {
 
         let bytes = read_response_bytes_capped(resp, MAX_AUTH_RESPONSE_BYTES).await?;
         let wrapper: VerifySessionResponse = serde_json::from_slice(&bytes)?;
-        let user = wrapper.user;
+        let mut user = wrapper.user;
         if user
             .minecraft_uuid
             .as_deref()
@@ -526,6 +575,8 @@ impl LauncherAuth {
                 refresh_token: None,
             });
         }
+
+        validate_auth_user(&mut user, None)?;
 
         Ok(SessionCheckResult {
             valid: true,
@@ -565,6 +616,31 @@ async fn exchange_code(
     let top_mc = parsed.minecraft_access_token.clone();
     validate_auth_user(&mut parsed.user, top_mc.as_deref())?;
     Ok(parsed)
+}
+
+async fn read_request_head(stream: &mut tokio::net::TcpStream) -> Option<Vec<u8>> {
+    let read = async {
+        let mut buf: Vec<u8> = Vec::with_capacity(1024);
+        let mut chunk = [0u8; 1024];
+        loop {
+            let n = stream.read(&mut chunk).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            let take = n.min(MAX_CALLBACK_REQUEST_BYTES - buf.len());
+            buf.extend_from_slice(&chunk[..take]);
+            if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                return Some(buf);
+            }
+            if buf.len() >= MAX_CALLBACK_REQUEST_BYTES {
+                return None;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), read)
+        .await
+        .ok()
+        .flatten()
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {

@@ -1,11 +1,123 @@
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
 use anyhow::{Result, bail};
 use regex::Regex;
 use serde_json::Value as JsonValue;
+use yaml_rust2::parser::{Event, EventReceiver, Parser};
 use yaml_rust2::{Yaml, YamlLoader};
 
 use crate::config_patch::types::{ConfigOperation, ConfigPatchAdapter, PatchResult, PathSegment};
 
 pub struct YamlConfigAdapter;
+
+/// Maximum operations accepted in one patch.
+const MAX_OPERATIONS: usize = 1024;
+/// Maximum YAML aliases accepted in a document (alias-expansion DoS guard).
+const MAX_YAML_ALIASES: usize = 64;
+/// Maximum expanded YAML nodes permitted after alias expansion.
+const MAX_YAML_EXPANDED_NODES: usize = 100_000;
+
+static KEY_LINE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^([^:\s#][^:]*?)(:\s*)(.*)$").expect("valid regex"));
+
+#[derive(Default)]
+struct AliasGuard {
+    aliases: usize,
+    total_nodes: usize,
+    stack: Vec<(usize, usize)>,
+    anchor_sizes: HashMap<usize, usize>,
+    exceeded: Option<&'static str>,
+}
+
+impl EventReceiver for AliasGuard {
+    fn on_event(&mut self, ev: Event) {
+        if self.exceeded.is_some() {
+            return;
+        }
+        match ev {
+            Event::Scalar(_, _, anchor, _) => {
+                self.total_nodes = self.total_nodes.saturating_add(1);
+                if let Some(top) = self.stack.last_mut() {
+                    top.1 = top.1.saturating_add(1);
+                }
+                if anchor != 0 {
+                    self.anchor_sizes.insert(anchor, 1);
+                }
+            }
+            Event::SequenceStart(anchor, _) | Event::MappingStart(anchor, _) => {
+                self.total_nodes = self.total_nodes.saturating_add(1);
+                self.stack.push((anchor, 1));
+            }
+            Event::SequenceEnd | Event::MappingEnd => {
+                if let Some((anchor, size)) = self.stack.pop() {
+                    if anchor != 0 {
+                        self.anchor_sizes.insert(anchor, size);
+                    }
+                    if let Some(parent) = self.stack.last_mut() {
+                        parent.1 = parent.1.saturating_add(size);
+                    }
+                }
+            }
+            Event::Alias(id) => {
+                self.aliases += 1;
+                let expanded = self.anchor_sizes.get(&id).copied().unwrap_or(1);
+                self.total_nodes = self.total_nodes.saturating_add(expanded);
+                if let Some(top) = self.stack.last_mut() {
+                    top.1 = top.1.saturating_add(expanded);
+                }
+            }
+            _ => {}
+        }
+        if self.aliases > MAX_YAML_ALIASES {
+            self.exceeded = Some("YAML document has too many aliases");
+        } else if self.total_nodes > MAX_YAML_EXPANDED_NODES {
+            self.exceeded = Some("YAML document exceeds expanded node limit");
+        }
+    }
+}
+
+/// Splits the text after `key:` into the value and its trailing whitespace/comment.
+/// A `#` only starts a comment outside quotes and after whitespace.
+fn split_value_comment(rest: &str) -> (&str, &str) {
+    let bytes = rest.as_bytes();
+    let mut i = 0usize;
+    if let Some(&q) = bytes.first()
+        && (q == b'"' || q == b'\'')
+    {
+        i = 1;
+        while i < bytes.len() {
+            if q == b'"' && bytes[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if q == b'\'' && bytes[i] == b'\'' {
+                if bytes.get(i + 1) == Some(&b'\'') {
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                break;
+            }
+            if bytes[i] == q {
+                i += 1;
+                break;
+            }
+            i += 1;
+        }
+        i = i.min(bytes.len());
+    }
+    let mut comment_start = rest.len();
+    while i < bytes.len() {
+        if bytes[i] == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
+            comment_start = i;
+            break;
+        }
+        i += 1;
+    }
+    let val = rest[..comment_start].trim_end();
+    (val, &rest[val.len()..])
+}
 
 fn yaml_to_json(y: &Yaml) -> JsonValue {
     match y {
@@ -80,7 +192,12 @@ fn format_yaml_scalar(val: &JsonValue) -> String {
             if s.is_empty()
                 || s.contains(':')
                 || s.contains('#')
-                || s.contains('\n')
+                || s.chars().any(char::is_control)
+                || s.starts_with(|c: char| "[{&*!|>'\"%@`,".contains(c))
+                || s.starts_with("- ")
+                || s.starts_with("? ")
+                || s == "-"
+                || s == "?"
                 || s.starts_with(' ')
                 || s.ends_with(' ')
                 || matches!(
@@ -118,12 +235,10 @@ fn key_indent(line: &str) -> Option<(usize, &str, &str, &str, &str)> {
         return None;
     }
     let indent = line.len() - trimmed_start.len();
-    let re = Regex::new(r"^([^:\s#][^:]*?)(:\s*)(.*?)(\s*(?:#.*)?)$").ok()?;
-    let caps = re.captures(trimmed_start)?;
+    let caps = KEY_LINE_RE.captures(trimmed_start)?;
     let key = caps.get(1)?.as_str().trim_matches('"').trim_matches('\'');
     let colon_ws = caps.get(2)?.as_str();
-    let val = caps.get(3)?.as_str();
-    let comment = caps.get(4)?.as_str();
+    let (val, comment) = split_value_comment(caps.get(3)?.as_str());
     Some((indent, key, colon_ws, val, comment))
 }
 
@@ -136,6 +251,13 @@ impl ConfigPatchAdapter for YamlConfigAdapter {
         if source.trim().is_empty() {
             return Ok(());
         }
+        let mut guard = AliasGuard::default();
+        Parser::new_from_str(source)
+            .load(&mut guard, true)
+            .map_err(|e| anyhow::anyhow!("YAML parse error: {e}"))?;
+        if let Some(msg) = guard.exceeded {
+            bail!("{msg}");
+        }
         YamlLoader::load_from_str(source).map_err(|e| anyhow::anyhow!("YAML parse error: {e}"))?;
         Ok(())
     }
@@ -147,6 +269,10 @@ impl ConfigPatchAdapter for YamlConfigAdapter {
         let mut current = source.to_string();
         let mut changed = false;
         let mut details = Vec::new();
+        if operations.len() > MAX_OPERATIONS {
+            bail!("YAML patch has more than {MAX_OPERATIONS} operations");
+        }
+        let mut parsed_cache: Option<JsonValue> = None;
 
         for op in operations {
             let path = match op {
@@ -159,13 +285,20 @@ impl ConfigPatchAdapter for YamlConfigAdapter {
                 bail!("YAML operation path must not be empty");
             }
 
-            let docs = YamlLoader::load_from_str(&current)
-                .map_err(|e| anyhow::anyhow!("YAML parse error: {e}"))?;
-            let parsed_json = docs
-                .first()
-                .map(yaml_to_json)
-                .unwrap_or_else(|| JsonValue::Object(serde_json::Map::new()));
-            let existing = get_nested(&parsed_json, path);
+            if parsed_cache.is_none() {
+                let docs = YamlLoader::load_from_str(&current)
+                    .map_err(|e| anyhow::anyhow!("YAML parse error: {e}"))?;
+                parsed_cache = Some(
+                    docs.first()
+                        .map(yaml_to_json)
+                        .unwrap_or_else(|| JsonValue::Object(serde_json::Map::new())),
+                );
+            }
+            let existing: Option<JsonValue> = parsed_cache
+                .as_ref()
+                .and_then(|root| get_nested(root, path))
+                .cloned();
+            let existing = existing.as_ref();
             let str_path: Vec<String> = path.iter().map(|p| p.as_str()).collect();
             let path_label = str_path.join(".");
 
@@ -188,6 +321,7 @@ impl ConfigPatchAdapter for YamlConfigAdapter {
                         let mut lines = format_nested_yaml_lines(&str_path, value, 0);
                         lines.push(String::new());
                         current = lines.join(eol);
+                        parsed_cache = None;
                         changed = true;
                         continue;
                     }
@@ -303,6 +437,7 @@ impl ConfigPatchAdapter for YamlConfigAdapter {
                         lines.push(String::new());
                     }
                     current = lines.join(eol);
+                    parsed_cache = None;
                 }
                 ConfigOperation::Remove { .. } => {
                     let Some(ex) = existing else {
@@ -380,6 +515,9 @@ impl ConfigPatchAdapter for YamlConfigAdapter {
                         lines.push(String::new());
                     }
                     current = lines.join(eol);
+                    if remove_range.is_some() {
+                        parsed_cache = None;
+                    }
                 }
                 ConfigOperation::ReplaceLiteral { .. } => unreachable!(),
             }

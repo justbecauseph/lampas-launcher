@@ -42,7 +42,7 @@ static CLI_FLAG_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 static KV_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)\b(access_token|refresh_token|client[-_]?secret|code_verifier|code|authorization|auth|api[-_]?key|x[-_]?api[-_]?key|password|secret|token)=([^&\s]+)",
+        r"(?i)\b(access_token|refresh_token|client[-_]?secret|code_verifier|code|authorization|auth|api[-_]?key|x[-_]?api[-_]?key|password|secret|token)(\s*[=:]\s*)([^&\s]+)",
     )
     .expect("valid kv regex")
 });
@@ -95,6 +95,19 @@ pub fn sanitize_log_text(text: &str) -> String {
     });
 
     let step6 = CLI_FLAG_RE.replace_all(&step5, "$1 [REDACTED]");
-    let step7 = KV_RE.replace_all(&step6, "$1=[REDACTED]");
+    let step7 = KV_RE.replace_all(&step6, |caps: &Captures| {
+        let key = &caps[1];
+        let sep = &caps[2];
+        let ambiguous_key = matches!(
+            key.to_ascii_lowercase().as_str(),
+            "code" | "auth" | "authorization"
+        );
+        if sep.contains(':') && ambiguous_key {
+            // `code: 404` is prose; headers are handled by HEADER_RE.
+            return caps[0].to_string();
+        }
+        let sep = if sep.contains('=') { "=" } else { sep };
+        format!("{key}{sep}[REDACTED]")
+    });
     step7.into_owned()
 }

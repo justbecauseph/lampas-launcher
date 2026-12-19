@@ -97,6 +97,9 @@ fn apply_crlf(s: &str) -> String {
     normalized.replace('\n', "\r\n")
 }
 
+/// Maximum operations accepted in one patch.
+const MAX_OPERATIONS: usize = 1024;
+
 impl ConfigPatchAdapter for TomlConfigAdapter {
     fn can_create(&self) -> bool {
         true
@@ -120,6 +123,9 @@ impl ConfigPatchAdapter for TomlConfigAdapter {
             .map_err(|e| anyhow::anyhow!("TOML parse error: {e}"))?;
         let mut changed = false;
         let mut details = Vec::new();
+        if operations.len() > MAX_OPERATIONS {
+            bail!("TOML patch has more than {MAX_OPERATIONS} operations");
+        }
 
         for op in operations {
             let path = match op {

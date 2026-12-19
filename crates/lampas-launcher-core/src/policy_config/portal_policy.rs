@@ -5,6 +5,8 @@ use reqwest::header::HeaderMap;
 use thiserror::Error;
 use url::Url;
 
+use super::transport_policy::{TransportKind, TransportPolicyOptions, validate_transport_url};
+
 pub const DEFAULT_PORTAL: &str = "https://dev.lampas.town";
 pub const MAX_PORTAL_AUTH_RESPONSE_BYTES: usize = 1024 * 1024;
 
@@ -257,7 +259,10 @@ pub async fn portal_fetch(
     headers: Option<HeaderMap>,
     body: Option<Vec<u8>>,
 ) -> Result<PortalFetchResponse, PortalPolicyError> {
-    let mut req = PORTAL_FETCH_CLIENT.request(method, url);
+    let validated =
+        validate_transport_url(url, &TransportPolicyOptions::new(TransportKind::PortalAuth))
+            .map_err(|e| PortalPolicyError::Policy(e.to_string()))?;
+    let mut req = PORTAL_FETCH_CLIENT.request(method, validated);
     if let Some(h) = headers {
         req = req.headers(h);
     }

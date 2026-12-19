@@ -361,10 +361,12 @@ pub fn read_os_crypt_key(user_data_dir: &Path) -> Result<[u8; 32]> {
     if !decoded.starts_with(b"DPAPI") {
         bail!("os_crypt.encrypted_key missing DPAPI prefix");
     }
-    let key_bytes = dpapi_unprotect(&decoded[5..])?;
-    let key: [u8; 32] = key_bytes
-        .try_into()
-        .map_err(|v: Vec<u8>| anyhow!("expected 32-byte AES key, got {} bytes", v.len()))?;
+    let key_bytes = zeroize::Zeroizing::new(dpapi_unprotect(&decoded[5..])?);
+    if key_bytes.len() != 32 {
+        bail!("expected 32-byte AES key, got {} bytes", key_bytes.len());
+    }
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&key_bytes);
     Ok(key)
 }
 
@@ -393,11 +395,11 @@ pub fn decrypt_credentials_file(user_data_dir: &Path) -> Result<StoredCredential
     let blob = std::fs::read(&cred_path)
         .with_context(|| format!("failed to read {}", cred_path.display()))?;
     let aes_key = if blob.starts_with(b"v10") || blob.starts_with(b"v20") {
-        Some(read_os_crypt_key(user_data_dir)?)
+        Some(zeroize::Zeroizing::new(read_os_crypt_key(user_data_dir)?))
     } else {
         None
     };
-    let plaintext = decrypt_os_crypt_blob(&blob, aes_key.as_ref())?;
+    let plaintext = zeroize::Zeroizing::new(decrypt_os_crypt_blob(&blob, aes_key.as_deref())?);
     let json_str = std::str::from_utf8(&plaintext)
         .context("decrypted credential payload is not valid UTF-8")?;
     let record: StoredCredentialRecord = serde_json::from_str(json_str)

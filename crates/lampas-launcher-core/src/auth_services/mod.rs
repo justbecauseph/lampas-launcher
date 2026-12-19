@@ -11,6 +11,8 @@ use anyhow::{Result, anyhow, bail};
 use reqwest::redirect::Policy;
 use url::Url;
 
+use crate::policy_config::portal_policy::PortalPolicy;
+
 pub fn build_no_redirect_client(timeout: std::time::Duration) -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .redirect(Policy::none())
@@ -19,48 +21,12 @@ pub fn build_no_redirect_client(timeout: std::time::Duration) -> Result<reqwest:
         .map_err(|e| anyhow!("failed to build HTTP client: {e}"))
 }
 
-pub fn build_limited_redirect_client(
-    timeout: std::time::Duration,
-    max_redirects: usize,
-) -> Result<reqwest::Client> {
-    reqwest::Client::builder()
-        .redirect(Policy::limited(max_redirects))
-        .timeout(timeout)
-        .build()
-        .map_err(|e| anyhow!("failed to build HTTP client: {e}"))
-}
-
 pub fn normalize_portal_url(raw: &str) -> Result<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    if raw.trim().is_empty() {
         bail!("Portal URL cannot be empty");
     }
-    if trimmed.chars().any(|c| c.is_control()) {
-        bail!("Portal URL contains control characters");
-    }
-    let parsed = Url::parse(trimmed).map_err(|e| anyhow!("Invalid Portal URL: {e}"))?;
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        bail!("Portal URL must not include credentials");
-    }
-    if parsed.query().is_some() || parsed.fragment().is_some() {
-        bail!("Portal URL must be an origin without query or fragment");
-    }
-    if parsed.path() != "/" && !parsed.path().is_empty() {
-        bail!("Portal URL must not include a path");
-    }
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| anyhow!("Portal URL missing host"))?
-        .to_ascii_lowercase();
-    let is_loopback = matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1" | "[::1]");
-    match parsed.scheme() {
-        "https" => {}
-        "http" if is_loopback => {}
-        other => bail!("Unsupported Portal URL scheme '{other}'"),
-    }
-    Ok(parsed.origin().ascii_serialization())
+    crate::policy_config::portal_policy::normalize_portal_url(Some(raw)).map_err(|e| anyhow!("{e}"))
 }
-
 pub fn validate_external_web_url(raw: &str) -> Result<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
@@ -77,7 +43,7 @@ pub fn validate_external_web_url(raw: &str) -> Result<String> {
     let is_loopback = matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1" | "[::1]");
     match parsed.scheme() {
         "https" => Ok(parsed.to_string()),
-        "http" if is_loopback => Ok(parsed.to_string()),
+        "http" if is_loopback && PortalPolicy::is_loopback_allowed() => Ok(parsed.to_string()),
         other => bail!("Blocked external URL scheme '{other}'"),
     }
 }

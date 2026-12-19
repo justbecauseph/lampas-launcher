@@ -566,6 +566,17 @@ async fn directory_move_cross_drive_and_recovery_cases() {
     fs::remove_file(GameDirectoryManager::recovery_hold_path(&user_data)).unwrap();
     let staging = root.join(".lampas-moving-crash");
     fs::create_dir_all(&staging).unwrap();
+    fs::write(
+        staging.join(".lampas_staging_marker.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "version": 2,
+            "operationId": "op-1",
+            "source": target.to_string_lossy(),
+            "target": root.join("never-promoted").to_string_lossy(),
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     let journal = DirectoryMoveJournal {
         version: Some(2),
         operation_id: "op-1".to_string(),
@@ -1735,5 +1746,327 @@ async fn sync_pack_omits_disabled_client_mod_without_optional_field_and_keeps_re
     assert!(!game_dir.join("mods/legacy-opt.jar").exists());
 
     server.abort();
+    let _ = fs::remove_dir_all(&root);
+}
+
+fn regression_release() -> ReleaseDescriptor {
+    ReleaseDescriptor {
+        minecraft: "26.2".to_string(),
+        loader: LoaderSpec {
+            loader_type: "fabric".to_string(),
+            version: "0.20.1".to_string(),
+        },
+        schema_version: 1,
+        pack: "Lampas 2".to_string(),
+        version: "2.8.0".to_string(),
+        minimum_launcher_version: "1.9.0".to_string(),
+        protocol: 3,
+        git_commit: None,
+        created: "2026-12-15T00:00:00.000Z".to_string(),
+        client_manifest: "/api/v1/releases/2.8.0/client-manifest".to_string(),
+        server_manifest: "/api/v1/releases/2.8.0/server-manifest".to_string(),
+        total_mods: Some(0),
+        total_files: Some(1),
+        launch: None,
+        sync_generation: None,
+    }
+}
+
+fn regression_manifest(release: &ReleaseDescriptor, path: &str, sha256: &str) -> ClientManifest {
+    ClientManifest {
+        schema_version: Some(2),
+        protocol: Some(3),
+        pack: "Lampas 2".to_string(),
+        version: "2.8.0".to_string(),
+        minecraft: Some("26.2".to_string()),
+        loader: Some(release.loader.clone()),
+        files: vec![ManifestFileEntry {
+            path: path.to_string(),
+            hashes: ManifestFileHashes {
+                sha256: sha256.to_string(),
+                sha1: None,
+            },
+            size: 4,
+            download: ManifestDownloadInfo {
+                url: "/blobs/x".to_string(),
+                provider: None,
+            },
+            policy: "MANAGED".to_string(),
+            side: None,
+        }],
+        mods: vec![],
+        config_patches: vec![],
+    }
+}
+
+async fn run_regression_sync(
+    game_dir: &std::path::Path,
+    manifest: &ClientManifest,
+    release: &ReleaseDescriptor,
+) -> anyhow::Result<()> {
+    let disabled = HashSet::new();
+    let custom = HashSet::new();
+    LauncherSync::sync_pack(
+        &reqwest::Client::new(),
+        SyncOptions {
+            game_dir,
+            release,
+            manifest,
+            base_url: "http://127.0.0.1:1",
+            full_repair: false,
+            disabled_mod_ids: &disabled,
+            custom_mod_filenames: &custom,
+            custom_shader_packs: Vec::new(),
+            custom_resource_packs: Vec::new(),
+            defer_clear_integrity_hold: false,
+            progress_cb: None,
+        },
+    )
+    .await
+    .map(|_| ())
+}
+
+#[tokio::test]
+async fn sync_pack_rejects_reserved_lampas_manifest_paths_and_bad_digests() {
+    let root = temp_dir("sync-reserved");
+    let game_dir = root.join("game");
+    fs::create_dir_all(&game_dir).unwrap();
+    let release = regression_release();
+    let good = sha256_hex(b"abcd");
+
+    for bad_path in [
+        ".lampas/installation.json",
+        ".LAMPAS/release.json",
+        ".lampas",
+        ".lampas-moving-x/file",
+        "mods/../x",
+        "mods//x.jar",
+    ] {
+        let manifest = regression_manifest(&release, bad_path, &good);
+        assert!(
+            run_regression_sync(&game_dir, &manifest, &release)
+                .await
+                .is_err(),
+            "path {bad_path} must be rejected"
+        );
+    }
+
+    for bad_digest in ["", "zz", "../../escape", &good[..63]] {
+        let manifest = regression_manifest(&release, "mods/a.jar", bad_digest);
+        assert!(
+            run_regression_sync(&game_dir, &manifest, &release)
+                .await
+                .is_err(),
+            "digest '{bad_digest}' must be rejected"
+        );
+    }
+    assert!(!game_dir.join(".lampas/cache").exists());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn sync_pack_does_not_delete_reserved_paths_listed_in_installation_state() {
+    let root = temp_dir("sync-state-reserved");
+    let game_dir = root.join("game");
+    fs::create_dir_all(game_dir.join(".lampas")).unwrap();
+    fs::create_dir_all(game_dir.join("saves/world")).unwrap();
+    fs::write(game_dir.join("saves/world/level.dat"), b"keep").unwrap();
+    fs::write(game_dir.join(".lampas/keep.txt"), b"keep").unwrap();
+    let state = serde_json::json!({
+        "pack": "Lampas 2",
+        "version": "2.7.0",
+        "installedAt": "2026-12-01T00:00:00.000Z",
+        "files": {
+            ".lampas/keep.txt": {"sha256": "00", "size": 4, "policy": "MANAGED"},
+            "saves/world/level.dat": {"sha256": "00", "size": 4, "policy": "MANAGED"},
+            "../outside.txt": {"sha256": "00", "size": 4, "policy": "MANAGED"}
+        }
+    });
+    fs::write(
+        game_dir.join(".lampas/installation.json"),
+        serde_json::to_vec(&state).unwrap(),
+    )
+    .unwrap();
+    fs::write(root.join("outside.txt"), b"keep").unwrap();
+
+    let release = regression_release();
+    let mut manifest = regression_manifest(&release, "mods/a.jar", &sha256_hex(b"abcd"));
+    manifest.files.clear();
+    run_regression_sync(&game_dir, &manifest, &release)
+        .await
+        .unwrap();
+
+    assert!(game_dir.join(".lampas/keep.txt").exists());
+    assert!(game_dir.join("saves/world/level.dat").exists());
+    assert!(root.join("outside.txt").exists());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn recovery_refuses_unsafe_staging_and_keeps_unmarked_staging() {
+    let root = temp_dir("recover-unsafe");
+    let user_data = root.join("userData");
+    let source = root.join("src-game");
+    let target = root.join("dst-game");
+    fs::create_dir_all(&user_data).unwrap();
+    fs::create_dir_all(&source).unwrap();
+
+    let write_journal = |staging: &std::path::Path| {
+        let journal = DirectoryMoveJournal {
+            version: Some(2),
+            operation_id: "op-x".to_string(),
+            source: source.to_string_lossy().to_string(),
+            target: target.to_string_lossy().to_string(),
+            staging: Some(staging.to_string_lossy().to_string()),
+            phase: JournalPhase::Copying,
+            staging_verified: false,
+            started_at: "2026-12-15T00:00:00.000Z".to_string(),
+        };
+        fs::write(
+            GameDirectoryManager::journal_path(&user_data),
+            serde_json::to_vec(&journal).unwrap(),
+        )
+        .unwrap();
+    };
+
+    // Staging without the `.lampas-moving-` prefix (e.g. a user folder) is never deleted.
+    let victim = root.join("important-folder");
+    fs::create_dir_all(&victim).unwrap();
+    fs::write(victim.join("data.txt"), b"keep").unwrap();
+    write_journal(&victim);
+    assert!(GameDirectoryManager::recover_interrupted_move(&user_data).is_err());
+    assert!(victim.join("data.txt").exists());
+    assert!(GameDirectoryManager::recovery_hold_path(&user_data).exists());
+    fs::remove_file(GameDirectoryManager::recovery_hold_path(&user_data)).unwrap();
+
+    // Correct name but no marker: the directory is left alone and the journal is cleared.
+    let unmarked = root.join(".lampas-moving-unmarked");
+    fs::create_dir_all(&unmarked).unwrap();
+    fs::write(unmarked.join("data.txt"), b"keep").unwrap();
+    write_journal(&unmarked);
+    GameDirectoryManager::recover_interrupted_move(&user_data)
+        .unwrap()
+        .unwrap();
+    assert!(unmarked.join("data.txt").exists());
+
+    // Marker with a different operation id is not trusted either.
+    fs::write(
+        unmarked.join(".lampas_staging_marker.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "version": 2,
+            "operationId": "other-op",
+            "source": source.to_string_lossy(),
+            "target": target.to_string_lossy(),
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    write_journal(&unmarked);
+    GameDirectoryManager::recover_interrupted_move(&user_data)
+        .unwrap()
+        .unwrap();
+    assert!(unmarked.exists());
+
+    // Relative journal paths are quarantined.
+    let rel_journal = serde_json::json!({
+        "version": 2,
+        "operationId": "op-rel",
+        "source": "relative/src",
+        "target": "relative/dst",
+        "phase": "finalizing",
+        "stagingVerified": true,
+        "startedAt": "2026-12-15T00:00:00.000Z",
+    });
+    fs::write(
+        GameDirectoryManager::journal_path(&user_data),
+        serde_json::to_vec(&rel_journal).unwrap(),
+    )
+    .unwrap();
+    assert!(GameDirectoryManager::recover_interrupted_move(&user_data).is_err());
+    assert!(GameDirectoryManager::recovery_hold_path(&user_data).exists());
+    fs::remove_file(GameDirectoryManager::recovery_hold_path(&user_data)).unwrap();
+
+    // Staging path containing '..' is quarantined.
+    let parent_escape_staging = root.join("sub").join("..").join(".lampas-moving-escape");
+    write_journal(&parent_escape_staging);
+    assert!(GameDirectoryManager::recover_interrupted_move(&user_data).is_err());
+    assert!(GameDirectoryManager::recovery_hold_path(&user_data).exists());
+    fs::remove_file(GameDirectoryManager::recovery_hold_path(&user_data)).unwrap();
+
+    // Cleaning phase refuses to delete a source directory missing .lampas.
+    fs::create_dir_all(target.join(".lampas")).unwrap();
+    fs::write(source.join("keep.txt"), b"keep").unwrap();
+    let cleaning_journal = DirectoryMoveJournal {
+        version: Some(2),
+        operation_id: "op-clean".to_string(),
+        source: source.to_string_lossy().to_string(),
+        target: target.to_string_lossy().to_string(),
+        staging: None,
+        phase: JournalPhase::Cleaning,
+        staging_verified: true,
+        started_at: "2026-12-15T00:00:00.000Z".to_string(),
+    };
+    fs::write(
+        GameDirectoryManager::journal_path(&user_data),
+        serde_json::to_vec(&cleaning_journal).unwrap(),
+    )
+    .unwrap();
+    assert!(GameDirectoryManager::recover_interrupted_move(&user_data).is_err());
+    assert!(source.join("keep.txt").exists());
+    assert!(GameDirectoryManager::recovery_hold_path(&user_data).exists());
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn sync_safety_ignores_oversized_file_and_drops_cache_when_file_removed() {
+    let root = temp_dir("sync-safety-cache");
+    let game_dir = root.join("game");
+    fs::create_dir_all(&game_dir).unwrap();
+
+    SyncSafety::record_block(
+        &game_dir,
+        SyncBlockReason::Integrity,
+        "test",
+        "2026-12-15T00:00:00.000Z",
+    )
+    .unwrap();
+    assert!(SyncSafety::has_integrity_block(&game_dir));
+
+    fs::remove_file(SyncSafety::file_path(&game_dir)).unwrap();
+    assert!(
+        !SyncSafety::has_integrity_block(&game_dir),
+        "stale in-memory block must not outlive the removed file"
+    );
+
+    let big_dir = root.join("big");
+    fs::create_dir_all(big_dir.join(".lampas")).unwrap();
+    let mut big = String::from("{\"schemaVersion\":1,\"reason\":\"INTEGRITY\",\"message\":\"");
+    big.push_str(&"a".repeat(128 * 1024));
+    big.push_str("\",\"recordedAt\":\"x\"}");
+    fs::write(SyncSafety::file_path(&big_dir), big).unwrap();
+    assert!(SyncSafety::get_block(&big_dir).is_none());
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn place_seed_file_if_absent_leaves_no_temp_file_behind() {
+    let root = temp_dir("seed-clean");
+    let dest = root.join("options.txt");
+    assert_eq!(
+        place_seed_file_if_absent(&dest, b"x=1").unwrap(),
+        SeedPlacementOutcome::Placed
+    );
+    assert_eq!(
+        place_seed_file_if_absent(&dest, b"x=2").unwrap(),
+        SeedPlacementOutcome::Kept
+    );
+    let leftovers: Vec<_> = fs::read_dir(&root)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().contains("seed-tmp"))
+        .collect();
+    assert!(leftovers.is_empty());
     let _ = fs::remove_dir_all(&root);
 }

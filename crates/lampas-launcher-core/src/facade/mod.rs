@@ -715,6 +715,15 @@ impl LauncherService {
             .portal_get_bytes(&canonical_portal, &channel_url, token.as_deref())
             .await?;
         let ch: ChannelPointerResponse = serde_json::from_slice(&ch_bytes)?;
+        if ch.version.is_empty()
+            || ch.version.contains("..")
+            || !ch
+                .version
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
+        {
+            bail!("Channel returned an invalid release version");
+        }
         let expected_rel_path = format!("/api/v1/releases/{}", ch.version);
         if ch.release.trim_end_matches('/') != expected_rel_path {
             bail!(
@@ -1185,11 +1194,24 @@ impl LauncherService {
             .clone()
             .ok_or_else(|| anyhow::anyhow!("Missing user profile"))?;
 
-        let release_raw = std::fs::read_to_string(
-            Path::new(&cfg.game_dir)
-                .join(".lampas")
-                .join("release.json"),
+        let release_path = Path::new(&cfg.game_dir)
+            .join(".lampas")
+            .join("release.json");
+        crate::mc_runtime::internal::check_physical_ancestry(
+            Path::new(&cfg.game_dir),
+            &release_path,
+            true,
         )?;
+        let release_meta = std::fs::symlink_metadata(&release_path)?;
+        if crate::mc_runtime::internal::is_reparse_or_symlink(&release_meta)
+            || !release_meta.is_file()
+            || release_meta.len() > crate::mc_runtime::internal::JSON_LIMIT_BYTES as u64
+        {
+            bail!(
+                "Your game files don't match the current pack. Use Repair game files in Settings."
+            );
+        }
+        let release_raw = std::fs::read_to_string(&release_path)?;
         let release: crate::types::ReleaseDescriptor = serde_json::from_str(&release_raw)?;
 
         *self.game_started_at_ms.lock().unwrap() = None;

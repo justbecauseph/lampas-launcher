@@ -392,9 +392,16 @@ pub fn place_seed_file_if_absent(
         .write(true)
         .create_new(true)
         .open(&staging)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
+    let seed_write = (|| -> std::io::Result<()> {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
     drop(file);
+    if let Err(e) = seed_write {
+        let _ = std::fs::remove_file(&staging);
+        return Err(TransferError::Io(e));
+    }
 
     let outcome = match std::fs::hard_link(&staging, destination) {
         Ok(()) => SeedPlacementOutcome::Placed,
@@ -407,8 +414,13 @@ pub fn place_seed_file_if_absent(
                 .open(destination)
             {
                 Ok(mut dest_file) => {
-                    dest_file.write_all(bytes)?;
-                    dest_file.sync_all()?;
+                    if let Err(e) = dest_file
+                        .write_all(bytes)
+                        .and_then(|()| dest_file.sync_all())
+                    {
+                        let _ = std::fs::remove_file(&staging);
+                        return Err(TransferError::Io(e));
+                    }
                     SeedPlacementOutcome::Placed
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {

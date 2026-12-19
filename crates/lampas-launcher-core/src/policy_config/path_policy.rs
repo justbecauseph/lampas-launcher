@@ -341,34 +341,58 @@ fn lexical_abs(path: &Path) -> PathBuf {
 }
 
 pub fn get_canonical_disk_path(target: &Path) -> PathBuf {
-    let resolved = lexical_abs(target);
-    if resolved.exists() {
-        return fs::canonicalize(&resolved)
-            .map(strip_extended_prefix)
-            .unwrap_or(resolved);
-    }
-
-    let mut ancestor = resolved.clone();
-    let mut missing: Vec<std::ffi::OsString> = Vec::new();
-    while let Some(parent) = ancestor.parent() {
-        if let Some(name) = ancestor.file_name() {
-            missing.push(name.to_os_string());
-        }
-        ancestor = parent.to_path_buf();
-        if ancestor.exists() {
-            if let Ok(real_anc) = fs::canonicalize(&ancestor).map(strip_extended_prefix) {
-                let mut rebuilt = real_anc;
-                for part in missing.into_iter().rev() {
-                    rebuilt.push(part);
-                }
-                return rebuilt;
-            }
-            return resolved;
-        }
-    }
-    resolved
+    canonical_with_depth(&lexical_abs(target), 0)
 }
 
+/// Canonicalizes `resolved`, following dangling symlinks/junctions by hand so
+/// that a link whose target does not exist cannot hide its real destination.
+fn canonical_with_depth(resolved: &Path, link_depth: usize) -> PathBuf {
+    const MAX_LINK_DEPTH: usize = 32;
+    if link_depth > MAX_LINK_DEPTH {
+        return resolved.to_path_buf();
+    }
+    if fs::symlink_metadata(resolved).is_ok() {
+        if let Ok(real) = fs::canonicalize(resolved) {
+            return strip_extended_prefix(real);
+        }
+        if let Ok(link) = fs::read_link(resolved) {
+            let next = lexical_abs(
+                &resolved
+                    .parent()
+                    .unwrap_or_else(|| Path::new(""))
+                    .join(link),
+            );
+            return canonical_with_depth(&next, link_depth + 1);
+        }
+        return resolved.to_path_buf();
+    }
+    let (Some(parent), Some(name)) = (resolved.parent(), resolved.file_name()) else {
+        return resolved.to_path_buf();
+    };
+    let mut base = canonical_with_depth(parent, link_depth);
+    base.push(name);
+    base
+}
+
+/// Strips `base` from `target`, comparing components case-insensitively on Windows.
+fn strip_base_prefix(target: &Path, base: &Path) -> Option<PathBuf> {
+    if let Ok(rel) = target.strip_prefix(base) {
+        return Some(rel.to_path_buf());
+    }
+    if !cfg!(windows) {
+        return None;
+    }
+    let mut remaining = target.components();
+    for base_comp in base.components() {
+        let target_comp = remaining.next()?;
+        let lhs = base_comp.as_os_str().to_string_lossy().to_lowercase();
+        let rhs = target_comp.as_os_str().to_string_lossy().to_lowercase();
+        if lhs != rhs {
+            return None;
+        }
+    }
+    Some(remaining.as_path().to_path_buf())
+}
 pub fn resolve_and_contain_path(
     base_dir: &Path,
     target_rel_or_abs: &Path,
@@ -472,7 +496,7 @@ pub fn check_physical_ancestry_sync(
     resolve_and_contain_path(&resolved_base, &resolved_target, true)?;
 
     let canon_base = get_canonical_disk_path(&resolved_base);
-    let rel = resolved_target.strip_prefix(&resolved_base).map_err(|_| {
+    let rel = strip_base_prefix(&resolved_target, &resolved_base).ok_or_else(|| {
         PathContainmentError(format!(
             "Path '{}' is not inside '{}'",
             resolved_target.display(),
@@ -484,21 +508,30 @@ pub fn check_physical_ancestry_sync(
     for comp in rel.components() {
         if let Component::Normal(seg) = comp {
             cursor.push(seg);
-            if let Ok(meta) = fs::symlink_metadata(&cursor) {
-                if is_symlink_or_reparse(&meta) {
-                    if options.disallow_symlinks {
+            match fs::symlink_metadata(&cursor) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(PathContainmentError(format!(
+                        "Failed to inspect path ancestry '{}': {e}",
+                        cursor.display()
+                    )));
+                }
+                Ok(meta) => {
+                    if is_symlink_or_reparse(&meta) {
+                        if options.disallow_symlinks {
+                            return Err(PathContainmentError(format!(
+                                "Symbolic link or junction is prohibited in path ancestry: '{}'",
+                                cursor.display()
+                            )));
+                        }
+                        let real_cursor = get_canonical_disk_path(&cursor);
+                        resolve_and_contain_path(&canon_base, &real_cursor, true)?;
+                    } else if !meta.is_file() && !meta.is_dir() {
                         return Err(PathContainmentError(format!(
-                            "Symbolic link or junction is prohibited in path ancestry: '{}'",
+                            "Special filesystem entry is prohibited: '{}'",
                             cursor.display()
                         )));
                     }
-                    let real_cursor = get_canonical_disk_path(&cursor);
-                    resolve_and_contain_path(&canon_base, &real_cursor, true)?;
-                } else if !meta.is_file() && !meta.is_dir() {
-                    return Err(PathContainmentError(format!(
-                        "Special filesystem entry is prohibited: '{}'",
-                        cursor.display()
-                    )));
                 }
             }
         }
@@ -548,8 +581,7 @@ pub fn assert_subordinate_root(
     resolve_and_contain_path(&resolved_game, &resolved_sub, true)?;
 
     let canon_game = get_canonical_disk_path(&resolved_game);
-    let rel = resolved_sub
-        .strip_prefix(&resolved_game)
+    let rel = strip_base_prefix(&resolved_sub, &resolved_game)
         .map(|p| p.to_string_lossy().replace('\\', "/"))
         .unwrap_or_default()
         .to_ascii_lowercase();
@@ -562,9 +594,17 @@ pub fn assert_subordinate_root(
         None
     };
 
-    if resolved_sub.exists() {
-        let meta = fs::symlink_metadata(&resolved_sub)
-            .map_err(|e| PathContainmentError(format!("Failed to stat subordinate root: {e}")))?;
+    let sub_meta = match fs::symlink_metadata(&resolved_sub) {
+        Ok(meta) => Some(meta),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            return Err(PathContainmentError(format!(
+                "Failed to stat subordinate root: {e}"
+            )));
+        }
+    };
+
+    if let Some(meta) = sub_meta {
         if is_symlink_or_reparse(&meta) {
             return Err(PathContainmentError(format!(
                 "Subordinate root cannot be a symbolic link: '{}'",
@@ -576,7 +616,7 @@ pub fn assert_subordinate_root(
             &resolved_sub,
             &PhysicalAncestryOptions {
                 disallow_symlinks: true,
-                enforce_ownership: false,
+                enforce_ownership: expected_category.is_some(),
                 expected_category,
             },
         )?;
@@ -585,13 +625,23 @@ pub fn assert_subordinate_root(
     } else {
         let mut parent = resolved_sub.parent().map(Path::to_path_buf);
         while let Some(p) = &parent {
-            if p.exists() || p == &resolved_game {
+            if strip_base_prefix(p, &resolved_game).is_some_and(|r| r.as_os_str().is_empty()) {
                 break;
+            }
+            match fs::symlink_metadata(p) {
+                Ok(_) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(PathContainmentError(format!(
+                        "Failed to inspect parent '{}': {e}",
+                        p.display()
+                    )));
+                }
             }
             parent = p.parent().map(Path::to_path_buf);
         }
         if let Some(existing_parent) = parent
-            && existing_parent.exists()
+            && fs::symlink_metadata(&existing_parent).is_ok()
         {
             check_physical_ancestry_sync(
                 &resolved_game,
