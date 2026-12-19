@@ -550,8 +550,13 @@ pub fn render_modal_overlay(
                             }
                         })
                         .child({
+                            let global_busy = app
+                                .actions
+                                .is_global_mutation_busy(app.game_running, app.is_operation_busy);
                             let state = if app.actions.removing_files {
                                 ButtonVisual::Busy
+                            } else if global_busy {
+                                ButtonVisual::Disabled
                             } else {
                                 ButtonVisual::Enabled
                             };

@@ -149,6 +149,7 @@ pub struct LauncherApp {
     pub settings_seq: u64,
     pub mods_seq: u64,
     pub rp_seq: u64,
+    pub shaders_seq: u64,
     pub _visibility_sub: Option<Subscription>,
 
     // Images & toasts
@@ -339,6 +340,7 @@ impl LauncherApp {
             settings_seq: 0,
             mods_seq: 0,
             rp_seq: 0,
+            shaders_seq: 0,
             _visibility_sub: None,
             avatar_image: None,
             mod_icons: HashMap::new(),
@@ -394,6 +396,11 @@ impl LauncherApp {
             raw
         };
         self.toasts.push(ToastItem { id, message, kind });
+        const MAX_TOASTS: usize = 6;
+        if self.toasts.len() > MAX_TOASTS {
+            let excess = self.toasts.len() - MAX_TOASTS;
+            self.toasts.drain(..excess);
+        }
         cx.notify();
 
         cx.spawn(async move |this, cx| {
@@ -786,8 +793,10 @@ impl LauncherApp {
                         this.mod_catalog = snap.mod_catalog;
                         this.rebuild_mod_search_haystacks();
                     }
-                    this.custom_shaders = snap.custom_shaders;
-                    this.rebuild_shader_search_haystacks();
+                    if this.shaders_seq == 0 {
+                        this.custom_shaders = snap.custom_shaders;
+                        this.rebuild_shader_search_haystacks();
+                    }
                     this.rebuild_filtered_mods_cache();
                     if this.rp_seq == 0 {
                         this.resource_packs = snap.resource_packs;
@@ -1351,13 +1360,23 @@ impl LauncherApp {
     fn add_mod_paths_inner(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
         let backend = Arc::clone(&self.backend);
         let is_shaders = self.mods_filter == ModsFilter::Shaders;
-        self.mods_seq += 1;
         cx.spawn(async move |this, cx| {
             if is_shaders {
+                let shaders_seq = match this.update(cx, |this, _| {
+                    this.shaders_seq += 1;
+                    this.shaders_seq
+                }) {
+                    Ok(s) => s,
+                    Err(_) => return,
+                };
                 let res =
                     Tokio::spawn(cx, async move { backend.add_custom_shaders(paths).await }).await;
                 let _ = this.update(cx, |this, cx| {
                     this.actions.adding_mods = false;
+                    if this.shaders_seq != shaders_seq {
+                        cx.notify();
+                        return;
+                    }
                     match res {
                         Ok(Ok(shaders)) => {
                             this.custom_shaders = shaders;
@@ -1379,10 +1398,21 @@ impl LauncherApp {
                     cx.notify();
                 });
             } else {
+                let seq = match this.update(cx, |this, _| {
+                    this.mods_seq += 1;
+                    this.mods_seq
+                }) {
+                    Ok(s) => s,
+                    Err(_) => return,
+                };
                 let res =
                     Tokio::spawn(cx, async move { backend.add_custom_mods(paths).await }).await;
                 let _ = this.update(cx, |this, cx| {
                     this.actions.adding_mods = false;
+                    if this.mods_seq != seq {
+                        cx.notify();
+                        return;
+                    }
                     match res {
                         Ok(Ok(catalog)) => {
                             this.mod_catalog = catalog;
@@ -1454,6 +1484,7 @@ impl LauncherApp {
             return;
         }
         self.mods_seq += 1;
+        let seq = self.mods_seq;
         cx.notify();
         let backend = Arc::clone(&self.backend);
         let key_done = filename.clone();
@@ -1464,10 +1495,18 @@ impl LauncherApp {
                 this.actions.finish_mod_remove(&key_done);
                 match res {
                     Ok(Ok(catalog)) => {
-                        this.mod_catalog = catalog;
-                        this.rebuild_mod_search_haystacks();
-                        this.rebuild_filtered_mods_cache();
-                        this.push_toast("Mod removed.", ToastKind::Info, cx);
+                        if this.mods_seq == seq {
+                            this.mod_catalog = catalog;
+                            this.rebuild_mod_search_haystacks();
+                            this.rebuild_filtered_mods_cache();
+                            this.push_toast("Mod removed.", ToastKind::Info, cx);
+                        } else if this.mods_seq > seq
+                            && this.actions.pending_mod_removals.is_empty()
+                            && this.actions.pending_mod_toggles.is_empty()
+                            && !this.actions.adding_mods
+                        {
+                            this.refresh_content_after_sync(cx);
+                        }
                     }
                     Ok(Err(e)) => {
                         this.push_toast(
@@ -1498,6 +1537,8 @@ impl LauncherApp {
         {
             return;
         }
+        self.shaders_seq += 1;
+        let seq = self.shaders_seq;
         cx.notify();
         let backend = Arc::clone(&self.backend);
         let key_done = filename.clone();
@@ -1511,10 +1552,16 @@ impl LauncherApp {
                 this.actions.finish_shader_remove(&key_done);
                 match res {
                     Ok(Ok(shaders)) => {
-                        this.custom_shaders = shaders;
-                        this.rebuild_shader_search_haystacks();
-                        this.rebuild_filtered_mods_cache();
-                        this.push_toast("Shader pack removed.", ToastKind::Info, cx);
+                        if this.shaders_seq == seq {
+                            this.custom_shaders = shaders;
+                            this.rebuild_shader_search_haystacks();
+                            this.rebuild_filtered_mods_cache();
+                            this.push_toast("Shader pack removed.", ToastKind::Info, cx);
+                        } else if this.shaders_seq > seq {
+                            this.custom_shaders.retain(|s| s.filename != key_done);
+                            this.rebuild_shader_search_haystacks();
+                            this.rebuild_filtered_mods_cache();
+                        }
                     }
                     Ok(Err(e)) => {
                         this.push_toast(
@@ -1622,12 +1669,17 @@ impl LauncherApp {
 
     fn add_resource_pack_paths_inner(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
         self.rp_seq += 1;
+        let seq = self.rp_seq;
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
             let res =
                 Tokio::spawn(cx, async move { backend.add_resource_packs(paths).await }).await;
             let _ = this.update(cx, |this, cx| {
                 this.actions.adding_resource_packs = false;
+                if this.rp_seq != seq {
+                    cx.notify();
+                    return;
+                }
                 match res {
                     Ok(Ok(listing)) => {
                         this.resource_packs = listing;
@@ -1692,6 +1744,7 @@ impl LauncherApp {
             return;
         }
         self.rp_seq += 1;
+        let seq = self.rp_seq;
         cx.notify();
         let backend = Arc::clone(&self.backend);
         let key_done = filename.clone();
@@ -1705,8 +1758,16 @@ impl LauncherApp {
                 this.actions.finish_rp_remove(&key_done);
                 match res {
                     Ok(Ok(listing)) => {
-                        this.resource_packs = listing;
-                        this.push_toast("Resource pack removed.", ToastKind::Info, cx);
+                        if this.rp_seq == seq {
+                            this.resource_packs = listing;
+                            this.push_toast("Resource pack removed.", ToastKind::Info, cx);
+                        } else if this.rp_seq > seq
+                            && this.actions.pending_rp_removals.is_empty()
+                            && this.actions.pending_rp_toggles.is_empty()
+                            && !this.actions.adding_resource_packs
+                        {
+                            this.refresh_content_after_sync(cx);
+                        }
                     }
                     Ok(Err(e)) => {
                         this.push_toast(
@@ -2171,7 +2232,15 @@ impl LauncherApp {
     }
 
     pub fn confirm_remove_game_files(&mut self, reset_settings: bool, cx: &mut Context<Self>) {
-        if self.actions.removing_files {
+        if self.actions.removing_files
+            || self
+                .actions
+                .is_global_mutation_busy(self.game_running, self.is_operation_busy)
+            || !matches!(
+                self.active_modal,
+                Some(ActiveModal::RemoveFilesConfirm { .. })
+            )
+        {
             return;
         }
         self.actions.removing_files = true;
@@ -2193,6 +2262,7 @@ impl LauncherApp {
                             this.settings_seq = 0;
                             this.mods_seq = 0;
                             this.rp_seq = 0;
+                            this.shaders_seq = 0;
                             this.load_initial_snapshot(cx);
                         } else {
                             this.refresh_content_after_sync(cx);

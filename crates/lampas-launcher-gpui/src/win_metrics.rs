@@ -55,8 +55,8 @@ pub fn capture_process_window_png(out_path: &Path) -> Result<(u32, u32)> {
     use windows::Win32::Foundation::{HWND, LPARAM, RECT};
     use windows::Win32::Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC,
-        DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, HDC, ReleaseDC, SRCCOPY,
-        SelectObject,
+        DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, HBITMAP, HDC, HGDIOBJ, ReleaseDC,
+        SRCCOPY, SelectObject,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
@@ -95,39 +95,79 @@ pub fn capture_process_window_png(out_path: &Path) -> Result<(u32, u32)> {
 
     let mut rect = RECT::default();
     unsafe { GetWindowRect(hwnd, &mut rect) }.context("GetWindowRect failed")?;
-    let width = (rect.right - rect.left).max(1) as u32;
-    let height = (rect.bottom - rect.top).max(1) as u32;
+    let width = rect.right.saturating_sub(rect.left).max(1) as u32;
+    let height = rect.bottom.saturating_sub(rect.top).max(1) as u32;
+    let (w_i32, h_i32) = (
+        i32::try_from(width).context("window width too large")?,
+        i32::try_from(height).context("window height too large")?,
+    );
+    let buf_len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| anyhow!("capture buffer size overflow"))?;
+
+    struct ScreenDc(HDC);
+    impl Drop for ScreenDc {
+        fn drop(&mut self) {
+            unsafe { ReleaseDC(None, self.0) };
+        }
+    }
+    struct MemDc(HDC);
+    impl Drop for MemDc {
+        fn drop(&mut self) {
+            let _ = unsafe { DeleteDC(self.0) };
+        }
+    }
+    struct Bitmap(HBITMAP);
+    impl Drop for Bitmap {
+        fn drop(&mut self) {
+            let _ = unsafe { DeleteObject(self.0.into()) };
+        }
+    }
+    struct Selected(HDC, HGDIOBJ);
+    impl Drop for Selected {
+        fn drop(&mut self) {
+            unsafe { SelectObject(self.0, self.1) };
+        }
+    }
 
     let hdc_screen = unsafe { GetDC(None) };
+    if hdc_screen.is_invalid() {
+        return Err(anyhow!("GetDC failed"));
+    }
+    let _screen_guard = ScreenDc(hdc_screen);
     let hdc_mem = unsafe { CreateCompatibleDC(Some(hdc_screen)) };
-    let hbm = unsafe { CreateCompatibleBitmap(hdc_screen, width as i32, height as i32) };
+    if hdc_mem.is_invalid() {
+        return Err(anyhow!("CreateCompatibleDC failed"));
+    }
+    let _mem_guard = MemDc(hdc_mem);
+    let hbm = unsafe { CreateCompatibleBitmap(hdc_screen, w_i32, h_i32) };
+    if hbm.is_invalid() {
+        return Err(anyhow!("CreateCompatibleBitmap failed"));
+    }
+    let _bmp_guard = Bitmap(hbm);
     let old_obj = unsafe { SelectObject(hdc_mem, hbm.into()) };
+    if old_obj.is_invalid() {
+        return Err(anyhow!("SelectObject failed"));
+    }
+    // Declared last so it drops first: the bitmap is deselected before deletion.
+    let _sel_guard = Selected(hdc_mem, old_obj);
 
     // Try PrintWindow with PW_RENDERFULLCONTENT (captures D3D11/DirectComposition), fallback to BitBlt.
     let printed = unsafe { PrintWindow(hwnd, hdc_mem, PW_RENDERFULLCONTENT) };
     if !printed.as_bool() {
         let hdc_win = unsafe { GetDC(Some(hwnd)) };
-        let _ = unsafe {
-            BitBlt(
-                hdc_mem,
-                0,
-                0,
-                width as i32,
-                height as i32,
-                Some(hdc_win),
-                0,
-                0,
-                SRCCOPY,
-            )
-        };
-        unsafe { ReleaseDC(Some(hwnd), hdc_win) };
+        if !hdc_win.is_invalid() {
+            let _ = unsafe { BitBlt(hdc_mem, 0, 0, w_i32, h_i32, Some(hdc_win), 0, 0, SRCCOPY) };
+            unsafe { ReleaseDC(Some(hwnd), hdc_win) };
+        }
     }
 
     let mut bmi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: width as i32,
-            biHeight: -(height as i32), // top-down
+            biWidth: w_i32,
+            biHeight: -h_i32, // top-down
             biPlanes: 1,
             biBitCount: 32,
             biCompression: BI_RGB.0,
@@ -136,7 +176,7 @@ pub fn capture_process_window_png(out_path: &Path) -> Result<(u32, u32)> {
         ..Default::default()
     };
 
-    let mut bgra = vec![0u8; (width * height * 4) as usize];
+    let mut bgra = vec![0u8; buf_len];
     let scanlines = unsafe {
         GetDIBits(
             hdc_mem,
@@ -149,17 +189,9 @@ pub fn capture_process_window_png(out_path: &Path) -> Result<(u32, u32)> {
         )
     };
 
-    unsafe {
-        SelectObject(hdc_mem, old_obj);
-        let _ = DeleteObject(hbm.into());
-        let _ = DeleteDC(hdc_mem);
-        ReleaseDC(None, hdc_screen);
-    }
-
     if scanlines == 0 {
         return Err(anyhow!("GetDIBits returned 0 scanlines"));
     }
-
     // Convert BGRA -> RGBA
     for px in bgra.as_chunks_mut::<4>().0 {
         px.swap(0, 2);

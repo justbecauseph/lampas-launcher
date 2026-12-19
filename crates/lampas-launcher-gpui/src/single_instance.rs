@@ -7,7 +7,8 @@ mod imp {
     };
     use windows::Win32::System::Threading::CreateMutexW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        ASFW_ANY, AllowSetForegroundWindow, FindWindowW, RegisterWindowMessageW, SendNotifyMessageW,
+        AllowSetForegroundWindow, FindWindowW, GetWindowThreadProcessId, RegisterWindowMessageW,
+        SendNotifyMessageW,
     };
     use windows::core::{PCWSTR, w};
 
@@ -57,11 +58,16 @@ mod imp {
             unsafe {
                 let _ = CloseHandle(handle);
             }
-            if let Ok(hwnd) = unsafe { FindWindowW(w!("LampasTrayMsgWindow"), PCWSTR::null()) }
+            let found = unsafe { FindWindowW(w!("LampasTrayMsgWindow"), PCWSTR::null()) };
+            if let Ok(hwnd) = found
                 && !hwnd.0.is_null()
             {
                 unsafe {
-                    let _ = AllowSetForegroundWindow(ASFW_ANY);
+                    let mut pid: u32 = 0;
+                    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                    if pid != 0 {
+                        let _ = AllowSetForegroundWindow(pid);
+                    }
                     let _ = SendNotifyMessageW(
                         hwnd,
                         activate_message_id(),
@@ -69,6 +75,10 @@ mod imp {
                         LPARAM(0),
                     );
                 }
+            } else {
+                eprintln!(
+                    "lampas-launcher: another instance holds the mutex but its tray window was not found"
+                );
             }
             return SingleInstanceOutcome::ActivatedExisting;
         }

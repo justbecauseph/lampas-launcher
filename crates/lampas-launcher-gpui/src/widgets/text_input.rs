@@ -323,7 +323,9 @@ impl MarahaTextInput {
     }
 
     fn range_from_utf16(&self, range_utf16: &Range<usize>) -> Range<usize> {
-        self.offset_from_utf16(range_utf16.start)..self.offset_from_utf16(range_utf16.end)
+        let a = self.offset_from_utf16(range_utf16.start);
+        let b = self.offset_from_utf16(range_utf16.end);
+        a.min(b)..a.max(b)
     }
 
     fn previous_boundary(&self, offset: usize) -> usize {
@@ -368,7 +370,7 @@ impl EntityInputHandler for MarahaTextInput {
     ) -> Option<String> {
         let range = self.range_from_utf16(&range_utf16);
         actual_range.replace(self.range_to_utf16(&range));
-        Some(self.content[range].to_string())
+        Some(self.content.get(range).unwrap_or_default().to_string())
     }
 
     fn selected_text_range(
@@ -469,7 +471,7 @@ impl EntityInputHandler for MarahaTextInput {
             range.start,
             new_selected_range_utf16
                 .as_ref()
-                .map(|r| self.range_from_utf16(r)),
+                .map(|r| utf16_range_to_utf8_in(new_text, r)),
             new_text.len(),
             self.content.len(),
         );
@@ -744,7 +746,7 @@ fn compute_marked_selection_range(
         .map(|r| {
             let start = (range_start + r.start).min(content_len);
             let end = (range_start + r.end).min(content_len);
-            start..end
+            start.min(end)..start.max(end)
         })
         .unwrap_or_else(|| {
             let cursor = (range_start + new_text_len).min(content_len);
@@ -752,9 +754,47 @@ fn compute_marked_selection_range(
         })
 }
 
+/// Converts a UTF-16 range relative to `text` into a normalized UTF-8 byte range.
+fn utf16_range_to_utf8_in(text: &str, range: &Range<usize>) -> Range<usize> {
+    let conv = |off: usize| {
+        let mut utf16 = 0usize;
+        for (idx, ch) in text.char_indices() {
+            if utf16 >= off {
+                return idx;
+            }
+            utf16 += ch.len_utf16();
+        }
+        text.len()
+    };
+    let a = conv(range.start);
+    let b = conv(range.end);
+    a.min(b)..a.max(b)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::compute_marked_selection_range;
+    use super::{compute_marked_selection_range, utf16_range_to_utf8_in};
+
+    #[test]
+    fn ime_selection_is_relative_to_new_text() {
+        // "a" is 1 UTF-16 unit/1 byte; "é" 1 unit/2 bytes; "😀" 2 units/4 bytes.
+        let r = utf16_range_to_utf8_in("aé😀", &(1..2));
+        assert_eq!(r, 1..3);
+        let r = utf16_range_to_utf8_in("aé😀", &(2..4));
+        assert_eq!(r, 3..7);
+        let r = utf16_range_to_utf8_in("ab", &(0..99));
+        assert_eq!(r, 0..2);
+    }
+
+    #[test]
+    fn inverted_utf16_ranges_are_normalized() {
+        let inverted = std::ops::Range { start: 3, end: 1 };
+        assert_eq!(utf16_range_to_utf8_in("abc", &inverted), 1..3);
+        assert_eq!(
+            compute_marked_selection_range(2, Some(inverted), 3, 10),
+            3..5
+        );
+    }
 
     #[test]
     fn marked_selection_replacing_longer_range_clamps_to_content_len() {
