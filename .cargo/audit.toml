@@ -1,0 +1,8 @@
+[advisories]
+ignore = [
+    # Transitive via gpui_platform_linux -> accesskit_unix 0.24.2 (zbus 5.19.0)
+    # and keyring 3.6.3 -> secret-service 4.0.0 (zbus 4.4.0). No upstream release
+    # uses zbus >= 6.9.0 yet; lampas-launcher is a user-session desktop client,
+    # not a privileged D-Bus service. Remove once accesskit_unix and keyring update.
+    "RUSTSEC-2026-0724",
+]
