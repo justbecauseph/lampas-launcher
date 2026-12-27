@@ -28,6 +28,10 @@ pub fn open_url_key(url: &str) -> String {
     format!("url:{}", url.trim())
 }
 
+pub fn open_subfolder_key(name: &str) -> String {
+    format!("subfolder:{name}")
+}
+
 #[derive(Debug, Default)]
 pub struct ActionGuard {
     pub launching: bool,

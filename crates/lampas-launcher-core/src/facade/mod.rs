@@ -42,17 +42,18 @@ use crate::sync_storage::{
     game_files_removal::{
         measure_entry_bytes, plan_game_files_removal_for_folder, remove_game_files_for_folder,
     },
-    get_installed_runtime,
+    get_installed_runtime, resolve_safe_game_subfolder, scan_game_dir_storage,
 };
 use crate::types::{
     AuthStorageStatusDto, CosmeticImageResult, CustomShaderPack, DiagnosticExportResult,
     DiagnosticUploadResult, DirectoryMoveProgress, DirectoryMoveResult, DirectoryStatus,
-    DirectoryValidationResult, GameFilesRemovalPlanDto, GameFilesRemovalResultDto, GameLogEntry,
-    InstalledRuntimeInfo, KnownLocationId, LAUNCHER_VERSION, LaunchBlockReason, LaunchReadiness,
-    LauncherConfig, LauncherUpdateInfo, MinecraftServerState, ModCatalogEntry, PresenceFreshness,
-    ReleaseDescriptor, RendererSettingsDto, RendererUserProfile, ResourcePackListing,
-    ServerPlayersInfo, ServerPresenceInfo, ServerStateInfo, ServerStatus, SyncProgress, SyncResult,
-    SyncStatus, UpdateSettingsDto, UserProfile,
+    DirectoryValidationResult, GameDirStorageReport, GameFilesRemovalPlanDto,
+    GameFilesRemovalResultDto, GameLogEntry, InstalledRuntimeInfo, KnownLocationId,
+    LAUNCHER_VERSION, LaunchBlockReason, LaunchReadiness, LauncherConfig, LauncherUpdateInfo,
+    MinecraftServerState, ModCatalogEntry, PresenceFreshness, ReleaseDescriptor,
+    RendererSettingsDto, RendererUserProfile, ResourcePackListing, ServerPlayersInfo,
+    ServerPresenceInfo, ServerStateInfo, ServerStatus, SyncProgress, SyncResult, SyncStatus,
+    UpdateSettingsDto, UserProfile,
 };
 
 #[derive(Debug, Clone, Deserialize)]
@@ -550,6 +551,30 @@ impl LauncherService {
         } else {
             cur_trim == def_trim
         }
+    }
+
+    pub fn scan_game_dir_storage(&self) -> Result<GameDirStorageReport> {
+        let cfg = ConfigManager::get();
+        scan_game_dir_storage(Path::new(&cfg.game_dir))
+    }
+
+    pub fn open_game_subfolder(&self, folder_name: &str) -> Result<()> {
+        let cfg = ConfigManager::get();
+        let target = resolve_safe_game_subfolder(Path::new(&cfg.game_dir), folder_name)?;
+        let ext = to_external_path(&target);
+        #[cfg(windows)]
+        {
+            platform_win::shell_open_windows(&ext.to_string_lossy())?;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = std::process::Command::new("open").arg(&ext).spawn();
+        }
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        {
+            let _ = std::process::Command::new("xdg-open").arg(&ext).spawn();
+        }
+        Ok(())
     }
 
     pub fn plan_remove_game_files(&self) -> Result<GameFilesRemovalPlanDto> {

@@ -800,3 +800,22 @@ pub struct DiagnosticUploadResult {
     pub size_bytes: u64,
     pub file_count: usize,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderStorageEntry {
+    pub name: String,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GameDirStorageReport {
+    pub game_dir: String,
+    pub exists: bool,
+    pub total_bytes: u64,
+    pub top_folders: Vec<FolderStorageEntry>,
+    pub other_bytes: u64,
+    pub other_folder_count: usize,
+    pub root_files_bytes: u64,
+}

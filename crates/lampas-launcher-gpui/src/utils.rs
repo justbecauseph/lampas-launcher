@@ -270,6 +270,48 @@ pub fn format_bytes_for_dialog(bytes: u64) -> String {
     }
 }
 
+pub fn format_storage_size(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    const TB: f64 = GB * 1024.0;
+
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if (bytes as f64) < MB {
+        let kb = ((bytes as f64) / KB).round().max(1.0) as u64;
+        format!("{kb} KB")
+    } else if (bytes as f64) < GB {
+        let mb = (bytes as f64) / MB;
+        if mb < 10.0 {
+            format!("{mb:.1} MB")
+        } else {
+            format!("{:.0} MB", mb.round())
+        }
+    } else if (bytes as f64) < TB {
+        let gb = (bytes as f64) / GB;
+        if gb < 100.0 {
+            format!("{gb:.1} GB")
+        } else {
+            format!("{:.0} GB", gb.round())
+        }
+    } else {
+        format!("{:.2} TB", (bytes as f64) / TB)
+    }
+}
+
+pub fn format_storage_percent(bytes: u64, total_bytes: u64) -> String {
+    if bytes == 0 || total_bytes == 0 {
+        return "0%".to_string();
+    }
+    let pct = (bytes as f64 / total_bytes as f64) * 100.0;
+    if pct < 1.0 {
+        "<1%".to_string()
+    } else {
+        format!("{}%", pct.round().clamp(1.0, 100.0) as u32)
+    }
+}
+
 pub fn is_store_app_storage_dir(status: &DirectoryStatus, dir: &str) -> bool {
     if status.default_is_app_storage && dir.eq_ignore_ascii_case(&status.default_game_dir) {
         return true;
@@ -500,5 +542,23 @@ mod tests {
             "2027-01-01 14:30 UTC"
         );
         assert_eq!(format_iso_expiry("in 14 days"), "in 14 days");
+    }
+
+    #[test]
+    fn storage_size_and_percent_format_across_scales() {
+        assert_eq!(format_storage_size(0), "0 B");
+        assert_eq!(format_storage_size(512), "512 B");
+        assert_eq!(format_storage_size(1_536), "2 KB");
+        assert_eq!(format_storage_size(4_800_000), "4.6 MB");
+        assert_eq!(format_storage_size(641_728_512), "612 MB");
+        assert_eq!(format_storage_size(9_234_179_686), "8.6 GB");
+        assert_eq!(format_storage_size(142 * 1024 * 1024 * 1024), "142 GB");
+        assert_eq!(format_storage_size(1_231_453_023_109), "1.12 TB");
+
+        assert_eq!(format_storage_percent(0, 1000), "0%");
+        assert_eq!(format_storage_percent(100, 0), "0%");
+        assert_eq!(format_storage_percent(4, 1000), "<1%");
+        assert_eq!(format_storage_percent(500, 1000), "50%");
+        assert_eq!(format_storage_percent(1000, 1000), "100%");
     }
 }

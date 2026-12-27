@@ -11,7 +11,7 @@ use gpui::{
 };
 use lampas_launcher_core::types::*;
 
-use crate::action_guard::{ActionGuard, open_location_key, open_url_key};
+use crate::action_guard::{ActionGuard, open_location_key, open_subfolder_key, open_url_key};
 use crate::backend_bridge::LauncherBackend;
 use crate::fonts::FontCheckResult;
 use crate::gpui_tokio::Tokio;
@@ -187,6 +187,10 @@ pub struct LauncherApp {
     pub portal_url_input: Entity<MarahaTextInput>,
     pub java_args_input: Entity<MarahaTextInput>,
     pub java_args_error: Option<String>,
+    pub storage_report: Option<GameDirStorageReport>,
+    pub storage_scanning: bool,
+    pub storage_error: Option<String>,
+    pub storage_scan_seq: u64,
 
     // Modals
     pub active_modal: Option<ActiveModal>,
@@ -370,6 +374,10 @@ impl LauncherApp {
             portal_url_input,
             java_args_input,
             java_args_error: None,
+            storage_report: None,
+            storage_scanning: false,
+            storage_error: None,
+            storage_scan_seq: 0,
             active_modal: None,
             initial_dir_input,
         };
@@ -1088,6 +1096,7 @@ impl LauncherApp {
     }
 
     pub fn refresh_content_after_sync(&mut self, cx: &mut Context<Self>) {
+        self.invalidate_storage_report();
         self.mods_seq += 1;
         let mods_seq = self.mods_seq;
         self.rp_seq += 1;
@@ -1382,6 +1391,7 @@ impl LauncherApp {
                             this.custom_shaders = shaders;
                             this.rebuild_shader_search_haystacks();
                             this.rebuild_filtered_mods_cache();
+                            this.invalidate_storage_report();
                             this.push_toast("Shader pack added.", ToastKind::Success, cx);
                         }
                         Ok(Err(e)) => this.push_toast(
@@ -1418,6 +1428,7 @@ impl LauncherApp {
                             this.mod_catalog = catalog;
                             this.rebuild_mod_search_haystacks();
                             this.rebuild_filtered_mods_cache();
+                            this.invalidate_storage_report();
                             this.push_toast("Mod added.", ToastKind::Success, cx);
                         }
                         Ok(Err(e)) => this.push_toast(
@@ -1499,6 +1510,7 @@ impl LauncherApp {
                             this.mod_catalog = catalog;
                             this.rebuild_mod_search_haystacks();
                             this.rebuild_filtered_mods_cache();
+                            this.invalidate_storage_report();
                             this.push_toast("Mod removed.", ToastKind::Info, cx);
                         } else if this.mods_seq > seq
                             && this.actions.pending_mod_removals.is_empty()
@@ -1556,6 +1568,7 @@ impl LauncherApp {
                             this.custom_shaders = shaders;
                             this.rebuild_shader_search_haystacks();
                             this.rebuild_filtered_mods_cache();
+                            this.invalidate_storage_report();
                             this.push_toast("Shader pack removed.", ToastKind::Info, cx);
                         } else if this.shaders_seq > seq {
                             this.custom_shaders.retain(|s| s.filename != key_done);
@@ -1683,6 +1696,7 @@ impl LauncherApp {
                 match res {
                     Ok(Ok(listing)) => {
                         this.resource_packs = listing;
+                        this.invalidate_storage_report();
                         this.push_toast("Resource pack added.", ToastKind::Success, cx);
                     }
                     Ok(Err(e)) => {
@@ -1760,6 +1774,7 @@ impl LauncherApp {
                     Ok(Ok(listing)) => {
                         if this.rp_seq == seq {
                             this.resource_packs = listing;
+                            this.invalidate_storage_report();
                             this.push_toast("Resource pack removed.", ToastKind::Info, cx);
                         } else if this.rp_seq > seq
                             && this.actions.pending_rp_removals.is_empty()
@@ -1824,6 +1839,88 @@ impl LauncherApp {
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |_, cx| {
             let _ = Tokio::spawn(cx, async move { backend.clear_logs().await }).await;
+        })
+        .detach();
+    }
+
+    pub fn invalidate_storage_report(&mut self) {
+        self.storage_scan_seq += 1;
+        self.storage_report = None;
+        self.storage_error = None;
+        self.storage_scanning = false;
+    }
+
+    pub fn refresh_storage_report(&mut self, cx: &mut Context<Self>) {
+        self.storage_scan_seq += 1;
+        let seq = self.storage_scan_seq;
+        self.storage_scanning = true;
+        self.storage_error = None;
+        cx.notify();
+
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = Tokio::spawn(cx, async move { backend.scan_game_dir_storage().await }).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.storage_scan_seq != seq {
+                    return;
+                }
+                this.storage_scanning = false;
+                match res {
+                    Ok(Ok(report)) => {
+                        this.storage_report = Some(report);
+                        this.storage_error = None;
+                    }
+                    Ok(Err(e)) => {
+                        this.storage_error = Some(format_friendly_error(&e.to_string()));
+                    }
+                    Err(e) => {
+                        this.storage_error = Some(format_friendly_error(&e.to_string()));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_game_subfolder(&mut self, folder_name: String, cx: &mut Context<Self>) {
+        let key = open_subfolder_key(&folder_name);
+        if !self.actions.try_begin_open(key.clone()) {
+            return;
+        }
+        cx.notify();
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let started = Instant::now();
+            let res = Tokio::spawn(
+                cx,
+                async move { backend.open_game_subfolder(folder_name).await },
+            )
+            .await;
+            if let Some(remaining) = Duration::from_millis(800).checked_sub(started.elapsed()) {
+                cx.background_executor().timer(remaining).await;
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.actions.finish_open(&key);
+                match res {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => {
+                        this.push_toast(
+                            format_friendly_error(&e.to_string()),
+                            ToastKind::Error,
+                            cx,
+                        );
+                    }
+                    Err(e) => {
+                        this.push_toast(
+                            format_friendly_error(&e.to_string()),
+                            ToastKind::Error,
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -2016,6 +2113,7 @@ impl LauncherApp {
                                     this.directory_status.game_dir = this.settings.game_dir.clone();
                                     this.directory_status.is_configured = true;
                                     this.active_modal = None;
+                                    this.invalidate_storage_report();
                                 }
                                 Ok(Err(e)) => {
                                     let msg = format_friendly_error(&e.to_string());
@@ -2156,6 +2254,7 @@ impl LauncherApp {
                         this.settings.game_dir = r.game_dir.clone();
                         this.directory_status.game_dir = r.game_dir;
                         this.active_modal = None;
+                        this.invalidate_storage_report();
                         this.push_toast("Game folder moved.", ToastKind::Success, cx);
                     }
                     Ok(Ok(r)) => {
@@ -2263,6 +2362,7 @@ impl LauncherApp {
                             this.mods_seq = 0;
                             this.rp_seq = 0;
                             this.shaders_seq = 0;
+                            this.invalidate_storage_report();
                             this.load_initial_snapshot(cx);
                         } else {
                             this.refresh_content_after_sync(cx);
@@ -2563,6 +2663,27 @@ impl LauncherApp {
                 let dims = win_metrics::capture_process_window_png(&out_path).ok();
                 screenshots.push((out_path.display().to_string(), dims));
             }
+
+            let _ = this.update(cx, |this, cx| {
+                this.refresh_storage_report(cx);
+                cx.notify();
+            });
+            cx.background_executor()
+                .timer(Duration::from_millis(80))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let max_y = f32::from(this.settings_scroll_handle.max_offset().y);
+                let target_y = (max_y * 0.55).clamp(0.0, max_y.max(0.0));
+                this.settings_scroll_handle
+                    .set_offset(gpui::point(gpui::px(0.0), gpui::px(-target_y)));
+                cx.notify();
+            });
+            cx.background_executor()
+                .timer(Duration::from_millis(80))
+                .await;
+            let storage_path = cfg.screenshot_dir.join("gpui_maraha_settings_storage.png");
+            let storage_dims = win_metrics::capture_process_window_png(&storage_path).ok();
+            screenshots.push((storage_path.display().to_string(), storage_dims));
 
             let _ = this.update(cx, |this, cx| {
                 this.settings_scroll_handle.scroll_to_bottom();

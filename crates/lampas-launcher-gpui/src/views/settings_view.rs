@@ -4,12 +4,14 @@ use lampas_launcher_core::types::{
     KnownLocationId, LAUNCHER_VERSION, SelectedChannel, UpdateSettingsDto,
 };
 
-use crate::action_guard::{open_location_key, open_url_key};
+use crate::action_guard::{open_location_key, open_subfolder_key, open_url_key};
 use crate::app_state::LauncherApp;
+use crate::assets::{ICON_FOLDER, icon_svg};
 use crate::theme::{
-    ASH, BONE, ButtonVisual, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, HAIRLINE, MIASMA, VAULT,
-    btn_danger_sm_state, btn_secondary_state, card,
+    ASH, BONE, ButtonVisual, FONT_DISPLAY, FONT_MONO, FONT_SANS, GILT, GILT_BRIGHT, HAIRLINE,
+    MIASMA, VAULT, VAULT_DEEP, btn_danger_sm_state, btn_secondary_state, card,
 };
+use crate::utils::{format_storage_percent, format_storage_size};
 
 pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) -> impl IntoElement {
     let ram = app.ram_slider.read(cx).value_gb();
@@ -502,7 +504,9 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                     }),
                 )),
         )
-        // Card 2: Something not working?
+        // Card 2: Storage
+        .child(render_storage_card(app, cx))
+        // Card 3: Something not working?
         .child(
             card()
                 .w_full()
@@ -987,6 +991,423 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                     )
                 }),
         )
+}
+
+fn render_storage_card(app: &LauncherApp, cx: &Context<LauncherApp>) -> impl IntoElement {
+    let refresh_state = if app.storage_scanning {
+        ButtonVisual::Busy
+    } else if app.actions.moving_dir || app.actions.removing_files {
+        ButtonVisual::Disabled
+    } else {
+        ButtonVisual::Enabled
+    };
+    let has_body =
+        app.storage_report.is_some() || app.storage_scanning || app.storage_error.is_some();
+    let refresh_btn = btn_secondary_state(
+        "btn-refresh-storage",
+        if app.storage_scanning {
+            "Scanning…"
+        } else {
+            "Refresh"
+        },
+        refresh_state,
+    );
+    let refresh_btn = if refresh_state == ButtonVisual::Enabled {
+        refresh_btn.on_click(cx.listener(|this, _, _, cx| {
+            this.refresh_storage_report(cx);
+        }))
+    } else {
+        refresh_btn
+    };
+
+    let total_label = app
+        .storage_report
+        .as_ref()
+        .filter(|r| r.exists)
+        .map(|r| format_storage_size(r.total_bytes));
+
+    let subtitle = if app.storage_report.is_some() {
+        "Largest folders in your game folder. Click a folder to open it."
+    } else {
+        "Check total size and the 5 largest folders inside your game folder."
+    };
+
+    card()
+        .id("settings-storage-card")
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
+        .py(px(20.0))
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .px(px(24.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_4()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .font_family(FONT_DISPLAY)
+                                .text_size(px(22.0))
+                                .text_color(rgb(BONE))
+                                .child("Storage"),
+                        )
+                        .child(
+                            div()
+                                .font_family(FONT_SANS)
+                                .text_size(px(13.0))
+                                .line_height(px(19.5))
+                                .text_color(rgb(ASH))
+                                .child(subtitle),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .when_some(total_label, |row, total| {
+                            row.child(
+                                div()
+                                    .flex()
+                                    .items_baseline()
+                                    .gap_1p5()
+                                    .child(
+                                        div()
+                                            .font_family(FONT_MONO)
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_size(px(15.0))
+                                            .text_color(rgb(BONE))
+                                            .child(total),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family(FONT_SANS)
+                                            .text_size(px(13.0))
+                                            .text_color(rgb(ASH))
+                                            .child("total"),
+                                    ),
+                            )
+                        })
+                        .child(refresh_btn),
+                ),
+        )
+        .when(has_body, |el| el.child(render_storage_body(app, cx)))
+}
+
+fn render_storage_body(app: &LauncherApp, cx: &Context<LauncherApp>) -> impl IntoElement {
+    let divider = div().mx(px(24.0)).h(px(1.0)).bg(rgba(HAIRLINE));
+
+    let container = div().w_full().min_w_0().flex().flex_col().child(divider);
+
+    if let (None, Some(err)) = (app.storage_report.as_ref(), app.storage_error.as_ref()) {
+        return container.child(
+            div()
+                .px(px(24.0))
+                .pt_3()
+                .font_family(FONT_SANS)
+                .text_size(px(13.0))
+                .line_height(px(19.5))
+                .text_color(rgb(MIASMA))
+                .child(format!("Couldn't read folder sizes. {err}")),
+        );
+    }
+
+    let Some(report) = app.storage_report.as_ref() else {
+        let skeleton_widths: [(f32, f32); 5] = [
+            (136.0, 0.54),
+            (84.0, 0.30),
+            (108.0, 0.16),
+            (92.0, 0.09),
+            (78.0, 0.06),
+        ];
+        return container
+            .child(div().pt_2().flex().flex_col().gap_0p5().children(
+                skeleton_widths.into_iter().map(|(label_w, bar_frac)| {
+                    div()
+                        .w_full()
+                        .px(px(24.0))
+                        .py(px(7.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_3()
+                                .child(div().w(px(label_w)).h(px(12.0)).bg(rgba(0xece6da14)))
+                                .child(div().w(px(64.0)).h(px(12.0)).bg(rgba(0xece6da14))),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(6.0))
+                                .bg(rgb(VAULT_DEEP))
+                                .border_1()
+                                .border_color(rgba(HAIRLINE))
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(gpui::relative(bar_frac))
+                                        .bg(rgba(0xece6da1a)),
+                                ),
+                        )
+                }),
+            ))
+            .child(
+                div()
+                    .pt_2()
+                    .px(px(24.0))
+                    .font_family(FONT_SANS)
+                    .text_size(px(12.0))
+                    .text_color(rgb(ASH))
+                    .child("Calculating folder sizes…"),
+            );
+    };
+
+    if !report.exists {
+        return container.child(
+            div()
+                .px(px(24.0))
+                .pt_3()
+                .font_family(FONT_SANS)
+                .text_size(px(13.0))
+                .line_height(px(19.5))
+                .text_color(rgb(ASH))
+                .child("Game folder hasn't been created yet. Launch or repair the pack to install files here."),
+        );
+    }
+
+    if report.top_folders.is_empty() {
+        let msg = if report.total_bytes == 0 {
+            "Game folder is empty.".to_string()
+        } else {
+            format!(
+                "No subfolders with files yet ({} in top-level files).",
+                format_storage_size(report.root_files_bytes)
+            )
+        };
+        return container.child(
+            div()
+                .px(px(24.0))
+                .pt_3()
+                .font_family(FONT_SANS)
+                .text_size(px(13.0))
+                .line_height(px(19.5))
+                .text_color(rgb(ASH))
+                .child(msg),
+        );
+    }
+
+    let total_bytes = report.total_bytes;
+    let other_summary = if report.other_bytes > 0 {
+        let label = match (report.other_folder_count, report.root_files_bytes > 0) {
+            (0, _) => "Other files in game folder".to_string(),
+            (1, true) => "1 other folder & loose files".to_string(),
+            (1, false) => "1 other folder".to_string(),
+            (n, true) => format!("{n} other folders & loose files"),
+            (n, false) => format!("{n} other folders"),
+        };
+        Some((
+            label,
+            format_storage_size(report.other_bytes),
+            format_storage_percent(report.other_bytes, total_bytes),
+        ))
+    } else {
+        None
+    };
+
+    container
+        .when(app.storage_scanning, |el| el.opacity(0.68))
+        .when_some(app.storage_error.as_ref(), |el, err| {
+            el.child(
+                div()
+                    .px(px(24.0))
+                    .pt_2()
+                    .font_family(FONT_SANS)
+                    .text_size(px(12.0))
+                    .text_color(rgb(MIASMA))
+                    .child(format!("Refresh failed: {err}")),
+            )
+        })
+        .child(div().pt_2().flex().flex_col().gap_0p5().children(
+            report.top_folders.iter().enumerate().map(|(ix, entry)| {
+                let share = if total_bytes > 0 {
+                    (entry.bytes as f32 / total_bytes as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let fill_frac = if entry.bytes > 0 {
+                    share.max(0.015)
+                } else {
+                    0.0
+                };
+                let bar_color = if ix == 0 {
+                    rgba(0xe2b45cff)
+                } else {
+                    rgba(0xe2b45cb3)
+                };
+                let icon_color = if ix == 0 { GILT } else { ASH };
+                let opening = app
+                    .actions
+                    .is_open_pending(&open_subfolder_key(&entry.name));
+                let folder_name = entry.name.clone();
+                let size_text = format_storage_size(entry.bytes);
+                let pct_text = format_storage_percent(entry.bytes, total_bytes);
+
+                let row = div()
+                    .id(("storage-folder-row", ix))
+                    .w_full()
+                    .min_w_0()
+                    .px(px(24.0))
+                    .py(px(7.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(icon_svg(ICON_FOLDER, 13.0, icon_color))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .font_family(FONT_MONO)
+                                            .text_size(px(13.0))
+                                            .text_color(rgb(BONE))
+                                            .child(entry.name.clone()),
+                                    )
+                                    .when(opening, |el| {
+                                        el.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .font_family(FONT_SANS)
+                                                .text_size(px(12.0))
+                                                .text_color(rgb(GILT))
+                                                .child("Opening…"),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_baseline()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .font_family(FONT_MONO)
+                                            .text_size(px(12.0))
+                                            .text_color(rgb(BONE))
+                                            .child(size_text),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(36.0))
+                                            .text_right()
+                                            .font_family(FONT_MONO)
+                                            .text_size(px(12.0))
+                                            .text_color(rgb(ASH))
+                                            .child(pct_text),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(6.0))
+                            .bg(rgb(VAULT_DEEP))
+                            .border_1()
+                            .border_color(rgba(HAIRLINE))
+                            .overflow_hidden()
+                            .child(div().h_full().w(gpui::relative(fill_frac)).bg(bar_color)),
+                    );
+
+                if opening {
+                    row.opacity(0.6).cursor_default()
+                } else {
+                    row.cursor_pointer()
+                        .hover(|s| s.bg(rgba(0x14102680)).text_color(rgb(GILT_BRIGHT)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_game_subfolder(folder_name.clone(), cx);
+                        }))
+                }
+            }),
+        ))
+        .when_some(other_summary, |el, (label, size_text, pct_text)| {
+            el.child(
+                div()
+                    .mt_1p5()
+                    .mx(px(24.0))
+                    .pt_2p5()
+                    .border_t_1()
+                    .border_color(rgba(HAIRLINE))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .font_family(FONT_SANS)
+                            .text_size(px(12.0))
+                            .text_color(rgb(ASH))
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_baseline()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(ASH))
+                                    .child(size_text),
+                            )
+                            .child(
+                                div()
+                                    .w(px(36.0))
+                                    .text_right()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(ASH))
+                                    .child(pct_text),
+                            ),
+                    ),
+            )
+        })
 }
 
 fn about_row(label: &'static str, value: String) -> impl IntoElement {

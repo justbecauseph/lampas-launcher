@@ -3,6 +3,7 @@
 pub mod file_transfer;
 pub mod game_directory;
 pub mod game_files_removal;
+pub mod storage_usage;
 pub mod sync_engine;
 pub mod sync_safety;
 
@@ -19,6 +20,7 @@ pub use game_files_removal::{
     RemovalPlan, plan_game_files_removal, plan_game_files_removal_for_folder, remove_game_files,
     remove_game_files_for_folder,
 };
+pub use storage_usage::{TOP_STORAGE_FOLDERS, resolve_safe_game_subfolder, scan_game_dir_storage};
 pub use sync_engine::{
     CatalogSearchItem, ClientManifest, LauncherSync, MAX_SUPPORTED_PROTOCOL, ManifestDownloadInfo,
     ManifestFileEntry, ManifestFileHashes, ManifestModEntry, SyncOptions, build_mod_catalog,

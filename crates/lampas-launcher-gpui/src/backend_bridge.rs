@@ -89,6 +89,8 @@ pub trait LauncherBackend: Send + Sync + 'static {
     fn move_directory(&self, target: String) -> BoxFuture<'_, DirectoryMoveResult>;
     fn plan_remove_game_files(&self) -> BoxFuture<'_, GameFilesRemovalPlanDto>;
     fn remove_game_files(&self, reset_settings: bool) -> BoxFuture<'_, GameFilesRemovalResultDto>;
+    fn scan_game_dir_storage(&self) -> BoxFuture<'_, GameDirStorageReport>;
+    fn open_game_subfolder(&self, folder_name: String) -> BoxFuture<'_, ()>;
     fn open_location(&self, loc: KnownLocationId) -> BoxFuture<'_, ()>;
     fn get_avatar_image(&self) -> BoxFuture<'_, Option<Arc<gpui::Image>>>;
     fn get_mod_icon_image(&self, id: String) -> BoxFuture<'_, Option<Arc<gpui::Image>>>;
@@ -842,6 +844,49 @@ impl LauncherBackend for MockBackend {
         })
     }
 
+    fn scan_game_dir_storage(&self) -> BoxFuture<'_, GameDirStorageReport> {
+        let game_dir = self.state.lock().unwrap().settings.game_dir.clone();
+        Box::pin(async move {
+            let top_folders = vec![
+                FolderStorageEntry {
+                    name: "replay_recordings".into(),
+                    bytes: 9_234_179_686,
+                },
+                FolderStorageEntry {
+                    name: ".voxy".into(),
+                    bytes: 4_617_089_843,
+                },
+                FolderStorageEntry {
+                    name: "chunksmith".into(),
+                    bytes: 2_040_109_465,
+                },
+                FolderStorageEntry {
+                    name: "runtime".into(),
+                    bytes: 641_728_512,
+                },
+                FolderStorageEntry {
+                    name: "assets".into(),
+                    bytes: 566_231_040,
+                },
+            ];
+            let other_bytes = 1_033_895_936u64;
+            let top_sum: u64 = top_folders.iter().map(|f| f.bytes).sum();
+            Ok(GameDirStorageReport {
+                game_dir,
+                exists: true,
+                total_bytes: top_sum + other_bytes,
+                top_folders,
+                other_bytes,
+                other_folder_count: 9,
+                root_files_bytes: 184_320,
+            })
+        })
+    }
+
+    fn open_game_subfolder(&self, _folder_name: String) -> BoxFuture<'_, ()> {
+        Box::pin(async move { Ok(()) })
+    }
+
     fn open_location(&self, _loc: KnownLocationId) -> BoxFuture<'_, ()> {
         Box::pin(async move { Ok(()) })
     }
@@ -1263,6 +1308,24 @@ impl LauncherBackend for LiveBackend {
     fn remove_game_files(&self, reset_settings: bool) -> BoxFuture<'_, GameFilesRemovalResultDto> {
         let svc = Arc::clone(&self.service);
         Box::pin(async move { svc.remove_game_files(reset_settings).await })
+    }
+
+    fn scan_game_dir_storage(&self) -> BoxFuture<'_, GameDirStorageReport> {
+        let svc = Arc::clone(&self.service);
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || svc.scan_game_dir_storage())
+                .await
+                .map_err(|e| anyhow::anyhow!("task join error: {e}"))?
+        })
+    }
+
+    fn open_game_subfolder(&self, folder_name: String) -> BoxFuture<'_, ()> {
+        let svc = Arc::clone(&self.service);
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || svc.open_game_subfolder(&folder_name))
+                .await
+                .map_err(|e| anyhow::anyhow!("task join error: {e}"))?
+        })
     }
 
     fn open_location(&self, loc: KnownLocationId) -> BoxFuture<'_, ()> {
