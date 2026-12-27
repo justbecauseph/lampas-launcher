@@ -1,0 +1,408 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-27T04:55:00Z",
+  "title": "Design System: Lampas Launcher",
+  "extensions": {
+    "colorMeta": {
+      "gilt": {
+        "role": "primary",
+        "displayName": "Gilt",
+        "canonical": "#e2b45c",
+        "tonalRamp": [
+          "#2d220f",
+          "#4c3918",
+          "#745724",
+          "#a37b35",
+          "#e2b45c",
+          "#ecc77f",
+          "#f5ddb0",
+          "#fbf2df"
+        ]
+      },
+      "gilt-bright": {
+        "role": "primary",
+        "displayName": "Gilt Bright",
+        "canonical": "#f0cb7e",
+        "tonalRamp": [
+          "#302613",
+          "#52401f",
+          "#7d622f",
+          "#ae8b44",
+          "#ddb666",
+          "#f0cb7e",
+          "#f7e0b0",
+          "#fcf4e2"
+        ]
+      },
+      "miasma": {
+        "role": "secondary",
+        "displayName": "Miasma",
+        "canonical": "#9daf95",
+        "tonalRamp": [
+          "#1e231c",
+          "#323a2f",
+          "#4b5746",
+          "#697963",
+          "#889b80",
+          "#9daf95",
+          "#c2cec0",
+          "#e7ece5"
+        ]
+      },
+      "miasma-deep": {
+        "role": "secondary",
+        "displayName": "Miasma Deep",
+        "canonical": "#5e6f5a",
+        "tonalRamp": [
+          "#171c16",
+          "#272f25",
+          "#3c4739",
+          "#5e6f5a",
+          "#798c74",
+          "#98aa93",
+          "#bfccbc",
+          "#e6ebe4"
+        ]
+      },
+      "ember": {
+        "role": "secondary",
+        "displayName": "Ember",
+        "canonical": "#e0685c",
+        "tonalRamp": [
+          "#311512",
+          "#56231e",
+          "#84352d",
+          "#b5493f",
+          "#e0685c",
+          "#ea8f86",
+          "#f4beb8",
+          "#fbe6e4"
+        ]
+      },
+      "vault": {
+        "role": "neutral",
+        "displayName": "Vault",
+        "canonical": "#141026",
+        "tonalRamp": [
+          "#0c0917",
+          "#141026",
+          "#251f40",
+          "#3d355e",
+          "#5b527f",
+          "#8078a1",
+          "#b0abc6",
+          "#e4e2ee"
+        ]
+      },
+      "vault-deep": {
+        "role": "neutral",
+        "displayName": "Vault Deep",
+        "canonical": "#0d0a18",
+        "tonalRamp": [
+          "#080610",
+          "#0d0a18",
+          "#1d1831",
+          "#332c4d",
+          "#514a6d",
+          "#777092",
+          "#aaa5bd",
+          "#e2e0ea"
+        ]
+      },
+      "dusk-raised": {
+        "role": "neutral",
+        "displayName": "Dusk Raised",
+        "canonical": "#2a1f3b",
+        "tonalRamp": [
+          "#161020",
+          "#2a1f3b",
+          "#3e2f54",
+          "#584673",
+          "#766392",
+          "#9989b1",
+          "#c2b8d2",
+          "#ebe7f1"
+        ]
+      },
+      "dusk": {
+        "role": "neutral",
+        "displayName": "Dusk",
+        "canonical": "#3b2a4f",
+        "tonalRamp": [
+          "#1b1325",
+          "#2c1f3c",
+          "#3b2a4f",
+          "#564070",
+          "#755d91",
+          "#9985b1",
+          "#c2b5d2",
+          "#ebe6f1"
+        ]
+      },
+      "bone": {
+        "role": "neutral",
+        "displayName": "Bone",
+        "canonical": "#ece6da",
+        "tonalRamp": [
+          "#262420",
+          "#413e38",
+          "#615d55",
+          "#858076",
+          "#aba69a",
+          "#cdc8bc",
+          "#ece6da",
+          "#f7f4ee"
+        ]
+      },
+      "ash": {
+        "role": "neutral",
+        "displayName": "Ash",
+        "canonical": "#a49db0",
+        "tonalRamp": [
+          "#211f25",
+          "#38353f",
+          "#534f5d",
+          "#726d7e",
+          "#908a9c",
+          "#a49db0",
+          "#c7c2cf",
+          "#eceaf0"
+        ]
+      },
+      "hairline": {
+        "role": "neutral",
+        "displayName": "Hairline",
+        "canonical": "rgba(236, 230, 218, 0.14)",
+        "tonalRamp": [
+          "rgba(236, 230, 218, 0.06)",
+          "rgba(236, 230, 218, 0.10)",
+          "rgba(236, 230, 218, 0.14)",
+          "rgba(236, 230, 218, 0.22)",
+          "rgba(236, 230, 218, 0.34)",
+          "rgba(236, 230, 218, 0.50)",
+          "rgba(236, 230, 218, 0.72)",
+          "rgba(236, 230, 218, 0.92)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "hero": {
+        "displayName": "Hero",
+        "purpose": "Play screen 'Lampas 2' wordmark only; '2' set italic in gilt-bright."
+      },
+      "page-title": {
+        "displayName": "Page Title",
+        "purpose": "Top-left display heading on Mods, Resource packs, Logs, and Settings."
+      },
+      "modal-title": {
+        "displayName": "Modal Title",
+        "purpose": "Confirmation, setup, move, and diagnostics dialog headings."
+      },
+      "card-heading": {
+        "displayName": "Card Heading",
+        "purpose": "Settings card headings (Game, Storage, Repair, Remove, Advanced, About)."
+      },
+      "nav": {
+        "displayName": "Navigation & Primary Action",
+        "purpose": "Sidebar navigation items, server presence line, and primary CTA buttons."
+      },
+      "body": {
+        "displayName": "Body & Controls",
+        "purpose": "Setting titles, prose descriptions, filter tabs, and secondary/danger buttons."
+      },
+      "help": {
+        "displayName": "Help & Toast Copy",
+        "purpose": "Supporting setting explanations, empty states, and toast notifications."
+      },
+      "label": {
+        "displayName": "Micro Label",
+        "purpose": "Quiet uppercase metadata (MEMORY, FOLDER, FROM, TO, role tags)."
+      },
+      "mono": {
+        "displayName": "Technical Data",
+        "purpose": "Paths, folder names, RAM readout, storage totals, and version numbers."
+      },
+      "mono-sm": {
+        "displayName": "Compact Data",
+        "purpose": "Folder sizes, share percentages, line counts, and inline validation details."
+      },
+      "console": {
+        "displayName": "Console Stream",
+        "purpose": "Dense virtualized live Minecraft log output in Logs view."
+      }
+    },
+    "shadows": [
+      {
+        "name": "none",
+        "value": "none",
+        "purpose": "Every surface, card, button, modal, and toast is shadow-free; depth comes from stepped tonal surfaces and 1px hairlines."
+      }
+    ],
+    "motion": [
+      {
+        "name": "busy-dot-pulse",
+        "value": "900ms linear infinite",
+        "purpose": "Breathing opacity ring (0.35 to 1.0) inside busy buttons; static under reduced motion."
+      },
+      {
+        "name": "progress-sweep",
+        "value": "1350ms cubic-bezier(0.42, 0, 0.58, 1) infinite",
+        "purpose": "Indeterminate 30%-width gilt sweep across progress bar tracks."
+      },
+      {
+        "name": "progress-pulse-reduced",
+        "value": "1800ms linear infinite",
+        "purpose": "Reduced-motion indeterminate progress fallback (full-width gilt opacity wave 0.24 to 0.56)."
+      },
+      {
+        "name": "hero-mist-slow",
+        "value": "160s linear infinite",
+        "purpose": "Slow background mist drift strictly inside the Play hero; disabled when hidden or reduced motion is active."
+      },
+      {
+        "name": "hero-mist-fast",
+        "value": "95s linear infinite",
+        "purpose": "Foreground mist parallax layer strictly inside the Play hero; disabled when hidden or reduced motion is active."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "window-min",
+        "value": "1100px"
+      },
+      {
+        "name": "window-default",
+        "value": "1180px"
+      },
+      {
+        "name": "sidebar-width",
+        "value": "230px"
+      },
+      {
+        "name": "titlebar-height",
+        "value": "38px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Single warm gilt call-to-action per view or modal.",
+      "html": "<button type=\"button\" class=\"ds-btn-primary\">Add your mods</button>",
+      "css": ".ds-btn-primary { height: 36px; padding: 0 18px; border: 0; border-radius: 0; background: #e2b45c; color: #141026; font-family: \"Alegreya Sans\", system-ui, sans-serif; font-size: 15px; font-weight: 500; display: inline-flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer; } .ds-btn-primary:hover { background: #f0cb7e; } .ds-btn-primary:active { opacity: 0.9; } .ds-btn-primary:focus-visible { outline: 1px solid #f0cb7e; outline-offset: 2px; }"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Hairline-framed neutral button for routine actions like Open, Move, Refresh, and Repair.",
+      "html": "<button type=\"button\" class=\"ds-btn-secondary\">Refresh</button>",
+      "css": ".ds-btn-secondary { height: 36px; padding: 0 16px; border: 1px solid rgba(236, 230, 218, 0.14); border-radius: 0; background: transparent; color: #ece6da; font-family: \"Alegreya Sans\", system-ui, sans-serif; font-size: 14px; font-weight: 500; display: inline-flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer; } .ds-btn-secondary:hover { border-color: rgba(226, 180, 92, 0.6); color: #f0cb7e; } .ds-btn-secondary:active { background: #141026; } .ds-btn-secondary:focus-visible { outline: 1px solid #e2b45c; outline-offset: 2px; }"
+    },
+    {
+      "name": "Destructive Mist Button",
+      "kind": "button",
+      "refersTo": "button-danger",
+      "description": "Sage-mist warning button for Stop and Remove game files—never red.",
+      "html": "<button type=\"button\" class=\"ds-btn-danger\">Remove game files…</button>",
+      "css": ".ds-btn-danger { height: 36px; padding: 0 16px; border: 1px solid #5e6f5a; border-radius: 0; background: rgba(20, 16, 38, 0.35); color: #9daf95; font-family: \"Alegreya Sans\", system-ui, sans-serif; font-size: 14px; font-weight: 500; display: inline-flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer; } .ds-btn-danger:hover { border-color: #9daf95; background: #9daf95; color: #0d0a18; } .ds-btn-danger:active { opacity: 0.9; } .ds-btn-danger:focus-visible { outline: 1px solid #9daf95; outline-offset: 2px; }"
+    },
+    {
+      "name": "Text Input",
+      "kind": "input",
+      "refersTo": "text-input",
+      "description": "Recessed vault-deep input with gilt focus border and caret.",
+      "html": "<input type=\"text\" class=\"ds-input\" value=\"-XX:+UseZGC\" placeholder=\"Custom Java arguments\" />",
+      "css": ".ds-input { width: 100%; height: 36px; padding: 0 12px; border: 1px solid rgba(236, 230, 218, 0.14); border-radius: 0; background: #0d0a18; color: #ece6da; caret-color: #e2b45c; font-family: \"Geist Mono\", ui-monospace, monospace; font-size: 13px; box-sizing: border-box; } .ds-input::placeholder { color: #a49db0; } .ds-input:focus-visible { outline: none; border-color: #e2b45c; }"
+    },
+    {
+      "name": "Sidebar Navigation Item",
+      "kind": "nav",
+      "refersTo": "nav-item",
+      "description": "Quiet text-first rail item with 1px gilt active left border.",
+      "html": "<nav class=\"ds-nav\"><a href=\"#\" class=\"ds-nav-item ds-nav-item--active\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\"><circle cx=\"12\" cy=\"12\" r=\"3\"/><path d=\"M12 2v3m0 14v3M4.93 4.93l2.12 2.12m9.9 9.9 2.12 2.12M2 12h3m14 0h3M4.93 19.07l2.12-2.12m9.9-9.9 2.12-2.12\"/></svg><span>Settings</span></a><a href=\"#\" class=\"ds-nav-item\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\"><polygon points=\"6 4 20 12 6 20 6 4\"/></svg><span>Play</span></a></nav>",
+      "css": ".ds-nav { display: flex; flex-direction: column; gap: 6px; background: #141026; padding: 12px; width: 200px; } .ds-nav-item { display: flex; align-items: center; gap: 12px; padding: 7px 0 7px 14px; border-left: 1px solid transparent; color: #a49db0; text-decoration: none; font-family: \"Alegreya Sans\", system-ui, sans-serif; font-size: 15px; } .ds-nav-item:hover { color: #ece6da; } .ds-nav-item--active { border-left-color: #e2b45c; color: #ece6da; } .ds-nav-item--active svg { color: #e2b45c; } .ds-nav-item:focus-visible { outline: 1px solid #e2b45c; outline-offset: 2px; }"
+    },
+    {
+      "name": "Settings Card",
+      "kind": "card",
+      "refersTo": "card",
+      "description": "Flat dusk-raised section container framed by a 1px bone hairline.",
+      "html": "<section class=\"ds-card\"><h2 class=\"ds-card-title\">Something not working?</h2><p class=\"ds-card-copy\">Re-checks every game file, library and the Java runtime, and re-downloads anything that's missing or damaged.</p></section>",
+      "css": ".ds-card { background: #2a1f3b; border: 1px solid rgba(236, 230, 218, 0.14); border-radius: 0; padding: 20px 24px; color: #ece6da; } .ds-card-title { margin: 0 0 4px; font-family: \"IM FELL English\", Georgia, serif; font-size: 22px; font-weight: 400; color: #ece6da; } .ds-card-copy { margin: 0; font-family: \"Alegreya Sans\", system-ui, sans-serif; font-size: 13px; line-height: 1.5; color: #a49db0; }"
+    },
+    {
+      "name": "Toggle Switch",
+      "kind": "custom",
+      "refersTo": "toggle-switch",
+      "description": "Sharp 34x18px square mechanical switch for Settings preferences.",
+      "html": "<div class=\"ds-toggle-group\"><button type=\"button\" class=\"ds-toggle ds-toggle--on\" aria-pressed=\"true\"><span class=\"ds-toggle-thumb\"></span></button><button type=\"button\" class=\"ds-toggle\" aria-pressed=\"false\"><span class=\"ds-toggle-thumb\"></span></button></div>",
+      "css": ".ds-toggle-group { display: inline-flex; gap: 12px; } .ds-toggle { width: 34px; height: 18px; padding: 2px; border-radius: 0; background: #141026; border: 1px solid rgba(236, 230, 218, 0.24); display: inline-flex; align-items: center; justify-content: flex-start; cursor: pointer; box-sizing: border-box; } .ds-toggle:hover { border-color: rgba(226, 180, 92, 0.6); } .ds-toggle-thumb { width: 12px; height: 12px; background: #a49db0; display: block; } .ds-toggle--on { border-color: rgba(226, 180, 92, 0.6); justify-content: flex-end; } .ds-toggle--on .ds-toggle-thumb { background: #e2b45c; } .ds-toggle:focus-visible { outline: 1px solid #e2b45c; outline-offset: 2px; }"
+    },
+    {
+      "name": "Storage Folder Row",
+      "kind": "custom",
+      "refersTo": "card",
+      "description": "Signature clickable disk-usage row pairing folder icon, monospace name, size, share percentage, and gilt bar.",
+      "html": "<div class=\"ds-storage\"><button type=\"button\" class=\"ds-storage-row\"><div class=\"ds-storage-top\"><span class=\"ds-storage-name\"><svg width=\"13\" height=\"13\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#e2b45c\" stroke-width=\"1.75\"><path d=\"M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z\"/></svg>replay_recordings</span><span class=\"ds-storage-meta\"><span>8.6 GB</span><span class=\"ds-storage-pct\">51%</span></span></div><div class=\"ds-storage-track\"><div class=\"ds-storage-fill\" style=\"width:51%\"></div></div></button></div>",
+      "css": ".ds-storage { background: #2a1f3b; padding: 8px 0; border: 1px solid rgba(236, 230, 218, 0.14); } .ds-storage-row { width: 100%; padding: 7px 24px; border: 0; background: transparent; color: #ece6da; text-align: left; display: flex; flex-direction: column; gap: 5px; cursor: pointer; } .ds-storage-row:hover { background: rgba(20, 16, 38, 0.5); } .ds-storage-row:focus-visible { outline: 1px solid #e2b45c; outline-offset: -1px; } .ds-storage-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; } .ds-storage-name { display: inline-flex; align-items: center; gap: 8px; font-family: \"Geist Mono\", ui-monospace, monospace; font-size: 13px; color: #ece6da; } .ds-storage-meta { display: inline-flex; align-items: baseline; gap: 12px; font-family: \"Geist Mono\", ui-monospace, monospace; font-size: 12px; color: #ece6da; } .ds-storage-pct { width: 36px; text-align: right; color: #a49db0; } .ds-storage-track { width: 100%; height: 6px; background: #0d0a18; border: 1px solid rgba(236, 230, 218, 0.14); box-sizing: border-box; } .ds-storage-fill { height: 100%; background: #e2b45c; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Maraha Threshold",
+    "overview": "Lampas Launcher is the quiet, nocturnal, archival threshold between a player's desktop and Maraha, the 16th-century Gothic sky city floating above the Miasma. Every surface behaves like an architectural stone instrument rather than a loud game-launcher storefront: deep violet-black grounds hold steady in peripheral vision while one warm gilt lamp illuminates the single primary path forward.\n\nThe launcher explicitly rejects RGB and gamer neon, glassmorphism blur, soft drop shadows, rounded pill bloat, and screaming red error banners. Atmospheric motion belongs strictly to the drifting mist on the Play hero; every Operate screen—Mods, Resource packs, Logs, and Settings—stays still, scannable, and razor-sharp so players finish maintenance in seconds and get back to playing.",
+    "keyCharacteristics": [
+      "Dark-only nocturnal palette built on four stepped stone grounds (`vault-deep`, `vault`, `dusk-raised`, `dusk`) with zero drop shadows.",
+      "One warm lamplight accent (`gilt` / `gilt-bright`) reserved for the primary action, active navigation indicators, focused inputs, and measured progress.",
+      "Sage mist (`miasma` / `miasma-deep`) carries errors, warnings, and destructive actions—failure reads as the mist creeping in, never red alarm chrome.",
+      "Razor-sharp `0px` corners across all cards, buttons, inputs, modals, and bars; circular geometry (`9999px`) is restricted strictly to 8px status dots and player avatars.",
+      "Bundled archival typography pairing `IM FELL English` display titles, `Alegreya Sans` UI prose, `Geist Mono` structured data, and `IosevkaTerm NF` live game logs with zero external font fetches."
+    ],
+    "rules": [
+      {
+        "name": "The One Lamp Rule",
+        "body": "Reserve filled `gilt` (`#e2b45c`) for at most one primary call-to-action per view or modal so the player's eye lands immediately on the intended action (`Play`, `Add your mods`, `Use this folder`).",
+        "section": "colors"
+      },
+      {
+        "name": "The Mist-Not-Red Rule",
+        "body": "Never introduce red for form errors, launch failures, toasts, or destructive buttons; errors and destructive controls always use `miasma` (`#9daf95`) and `miasma-deep` (`#5e6f5a`), while `ember` (`#e0685c`) stays confined solely to `Server offline`.",
+        "section": "colors"
+      },
+      {
+        "name": "The Quiet Data Rule",
+        "body": "Keep `Geist Mono` strictly for measurable values, paths, folder names, versions, and IDs—never use monospace as decorative UI chrome or for prose sentences.",
+        "section": "typography"
+      },
+      {
+        "name": "The Zero-Shadow Seam Rule",
+        "body": "Never add `box-shadow`, glow halos, or `backdrop-filter` blur to fake elevation; step surfaces between `vault-deep`, `vault`, and `dusk-raised` and frame boundaries with a `1px` `hairline` (`rgba(236, 230, 218, 0.14)`).",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do step surfaces strictly through `vault-deep` (`#0d0a18`), `vault` (`#141026`), `dusk-raised` (`#2a1f3b`), and `dusk` (`#3b2a4f`) separated by `1px` `hairline` (`rgba(236, 230, 218, 0.14)`) seams.",
+      "Do keep corners sharp (`0px`) on every card, button, input, toggle, bar, modal, and toast, reserving `9999px` strictly for `8px` dots and circular avatars.",
+      "Do limit filled `gilt` (`#e2b45c`) to one primary call-to-action per screen or dialog.",
+      "Do style errors, warnings, and destructive controls with `miasma` (`#9daf95`) and `miasma-deep` (`#5e6f5a`).",
+      "Do provide explicit default, hover, active, busy (`busy_dot` + progress verb), disabled (`45%` opacity), empty, and error states on every interactive control.",
+      "Do honor `prefers_reduced_motion()` (`SPI_GETCLIENTAREAANIMATION` and `LAMPAS_REDUCED_MOTION`) on every animation, falling back to static indicators or slow opacity breathing.",
+      "Do use bundled SVG icons (`assets/icons/*.svg`) tinted to `BONE`, `ASH`, `GILT`, or `VAULT` rather than emoji or Unicode icon substitutes."
+    ],
+    "donts": [
+      "Don't add drop shadows, colored glow halos, glassmorphism `backdrop-filter` blur, or rounded pill buttons anywhere in the launcher.",
+      "Don't use red or `ember` (`#e0685c`) for validation errors, crash banners, toasts, or delete buttons; `ember` is restricted solely to `Server offline`.",
+      "Don't nest `dusk-raised` cards inside another card; use `1px` `hairline` dividers or recessed `vault-deep` wells for inner structure.",
+      "Don't add decorative or looping ambient motion to Operate screens (`Mods`, `Resource packs`, `Logs`, `Settings`); keep atmospheric mist strictly on the Play hero.",
+      "Don't use `IM FELL English` for form labels, buttons, or tabular data, and don't use `Geist Mono` for prose descriptions.",
+      "Don't run unprompted heavy disk scans or external font requests; bundle all fonts in `assets/fonts/` and gate storage scans behind explicit user clicks."
+    ]
+  },
+  "designMdFingerprint": {
+    "algorithm": "sha256",
+    "normalization": "lf-v1",
+    "digest": "1ad8bb5de1390067160a436987dbf34a93b5fa055da763d44cd848564276af6e"
+  }
+}
