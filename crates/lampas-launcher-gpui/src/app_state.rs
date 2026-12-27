@@ -848,13 +848,23 @@ impl LauncherApp {
             self.avatar_image = None;
             return;
         }
+        let Some(expected_user_id) = self.user.as_ref().map(|u| u.id.clone()) else {
+            self.avatar_image = None;
+            return;
+        };
+        let expected_mc_uuid = self.user.as_ref().and_then(|u| u.minecraft_uuid.clone());
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
             let res = Tokio::spawn(cx, async move { backend.get_avatar_image().await }).await;
             if let Ok(Ok(Some(img))) = res {
                 let _ = this.update(cx, |this, cx| {
-                    this.avatar_image = Some(img);
-                    cx.notify();
+                    let same_user = this.user.as_ref().is_some_and(|u| {
+                        u.id == expected_user_id && u.minecraft_uuid == expected_mc_uuid
+                    });
+                    if this.settings.external_images && same_user {
+                        this.avatar_image = Some(img);
+                        cx.notify();
+                    }
                 });
             }
         })
@@ -890,6 +900,9 @@ impl LauncherApp {
                             .await;
                     let _ = this.update(cx, |this, cx| {
                         this.mod_icons_in_flight.remove(&mod_id);
+                        if !this.settings.external_images {
+                            return;
+                        }
                         if let Ok(Ok(Some(img))) = res {
                             this.mod_icons.insert(mod_id, img);
                             cx.notify();

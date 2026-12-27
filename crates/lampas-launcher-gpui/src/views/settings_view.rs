@@ -400,7 +400,7 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                     "external_images",
                     false,
                     "Show player avatars and mod icons",
-                    "Loads skins and mod icons from approved image services. Turn off to show initials instead.",
+                    "Loads skins from Mojang and mod icons from approved image services. Turn off to show initials instead.",
                     app.settings.external_images,
                     Box::new(|this, v, cx| {
                         this.apply_settings_patch_keyed(

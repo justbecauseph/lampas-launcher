@@ -157,6 +157,41 @@ fn portal_and_transport_policy_enforce_origins_and_ssrf() {
     );
     assert!(
         validate_transport_url(
+            "https://sessionserver.mojang.com/session/minecraft/profile/11111111222233334444555566667777",
+            &TransportPolicyOptions::new(TransportKind::Cosmetic)
+        )
+        .is_ok()
+    );
+    assert!(
+        validate_transport_url(
+            "https://textures.minecraft.net/texture/0123456789abcdef",
+            &TransportPolicyOptions::new(TransportKind::Cosmetic)
+        )
+        .is_ok()
+    );
+    assert!(
+        validate_transport_url(
+            "https://mc-heads.net/avatar/11111111222233334444555566667777/64",
+            &TransportPolicyOptions::new(TransportKind::Cosmetic)
+        )
+        .is_err()
+    );
+    assert!(
+        validate_transport_url(
+            "https://evil.textures.minecraft.net/texture/0123456789abcdef",
+            &TransportPolicyOptions::new(TransportKind::Cosmetic)
+        )
+        .is_err()
+    );
+    assert!(
+        validate_transport_url(
+            "https://evil.sessionserver.mojang.com/session/minecraft/profile/11111111222233334444555566667777",
+            &TransportPolicyOptions::new(TransportKind::Cosmetic)
+        )
+        .is_err()
+    );
+    assert!(
+        validate_transport_url(
             "https://169.254.169.254/latest/meta-data",
             &TransportPolicyOptions::new(TransportKind::Artifact)
         )

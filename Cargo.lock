@@ -3036,6 +3036,7 @@ dependencies = [
  "base64 0.22.1",
  "flate2",
  "futures",
+ "image",
  "jsonc-parser",
  "keyring",
  "rand 0.9.5",

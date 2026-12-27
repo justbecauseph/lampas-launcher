@@ -1,12 +1,17 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use image::codecs::png::PngEncoder;
+use image::{ExtendedColorType, ImageEncoder, ImageFormat, Rgba, RgbaImage};
 use lampas_launcher_core::auth_services::auth::{BrowserOpener, LauncherAuth};
 use lampas_launcher_core::auth_services::callback_page::{
     escape_html, render_error_html, render_success_html,
 };
 use lampas_launcher_core::auth_services::cosmetics::{
-    CosmeticImageBroker, SupportedImageMime, detect_image_shape,
+    AVATAR_OUTPUT_SIZE, CosmeticImageBroker, SupportedImageMime, detect_image_shape,
+    render_minecraft_head_png, validate_avatar_identity, validate_mojang_texture_url,
 };
 use lampas_launcher_core::auth_services::credential_store::{
     CredentialStore, StoredCredentialRecord,
@@ -833,4 +838,526 @@ async fn coalesced_refresh_errors_and_does_not_resurrect_after_logout() {
         mgr.active_session().is_none(),
         "logout must not be undone by an in-flight refresh"
     );
+}
+
+fn encode_rgba_png(img: &RgbaImage) -> Vec<u8> {
+    let mut out = Vec::new();
+    PngEncoder::new(&mut out)
+        .write_image(
+            img.as_raw(),
+            img.width(),
+            img.height(),
+            ExtendedColorType::Rgba8,
+        )
+        .unwrap();
+    out
+}
+
+#[test]
+fn avatar_identity_requires_valid_minecraft_uuid() {
+    let mut u = sample_user("u1");
+    u.minecraft_uuid = Some("11111111-2222-3333-4444-55556666ABCD".to_string());
+    assert_eq!(
+        validate_avatar_identity(Some(&u)).as_deref(),
+        Some("1111111122223333444455556666abcd")
+    );
+
+    u.minecraft_uuid = Some("00000000-0000-0000-0000-000000000000".to_string());
+    assert!(validate_avatar_identity(Some(&u)).is_none());
+
+    u.minecraft_uuid = None;
+    u.minecraft_username = Some("PlayerOne".to_string());
+    assert!(validate_avatar_identity(Some(&u)).is_none());
+
+    assert!(validate_avatar_identity(None).is_none());
+}
+
+#[test]
+fn mojang_texture_url_validation_enforces_host_path_and_https_upgrade() {
+    assert_eq!(
+        validate_mojang_texture_url("http://textures.minecraft.net/texture/abcdef0123456789")
+            .as_deref(),
+        Some("https://textures.minecraft.net/texture/abcdef0123456789")
+    );
+    assert_eq!(
+        validate_mojang_texture_url("https://textures.minecraft.net/texture/abcdef0123456789")
+            .as_deref(),
+        Some("https://textures.minecraft.net/texture/abcdef0123456789")
+    );
+
+    for rejected in [
+        "https://mc-heads.net/avatar/11111111222233334444555566667777/64",
+        "https://evil.textures.minecraft.net/texture/abcdef",
+        "https://textures.minecraft.net:8443/texture/abcdef",
+        "https://textures.minecraft.net/texture/../secret",
+        "https://textures.minecraft.net/texture/not-hex!",
+        "https://textures.minecraft.net/texture/abcdef?foo=bar",
+        "https://textures.minecraft.net/other/abcdef",
+        "https://user:pass@textures.minecraft.net/texture/abcdef",
+    ] {
+        assert!(
+            validate_mojang_texture_url(rejected).is_none(),
+            "expected '{rejected}' to be rejected"
+        );
+    }
+}
+
+#[test]
+fn render_minecraft_head_composites_hat_and_handles_legacy_skins() {
+    // 64x64 modern skin: red inner face at (8,8), semi-transparent blue hat at (40,8),
+    // opaque green hat at (41,8).
+    let mut modern = RgbaImage::from_pixel(64, 64, Rgba([0, 0, 0, 0]));
+    for y in 8..16 {
+        for x in 8..16 {
+            modern.put_pixel(x, y, Rgba([200, 20, 20, 0])); // inner alpha forced opaque
+        }
+    }
+    modern.put_pixel(40, 8, Rgba([0, 0, 200, 128])); // ~50% blue over red
+    modern.put_pixel(41, 8, Rgba([10, 220, 30, 255])); // opaque green hat
+
+    let rendered = render_minecraft_head_png(&encode_rgba_png(&modern)).unwrap();
+    let decoded = image::load_from_memory_with_format(&rendered, ImageFormat::Png)
+        .unwrap()
+        .into_rgba8();
+    assert_eq!(
+        decoded.dimensions(),
+        (AVATAR_OUTPUT_SIZE, AVATAR_OUTPUT_SIZE)
+    );
+
+    // Pixel (0,0) block (8x8) should be blended [0,0,200]@128 over opaque [200,20,20] -> [100,10,110,255].
+    let blended = decoded.get_pixel(3, 3).0;
+    assert_eq!(blended, [100, 10, 110, 255]);
+
+    // Pixel (1,0) block (x=8..16, y=0..8) should be opaque green hat.
+    assert_eq!(decoded.get_pixel(10, 2).0, [10, 220, 30, 255]);
+
+    // Pixel (2,0) block (no hat) should be opaque red inner face.
+    assert_eq!(decoded.get_pixel(18, 2).0, [200, 20, 20, 255]);
+
+    // Legacy 64x32 skin with completely opaque hat area -> hat is ignored.
+    let mut legacy_opaque = RgbaImage::from_pixel(64, 32, Rgba([0, 0, 0, 255]));
+    legacy_opaque.put_pixel(8, 8, Rgba([12, 34, 56, 255]));
+    legacy_opaque.put_pixel(40, 8, Rgba([255, 255, 255, 255]));
+    let legacy_rendered = render_minecraft_head_png(&encode_rgba_png(&legacy_opaque)).unwrap();
+    let legacy_decoded = image::load_from_memory_with_format(&legacy_rendered, ImageFormat::Png)
+        .unwrap()
+        .into_rgba8();
+    assert_eq!(legacy_decoded.get_pixel(0, 0).0, [12, 34, 56, 255]);
+
+    // Legacy 64x32 skin with at least one transparent hat pixel -> hat is rendered.
+    let mut legacy_hat = RgbaImage::from_pixel(64, 32, Rgba([0, 0, 0, 0]));
+    legacy_hat.put_pixel(8, 8, Rgba([12, 34, 56, 255]));
+    legacy_hat.put_pixel(40, 8, Rgba([250, 240, 10, 255]));
+    let legacy_hat_rendered = render_minecraft_head_png(&encode_rgba_png(&legacy_hat)).unwrap();
+    let legacy_hat_decoded =
+        image::load_from_memory_with_format(&legacy_hat_rendered, ImageFormat::Png)
+            .unwrap()
+            .into_rgba8();
+    assert_eq!(legacy_hat_decoded.get_pixel(0, 0).0, [250, 240, 10, 255]);
+
+    // Unsupported dimensions are rejected.
+    let bad = RgbaImage::from_pixel(16, 16, Rgba([255, 0, 0, 255]));
+    assert!(render_minecraft_head_png(&encode_rgba_png(&bad)).is_none());
+}
+
+#[tokio::test]
+async fn mojang_avatar_fetches_renders_caches_and_negative_caches() {
+    let _policy = PolicyGuard::loopback_enabled();
+
+    let mut skin = RgbaImage::from_pixel(64, 64, Rgba([0, 0, 0, 0]));
+    for y in 8..16 {
+        for x in 8..16 {
+            skin.put_pixel(x, y, Rgba([40, 120, 200, 255]));
+        }
+    }
+    skin.put_pixel(40, 8, Rgba([220, 180, 30, 255]));
+    let skin_png = encode_rgba_png(&skin);
+
+    let profile_hits = Arc::new(AtomicUsize::new(0));
+    let texture_hits = Arc::new(AtomicUsize::new(0));
+    let profile_hits_clone = profile_hits.clone();
+    let texture_hits_clone = texture_hits.clone();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let base = format!("http://127.0.0.1:{port}");
+    let base_for_server = base.clone();
+    let skin_png_clone = skin_png.clone();
+
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let path = req
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or("");
+
+            if path == "/session/minecraft/profile/11111111222233334444555566667777" {
+                profile_hits_clone.fetch_add(1, Ordering::SeqCst);
+                let textures_json = serde_json::json!({
+                    "textures": {
+                        "SKIN": {
+                            "url": format!("{base_for_server}/texture/deadbeef12345678")
+                        }
+                    }
+                })
+                .to_string();
+                let body = serde_json::json!({
+                    "id": "11111111222233334444555566667777",
+                    "name": "PlayerOne",
+                    "properties": [{
+                        "name": "textures",
+                        "value": BASE64.encode(textures_json.as_bytes())
+                    }]
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            } else if path == "/session/minecraft/profile/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
+                profile_hits_clone.fetch_add(1, Ordering::SeqCst);
+                let resp =
+                    "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(resp.as_bytes()).await;
+            } else if path == "/session/minecraft/profile/cccccccccccccccccccccccccccccccc" {
+                profile_hits_clone.fetch_add(1, Ordering::SeqCst);
+                let textures_json = serde_json::json!({ "textures": {} }).to_string();
+                let body = serde_json::json!({
+                    "id": "cccccccccccccccccccccccccccccccc",
+                    "name": "DefaultSkinPlayer",
+                    "properties": [{
+                        "name": "textures",
+                        "value": BASE64.encode(textures_json.as_bytes())
+                    }]
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            } else if path == "/session/minecraft/profile/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" {
+                profile_hits_clone.fetch_add(1, Ordering::SeqCst);
+                let textures_json = serde_json::json!({
+                    "textures": {
+                        "SKIN": {
+                            "url": "https://mc-heads.net/avatar/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/64"
+                        }
+                    }
+                })
+                .to_string();
+                let body = serde_json::json!({
+                    "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "properties": [{
+                        "name": "textures",
+                        "value": BASE64.encode(textures_json.as_bytes())
+                    }]
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            } else if path == "/texture/deadbeef12345678" {
+                texture_hits_clone.fetch_add(1, Ordering::SeqCst);
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    skin_png_clone.len()
+                );
+                let _ = stream.write_all(header.as_bytes()).await;
+                let _ = stream.write_all(&skin_png_clone).await;
+            } else {
+                let resp =
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        }
+    });
+
+    let profile_base = format!("{base}/session/minecraft/profile/");
+    let broker = CosmeticImageBroker::new(true);
+    let user = sample_user("u1");
+
+    // 1. Valid custom skin fetches profile + texture, renders 64x64 head PNG, and caches it.
+    let avatar = broker
+        .get_avatar_from_profile_base(Some(&user), &profile_base)
+        .await
+        .unwrap();
+    assert_eq!(avatar.width, AVATAR_OUTPUT_SIZE);
+    assert_eq!(avatar.height, AVATAR_OUTPUT_SIZE);
+    assert_eq!(avatar.mime_type, "image/png");
+    let (_, decoded_bytes) = CosmeticImageBroker::decode_data_url(&avatar.data_url).unwrap();
+    let img = image::load_from_memory_with_format(&decoded_bytes, ImageFormat::Png)
+        .unwrap()
+        .into_rgba8();
+    assert_eq!(img.get_pixel(0, 0).0, [220, 180, 30, 255]); // hat pixel
+    assert_eq!(img.get_pixel(12, 12).0, [40, 120, 200, 255]); // face pixel
+
+    let _cached = broker
+        .get_avatar_from_profile_base(Some(&user), &profile_base)
+        .await
+        .unwrap();
+    assert_eq!(profile_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(texture_hits.load(Ordering::SeqCst), 1);
+
+    // 2. 204 No Content (missing profile/skin) returns None and negative-caches.
+    let mut missing_user = sample_user("u2");
+    missing_user.minecraft_uuid = Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string());
+    assert!(
+        broker
+            .get_avatar_from_profile_base(Some(&missing_user), &profile_base)
+            .await
+            .is_none()
+    );
+    assert!(
+        broker
+            .get_avatar_from_profile_base(Some(&missing_user), &profile_base)
+            .await
+            .is_none()
+    );
+    assert_eq!(profile_hits.load(Ordering::SeqCst), 2);
+
+    // 2b. 200 OK with `"textures": {}` (Mojang default skin, no SKIN entry) returns None,
+    // makes no texture request, and negative-caches on repeat lookup.
+    let mut default_skin_user = sample_user("u2b");
+    default_skin_user.minecraft_uuid = Some("cccccccccccccccccccccccccccccccc".to_string());
+    assert!(
+        broker
+            .get_avatar_from_profile_base(Some(&default_skin_user), &profile_base)
+            .await
+            .is_none()
+    );
+    assert!(
+        broker
+            .get_avatar_from_profile_base(Some(&default_skin_user), &profile_base)
+            .await
+            .is_none()
+    );
+    assert_eq!(profile_hits.load(Ordering::SeqCst), 3);
+    assert_eq!(texture_hits.load(Ordering::SeqCst), 1);
+
+    // 3. Unapproved texture host in profile payload (e.g. mc-heads.net) is rejected.
+    let mut hostile_user = sample_user("u3");
+    hostile_user.minecraft_uuid = Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string());
+    assert!(
+        broker
+            .get_avatar_from_profile_base(Some(&hostile_user), &profile_base)
+            .await
+            .is_none()
+    );
+    assert_eq!(texture_hits.load(Ordering::SeqCst), 1);
+
+    // 4. Disabling external_images clears cache and blocks subsequent fetches.
+    broker.set_external_images(false);
+    assert_eq!(broker.cache_stats(), (0, 0));
+    assert!(
+        broker
+            .get_avatar_from_profile_base(Some(&user), &profile_base)
+            .await
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn cosmetics_clear_and_drop_cancellation_preserve_new_in_flight_requests() {
+    let _policy = PolicyGuard::loopback_enabled();
+
+    let mut skin = RgbaImage::from_pixel(64, 64, Rgba([0, 0, 0, 0]));
+    for y in 8..16 {
+        for x in 8..16 {
+            skin.put_pixel(x, y, Rgba([80, 160, 240, 255]));
+        }
+    }
+    let skin_png = encode_rgba_png(&skin);
+
+    let (first_seen_tx, first_seen_rx) = tokio::sync::oneshot::channel::<()>();
+    let (second_seen_tx, second_seen_rx) = tokio::sync::oneshot::channel::<()>();
+    let (drop_seen_tx, drop_seen_rx) = tokio::sync::oneshot::channel::<()>();
+    let first_seen_tx = Arc::new(Mutex::new(Some(first_seen_tx)));
+    let second_seen_tx = Arc::new(Mutex::new(Some(second_seen_tx)));
+    let drop_seen_tx = Arc::new(Mutex::new(Some(drop_seen_tx)));
+
+    let (release_second_tx, release_second_rx) = tokio::sync::oneshot::channel::<()>();
+    let release_second_rx = Arc::new(tokio::sync::Mutex::new(Some(release_second_rx)));
+    let (release_drop_tx, release_drop_rx) = tokio::sync::oneshot::channel::<()>();
+    let release_drop_rx = Arc::new(tokio::sync::Mutex::new(Some(release_drop_rx)));
+
+    let profile_count = Arc::new(AtomicUsize::new(0));
+    let drop_count = Arc::new(AtomicUsize::new(0));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let base = format!("http://127.0.0.1:{port}");
+    let base_srv = base.clone();
+    let skin_png_srv = skin_png.clone();
+    let profile_count_srv = profile_count.clone();
+    let drop_count_srv = drop_count.clone();
+    let first_seen_srv = first_seen_tx.clone();
+    let second_seen_srv = second_seen_tx.clone();
+    let drop_seen_srv = drop_seen_tx.clone();
+    let release_second_srv = release_second_rx.clone();
+    let release_drop_srv = release_drop_rx.clone();
+
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let base_srv = base_srv.clone();
+            let skin_png_srv = skin_png_srv.clone();
+            let profile_count_srv = profile_count_srv.clone();
+            let drop_count_srv = drop_count_srv.clone();
+            let first_seen_srv = first_seen_srv.clone();
+            let second_seen_srv = second_seen_srv.clone();
+            let drop_seen_srv = drop_seen_srv.clone();
+            let release_second_srv = release_second_srv.clone();
+            let release_drop_srv = release_drop_srv.clone();
+
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("");
+
+                if path == "/session/minecraft/profile/11111111222233334444555566667777" {
+                    let seq = profile_count_srv.fetch_add(1, Ordering::SeqCst);
+                    if seq == 0 {
+                        if let Some(tx) = first_seen_srv.lock().unwrap().take() {
+                            let _ = tx.send(());
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    } else if seq == 1 {
+                        if let Some(tx) = second_seen_srv.lock().unwrap().take() {
+                            let _ = tx.send(());
+                        }
+                        if let Some(rx) = release_second_srv.lock().await.take() {
+                            let _ = rx.await;
+                        }
+                    }
+                    let textures_json = serde_json::json!({
+                        "textures": { "SKIN": { "url": format!("{base_srv}/texture/1234abcd") } }
+                    })
+                    .to_string();
+                    let body = serde_json::json!({
+                        "id": "11111111222233334444555566667777",
+                        "properties": [{
+                            "name": "textures",
+                            "value": BASE64.encode(textures_json.as_bytes())
+                        }]
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                } else if path == "/session/minecraft/profile/dddddddddddddddddddddddddddddddd" {
+                    let seq = drop_count_srv.fetch_add(1, Ordering::SeqCst);
+                    if seq == 0 {
+                        if let Some(tx) = drop_seen_srv.lock().unwrap().take() {
+                            let _ = tx.send(());
+                        }
+                        if let Some(rx) = release_drop_srv.lock().await.take() {
+                            let _ = rx.await;
+                        }
+                    }
+                    let textures_json = serde_json::json!({
+                        "textures": { "SKIN": { "url": format!("{base_srv}/texture/1234abcd") } }
+                    })
+                    .to_string();
+                    let body = serde_json::json!({
+                        "id": "dddddddddddddddddddddddddddddddd",
+                        "properties": [{
+                            "name": "textures",
+                            "value": BASE64.encode(textures_json.as_bytes())
+                        }]
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                } else if path == "/texture/1234abcd" {
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        skin_png_srv.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes()).await;
+                    let _ = stream.write_all(&skin_png_srv).await;
+                }
+            });
+        }
+    });
+
+    let profile_base = format!("{base}/session/minecraft/profile/");
+    let broker = Arc::new(CosmeticImageBroker::new(true));
+    let user = sample_user("u1");
+
+    // Part A: clear() while generation 0 is in flight, then immediately start generation 1
+    // with a coalesced subscriber. Generation 0's teardown must not clobber generation 1.
+    let b1 = Arc::clone(&broker);
+    let u1 = user.clone();
+    let pb1 = profile_base.clone();
+    let gen0 = tokio::spawn(async move { b1.get_avatar_from_profile_base(Some(&u1), &pb1).await });
+
+    first_seen_rx.await.unwrap();
+    broker.clear();
+
+    let b2 = Arc::clone(&broker);
+    let u2 = user.clone();
+    let pb2 = profile_base.clone();
+    let gen1_leader =
+        tokio::spawn(async move { b2.get_avatar_from_profile_base(Some(&u2), &pb2).await });
+
+    second_seen_rx.await.unwrap();
+
+    let b2_sub = Arc::clone(&broker);
+    let u2_sub = user.clone();
+    let pb2_sub = profile_base.clone();
+    let gen1_follower = tokio::spawn(async move {
+        b2_sub
+            .get_avatar_from_profile_base(Some(&u2_sub), &pb2_sub)
+            .await
+    });
+
+    assert!(gen0.await.unwrap().is_none());
+    let _ = release_second_tx.send(());
+
+    let leader_res = gen1_leader.await.unwrap();
+    let follower_res = gen1_follower.await.unwrap();
+    assert!(leader_res.is_some());
+    assert!(follower_res.is_some());
+    assert_eq!(profile_count.load(Ordering::SeqCst), 2);
+
+    // Part B: Aborting/dropping a leader future cleans up its in_flight slot via Drop,
+    // so a subsequent caller for the same key succeeds instead of hanging.
+    let mut drop_user = sample_user("u_drop");
+    drop_user.minecraft_uuid = Some("dddddddddddddddddddddddddddddddd".to_string());
+
+    let bd1 = Arc::clone(&broker);
+    let ud1 = drop_user.clone();
+    let pbd1 = profile_base.clone();
+    let aborted =
+        tokio::spawn(async move { bd1.get_avatar_from_profile_base(Some(&ud1), &pbd1).await });
+
+    drop_seen_rx.await.unwrap();
+    aborted.abort();
+    let _ = aborted.await;
+    let _ = release_drop_tx.send(());
+
+    let recovered = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        broker.get_avatar_from_profile_base(Some(&drop_user), &profile_base),
+    )
+    .await
+    .expect("subsequent fetch must not hang on a leaked in_flight entry");
+    assert!(recovered.is_some());
 }

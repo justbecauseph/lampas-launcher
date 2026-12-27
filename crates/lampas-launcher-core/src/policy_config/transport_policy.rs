@@ -191,10 +191,11 @@ fn is_approved_host(url: &Url, kind: TransportKind) -> bool {
         }
         TransportKind::Cosmetic => {
             ARTIFACT_HOSTS.contains(&hostname.as_str())
+                || hostname == "sessionserver.mojang.com"
+                || hostname == "textures.minecraft.net"
                 || host_matches_suffix(&hostname, "lampas.town")
                 || host_matches_suffix(&hostname, "modrinth.com")
                 || host_matches_suffix(&hostname, "forgecdn.net")
-                || host_matches_suffix(&hostname, "mc-heads.net")
         }
         TransportKind::ReleaseCheck => false,
     }
