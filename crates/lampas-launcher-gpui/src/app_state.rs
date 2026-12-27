@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    AppContext, ClipboardItem, Context, Entity, Image, PathPromptOptions, ScrollHandle,
-    Subscription, Task, UniformListScrollHandle,
+    AppContext, ClipboardItem, ClipboardKind, Context, Entity, Image, PathPromptOptions,
+    ScrollHandle, Subscription, Task, UniformListScrollHandle,
 };
 use lampas_launcher_core::types::*;
 
@@ -1826,7 +1826,7 @@ impl LauncherApp {
         for entry in self.all_logs.iter() {
             let _ = writeln!(out, "[{}] {}", entry.timestamp, entry.message);
         }
-        cx.write_to_clipboard(ClipboardItem::new_string(out));
+        cx.write_clipboard(ClipboardKind::Standard, ClipboardItem::new_string(out));
         self.actions.logs_copied = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -2460,7 +2460,7 @@ impl LauncherApp {
     }
 
     pub fn copy_diagnostic_reference_id(&mut self, id: String, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(id));
+        cx.write_clipboard(ClipboardKind::Standard, ClipboardItem::new_string(id));
         self.actions.diagnostics_id_copied = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -2503,7 +2503,10 @@ impl LauncherApp {
                 this.actions.finish_diagnostics_upload();
                 match res {
                     Ok(Ok(uploaded)) => {
-                        cx.write_to_clipboard(ClipboardItem::new_string(uploaded.id.clone()));
+                        cx.write_clipboard(
+                            ClipboardKind::Standard,
+                            ClipboardItem::new_string(uploaded.id.clone()),
+                        );
                         if let Some(ActiveModal::Diagnostics {
                             upload_result,
                             error,

@@ -17,9 +17,13 @@ use crate::sync_storage::{
 use crate::types::{InstallationState, InstalledFileEntry, LoaderSpec, ReleaseDescriptor};
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    let mut h = Sha256::new();
-    h.update(bytes);
-    format!("{:x}", h.finalize())
+    use std::fmt::Write as _;
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        let _ = write!(hex, "{b:02x}");
+    }
+    hex
 }
 
 pub async fn run_all_benchmarks() -> Result<()> {

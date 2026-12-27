@@ -23,13 +23,13 @@ pub const MIST_FAST_PNG: &[u8] = include_bytes!("../../../assets/mist-fast.png")
 
 pub fn hero_mist_slow_image() -> Arc<Image> {
     static IMG: OnceLock<Arc<Image>> = OnceLock::new();
-    IMG.get_or_init(|| Arc::new(Image::from_bytes(ImageFormat::Png, MIST_SLOW_PNG.to_vec())))
+    IMG.get_or_init(|| Arc::new(Image::from_bytes(ImageFormat::PNG, MIST_SLOW_PNG.to_vec())))
         .clone()
 }
 
 pub fn hero_mist_fast_image() -> Arc<Image> {
     static IMG: OnceLock<Arc<Image>> = OnceLock::new();
-    IMG.get_or_init(|| Arc::new(Image::from_bytes(ImageFormat::Png, MIST_FAST_PNG.to_vec())))
+    IMG.get_or_init(|| Arc::new(Image::from_bytes(ImageFormat::PNG, MIST_FAST_PNG.to_vec())))
         .clone()
 }
 
@@ -39,9 +39,9 @@ pub fn icon_svg(bytes: &'static [u8], size_px: f32, color: u32) -> Svg {
 
 pub fn decode_gpui_image(mime: &str, bytes: &[u8]) -> Option<Arc<Image>> {
     let format = match mime.to_ascii_lowercase().as_str() {
-        "image/png" => ImageFormat::Png,
-        "image/jpeg" | "image/jpg" => ImageFormat::Jpeg,
-        "image/webp" => ImageFormat::Webp,
+        "image/png" => ImageFormat::PNG,
+        "image/jpeg" | "image/jpg" => ImageFormat::JPEG,
+        "image/webp" => ImageFormat::WEBP,
         _ => return None,
     };
     Some(Arc::new(Image::from_bytes(format, bytes.to_vec())))

@@ -472,9 +472,9 @@ impl CredentialStore {
                 drop(key);
                 let cipher = cipher_res.map_err(|e| anyhow!("AES key error: {e}"))?;
                 let nonce_bytes: [u8; 12] = rand::random();
-                let nonce = Nonce::from_slice(&nonce_bytes);
+                let nonce = Nonce::from(nonce_bytes);
                 let ciphertext = cipher
-                    .encrypt(nonce, plain_json.as_bytes())
+                    .encrypt(&nonce, plain_json.as_bytes())
                     .map_err(|_| anyhow!("AES-GCM encryption failed"))?;
 
                 let mut blob = Vec::with_capacity(3 + 12 + ciphertext.len());

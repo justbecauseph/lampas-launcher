@@ -459,9 +459,17 @@ impl StreamHasher {
     }
 
     fn finalize_hex(self) -> String {
+        use std::fmt::Write as _;
+        fn encode(bytes: &[u8]) -> String {
+            let mut hex = String::with_capacity(bytes.len() * 2);
+            for b in bytes {
+                let _ = write!(hex, "{b:02x}");
+            }
+            hex
+        }
         match self {
-            Self::Sha1(h) => format!("{:x}", h.finalize()),
-            Self::Sha256(h) => format!("{:x}", h.finalize()),
+            Self::Sha1(h) => encode(&h.finalize()),
+            Self::Sha256(h) => encode(&h.finalize()),
         }
     }
 }

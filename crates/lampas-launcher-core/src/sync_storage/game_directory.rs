@@ -219,7 +219,16 @@ fn stream_copy_and_hash(src: &Path, dst: &Path) -> Result<(u64, String)> {
         let _ = out_f.set_modified(mtime);
     }
     drop(out_f);
-    Ok((total, format!("{:x}", hasher.finalize())))
+    Ok((total, bytes_to_lower_hex(&hasher.finalize())))
+}
+
+fn bytes_to_lower_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(hex, "{b:02x}");
+    }
+    hex
 }
 
 fn compute_file_sha256(path: &Path) -> Result<String> {
@@ -233,7 +242,7 @@ fn compute_file_sha256(path: &Path) -> Result<String> {
         }
         hasher.update(&buf[..n]);
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(bytes_to_lower_hex(&hasher.finalize()))
 }
 
 fn rename_with_lock_retry(from: &Path, to: &Path) -> Result<()> {

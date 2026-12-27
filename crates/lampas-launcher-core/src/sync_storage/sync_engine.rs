@@ -296,7 +296,12 @@ fn compute_sha256_file(path: &Path) -> Result<(u64, String, f64)> {
         }
         hasher.update(&buf[..n]);
     }
-    let hex = format!("{:x}", hasher.finalize());
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{b:02x}");
+    }
     let mtime_ms = meta
         .modified()
         .ok()

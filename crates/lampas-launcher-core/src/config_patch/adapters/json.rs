@@ -15,6 +15,13 @@ fn parse_options() -> ParseOptions {
         allow_comments: true,
         allow_trailing_commas: false,
         allow_loose_object_property_names: false,
+        allow_missing_commas: false,
+        allow_single_quoted_strings: false,
+        allow_hexadecimal_numbers: false,
+        allow_unary_plus_numbers: false,
+        allow_bare_decimal_point_numbers: false,
+        allow_non_finite_numbers: false,
+        allow_extended_string_escapes: false,
     }
 }
 
@@ -40,7 +47,7 @@ fn jsonc_val_to_serde(val: jsonc_parser::JsonValue<'_>) -> JsonValue {
         jsonc_parser::JsonValue::Object(obj) => {
             let mut map = serde_json::Map::new();
             for (k, v) in obj {
-                map.insert(k, jsonc_val_to_serde(v));
+                map.insert(k.into_owned(), jsonc_val_to_serde(v));
             }
             JsonValue::Object(map)
         }

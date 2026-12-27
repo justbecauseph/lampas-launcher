@@ -377,12 +377,13 @@ pub fn decrypt_os_crypt_blob(blob: &[u8], aes_key: Option<&[u8; 32]>) -> Result<
         if blob.len() < 3 + 12 + 16 {
             bail!("encrypted credential blob too short ({} bytes)", blob.len());
         }
-        let nonce = Nonce::from_slice(&blob[3..15]);
+        let nonce = Nonce::try_from(&blob[3..15])
+            .map_err(|_| anyhow!("invalid AES-256-GCM nonce length"))?;
         let ciphertext_and_tag = &blob[15..];
         let cipher =
             Aes256Gcm::new_from_slice(key).map_err(|e| anyhow!("invalid AES-256-GCM key: {e}"))?;
         let plaintext = cipher
-            .decrypt(nonce, ciphertext_and_tag)
+            .decrypt(&nonce, ciphertext_and_tag)
             .map_err(|_| anyhow!("AES-256-GCM authentication/decryption failed"))?;
         Ok(plaintext)
     } else {
@@ -500,8 +501,8 @@ mod tests {
         let key: [u8; 32] = rand::random();
         let cipher = Aes256Gcm::new_from_slice(&key).unwrap();
         let nonce_bytes: [u8; 12] = rand::random();
-        let nonce = Nonce::from_slice(&nonce_bytes);
-        let ct = cipher.encrypt(nonce, b"secret-token".as_ref()).unwrap();
+        let nonce = Nonce::from(nonce_bytes);
+        let ct = cipher.encrypt(&nonce, b"secret-token".as_ref()).unwrap();
 
         let mut blob = Vec::new();
         blob.extend_from_slice(b"v10");

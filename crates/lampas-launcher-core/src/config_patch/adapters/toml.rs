@@ -109,8 +109,7 @@ impl ConfigPatchAdapter for TomlConfigAdapter {
         if source.trim().is_empty() {
             return Ok(());
         }
-        source
-            .parse::<toml::Value>()
+        toml::from_str::<toml::Table>(source)
             .map_err(|e| anyhow::anyhow!("TOML parse error: {e}"))?;
         Ok(())
     }
@@ -142,7 +141,7 @@ impl ConfigPatchAdapter for TomlConfigAdapter {
             let parsed: toml::Value = if cur_str.trim().is_empty() {
                 toml::Value::Table(toml::map::Map::new())
             } else {
-                cur_str.parse::<toml::Value>()?
+                toml::Value::Table(toml::from_str::<toml::Table>(&cur_str)?)
             };
             let existing_json = get_nested_toml(&parsed, path).map(toml_val_to_json);
             let joined: Vec<String> = path.iter().map(|p| p.as_str()).collect();

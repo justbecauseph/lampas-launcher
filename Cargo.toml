@@ -12,25 +12,25 @@ version = "1.16.2"
 license = "Apache-2.0"
 
 [workspace.dependencies]
-gpui = { git = "https://github.com/zed-industries/gpui.git", rev = "e7833edc84a99a2f35226d944edb6162c84e1e81" }
-gpui_platform = { git = "https://github.com/zed-industries/gpui.git", rev = "e7833edc84a99a2f35226d944edb6162c84e1e81" }
+gpui = { git = "https://github.com/zed-industries/gpui.git", rev = "dae5f99965b8da7f845223060411f6ad9058de72" }
+gpui_platform = { git = "https://github.com/zed-industries/gpui.git", rev = "dae5f99965b8da7f845223060411f6ad9058de72" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "process"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-toml = "0.8"
-toml_edit = "0.22"
-jsonc-parser = { version = "0.26", features = ["cst"] }
-yaml-rust2 = "0.10"
+toml = "1.2"
+toml_edit = "0.25"
+jsonc-parser = { version = "0.34", features = ["cst"] }
+yaml-rust2 = "0.13"
 regex = "1"
-aes-gcm = "0.10"
-base64 = "0.22"
-sha2 = "0.10"
-sha1 = "0.10"
-reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "native-tls"] }
+aes-gcm = "0.11"
+base64 = "0.23"
+sha2 = "0.11"
+sha1 = "0.11"
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "native-tls"] }
 futures = "0.3"
 async-channel = "2.5"
 url = "2"
-zip = { version = "9.9", default-features = false, features = ["deflate"] }
+zip = { version = "9.10", default-features = false, features = ["deflate"] }
 flate2 = "1"
 zeroize = { version = "1", features = ["derive"] }
 rand = "0.9"
