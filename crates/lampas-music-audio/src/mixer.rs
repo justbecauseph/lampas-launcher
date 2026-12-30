@@ -35,6 +35,7 @@ struct ChannelState {
     pitch: f32,
     paused: bool,
     eof: bool,
+    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
     label: String,
     chunks: VecDeque<PcmChunk>,
 }
@@ -52,6 +53,7 @@ impl ChannelState {
 
 pub struct AudioMixer {
     output_sample_rate: u32,
+    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
     connected: bool,
     channels: BTreeMap<u32, ChannelState>,
 }
