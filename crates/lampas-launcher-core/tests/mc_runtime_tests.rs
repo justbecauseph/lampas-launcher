@@ -68,6 +68,7 @@ fn make_test_config(game_dir: &std::path::Path) -> LauncherConfig {
         tray_on_game_start: None,
         minimize_to_tray: None,
         skip_auto_join: None,
+        separate_music_audio: None,
         token: None,
         refresh_token: None,
         minecraft_access_token: None,
@@ -721,6 +722,7 @@ fn make_launch_arg_options(ram_gb: f64, custom_java_args: Vec<String>) -> Launch
         classpath_string: "fabric.jar".to_string(),
         auto_connect_server: None,
         session_id: None,
+        music_audio_port: None,
     }
 }
 

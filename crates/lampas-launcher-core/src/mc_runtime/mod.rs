@@ -10,6 +10,7 @@ pub mod internal;
 pub mod java_runtime;
 pub mod launch_secrets;
 pub mod minecraft_bootstrap;
+pub mod music_audio_helper;
 pub mod version_meta;
 pub mod window_maximizer;
 
@@ -57,6 +58,11 @@ pub use minecraft_bootstrap::{
     MinecraftBootstrap, NativeExtractionBudget, PrepareGameEnvironmentOptions,
     PreparedGameEnvironment, VerificationMode, extract_native_archive_bounded, is_library_allowed,
     is_library_allowed_host,
+};
+pub use music_audio_helper::{
+    MUSIC_AUDIO_HELPER_FILENAME, MUSIC_AUDIO_PORT_PROPERTY, MUSIC_AUDIO_TOKEN_ENV,
+    MusicAudioHelperSession, generate_helper_token, parse_port_line, resolve_helper_exe,
+    resolve_helper_exe_near, spawn_music_audio_helper,
 };
 pub use version_meta::{
     EMBEDDED_VERSION_META_26_2_JSON, MavenCoordinate, VersionMeta262, load_version_meta_26_2,

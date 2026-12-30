@@ -49,6 +49,10 @@ $exeSrc = Join-Path $targetDir "release\lampas-launcher-gpui.exe"
 if (-not (Test-Path $exeSrc)) {
     throw "Release binary not found at $exeSrc. Build lampas-launcher-gpui --release first."
 }
+$musicHelperSrc = Join-Path $targetDir "release\lampas-music-audio.exe"
+if (-not (Test-Path $musicHelperSrc)) {
+    throw "Music audio helper binary not found at $musicHelperSrc. Build lampas-music-audio --release first."
+}
 
 New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 $stageDir = Join-Path $OutputDir "stage-msix-$Version"
@@ -57,6 +61,7 @@ $assetsDir = Join-Path $stageDir "assets"
 New-Item -ItemType Directory -Force -Path $stageDir, $assetsDir | Out-Null
 
 Copy-Item $exeSrc (Join-Path $stageDir "lampas-launcher-gpui.exe") -Force
+Copy-Item $musicHelperSrc (Join-Path $stageDir "lampas-music-audio.exe") -Force
 
 $srcPng = Join-Path $repoRoot "assets\lampas.png"
 if (-not (Test-Path $srcPng)) {

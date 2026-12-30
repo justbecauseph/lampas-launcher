@@ -56,6 +56,7 @@ fn sample_config(game_dir: &Path) -> LauncherConfig {
         tray_on_game_start: Some(true),
         minimize_to_tray: Some(false),
         skip_auto_join: Some(true),
+        separate_music_audio: Some(true),
         token: Some("secret-portal-token-never-bundle".to_string()),
         refresh_token: Some("secret-refresh-token-never-bundle".to_string()),
         minecraft_access_token: Some("secret-mc-token-never-bundle".to_string()),

@@ -1,9 +1,12 @@
 ; Lampas Launcher NSIS One-Click Installer
 !ifndef VERSION
-  !define VERSION "1.17.0"
+  !define VERSION "1.18.0"
 !endif
 !ifndef EXE_SOURCE
   !define EXE_SOURCE "..\..\release\LampasLauncher-${VERSION}-Windows.exe"
+!endif
+!ifndef MUSIC_HELPER_SOURCE
+  !define MUSIC_HELPER_SOURCE "..\..\target\release\lampas-music-audio.exe"
 !endif
 !ifndef LICENSE_SOURCE
   !define LICENSE_SOURCE "..\..\release\licenses\fonts-LICENSE.txt"
@@ -40,13 +43,36 @@ FunctionEnd
 
 Section "Install"
   SetOutPath "$INSTDIR"
-  ; A running launcher locks its exe; fail clearly instead of a half-updated install.
+  ; A running launcher or music helper locks its exe; check both before deleting
+  ; anything so an abort leaves the existing install intact.
+  IfFileExists "$INSTDIR\Lampas Launcher.exe" 0 launcher_unlocked
+  ClearErrors
+  FileOpen $0 "$INSTDIR\Lampas Launcher.exe" a
+  IfErrors 0 +2
+  Abort "Lampas Launcher is running. Close it and run the installer again."
+  FileClose $0
+launcher_unlocked:
+
+  IfFileExists "$INSTDIR\lampas-music-audio.exe" 0 helper_unlocked
+  ClearErrors
+  FileOpen $0 "$INSTDIR\lampas-music-audio.exe" a
+  IfErrors 0 +2
+  Abort "Lampas Music Audio is running. Close Minecraft and run the installer again."
+  FileClose $0
+helper_unlocked:
+
   IfFileExists "$INSTDIR\Lampas Launcher.exe" 0 +5
   ClearErrors
   Delete "$INSTDIR\Lampas Launcher.exe"
   IfErrors 0 +2
   Abort "Lampas Launcher is running. Close it and run the installer again."
+  IfFileExists "$INSTDIR\lampas-music-audio.exe" 0 +5
+  ClearErrors
+  Delete "$INSTDIR\lampas-music-audio.exe"
+  IfErrors 0 +2
+  Abort "Lampas Music Audio is running. Close Minecraft and run the installer again."
   File "/oname=Lampas Launcher.exe" "${EXE_SOURCE}"
+  File "/oname=lampas-music-audio.exe" "${MUSIC_HELPER_SOURCE}"
 
   SetOutPath "$INSTDIR\resources\licenses"
   File "/oname=fonts-LICENSE.txt" "${LICENSE_SOURCE}"
@@ -68,13 +94,34 @@ Section "Install"
 SectionEnd
 
 Section "Uninstall"
-  ; Remove the binary first: if it is locked (launcher running), abort before
-  ; removing shortcuts and registry keys so the install stays consistent.
+  ; Verify both binaries are unlocked before deleting anything or removing
+  ; shortcuts and registry keys so an abort leaves the install consistent.
+  IfFileExists "$INSTDIR\Lampas Launcher.exe" 0 un_launcher_unlocked
+  ClearErrors
+  FileOpen $0 "$INSTDIR\Lampas Launcher.exe" a
+  IfErrors 0 +2
+  Abort "Lampas Launcher is running. Close it and run the uninstaller again."
+  FileClose $0
+un_launcher_unlocked:
+
+  IfFileExists "$INSTDIR\lampas-music-audio.exe" 0 un_helper_unlocked
+  ClearErrors
+  FileOpen $0 "$INSTDIR\lampas-music-audio.exe" a
+  IfErrors 0 +2
+  Abort "Lampas Music Audio is running. Close Minecraft and run the uninstaller again."
+  FileClose $0
+un_helper_unlocked:
+
   ClearErrors
   Delete "$INSTDIR\Lampas Launcher.exe"
   IfErrors 0 +2
   Abort "Lampas Launcher is running. Close it and run the uninstaller again."
 
+  IfFileExists "$INSTDIR\lampas-music-audio.exe" 0 +5
+  ClearErrors
+  Delete "$INSTDIR\lampas-music-audio.exe"
+  IfErrors 0 +2
+  Abort "Lampas Music Audio is running. Close Minecraft and run the uninstaller again."
   Delete "$DESKTOP\Lampas Launcher.lnk"
   Delete "$SMPROGRAMS\Lampas Launcher\Lampas Launcher.lnk"
   Delete "$SMPROGRAMS\Lampas Launcher\Uninstall Lampas Launcher.lnk"

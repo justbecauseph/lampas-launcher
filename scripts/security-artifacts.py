@@ -12,7 +12,12 @@ import subprocess
 import sys
 from pathlib import Path
 
-WORKSPACE_CRATES = {"lampas-launcher-core", "lampas-launcher-cli", "lampas-launcher-gpui"}
+WORKSPACE_CRATES = {
+    "lampas-launcher-core",
+    "lampas-launcher-cli",
+    "lampas-launcher-gpui",
+    "lampas-music-audio",
+}
 ARTIFACT_RE = re.compile(r"\.(?:exe|appx|AppImage|tar\.gz)$")
 
 

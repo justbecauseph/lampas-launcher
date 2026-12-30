@@ -128,6 +128,7 @@ pub fn default_config() -> LauncherConfig {
         tray_on_game_start: Some(false),
         minimize_to_tray: Some(false),
         skip_auto_join: Some(false),
+        separate_music_audio: Some(cfg!(windows)),
         token: None,
         refresh_token: None,
         minecraft_access_token: None,
@@ -231,6 +232,9 @@ impl ConfigManager {
         if let Some(skip) = update.skip_auto_join {
             cfg.skip_auto_join = Some(skip);
         }
+        if let Some(sep) = update.separate_music_audio {
+            cfg.separate_music_audio = Some(sep);
+        }
 
         Self::save_unlocked(&cfg)?;
         *guard = Some(cfg.clone());
@@ -264,6 +268,7 @@ impl ConfigManager {
                 && !cfg.close_on_game_start.unwrap_or(false),
             minimize_to_tray: cfg.minimize_to_tray.unwrap_or(false),
             skip_auto_join: cfg.skip_auto_join.unwrap_or(false),
+            separate_music_audio: cfg.separate_music_audio.unwrap_or(cfg!(windows)),
         }
     }
 

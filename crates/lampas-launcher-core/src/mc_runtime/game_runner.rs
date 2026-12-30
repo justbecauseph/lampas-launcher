@@ -28,6 +28,10 @@ use super::launch_secrets::{
     LaunchArgfile, scrub_jvm_crash_files, sweep_stale_launch_argfiles, write_launch_argfile,
 };
 use super::minecraft_bootstrap::{MinecraftBootstrap, VerificationMode};
+use super::music_audio_helper::{
+    MUSIC_AUDIO_PORT_PROPERTY, MUSIC_AUDIO_TOKEN_ENV, MusicAudioHelperSession, resolve_helper_exe,
+    spawn_music_audio_helper,
+};
 use super::version_meta::validate_runtime_definition;
 use super::window_maximizer::{MaximizeExit, WindowMaximizerHandle, maximize_game_window};
 use crate::platform_win::resolve_store_game_dir;
@@ -147,6 +151,7 @@ pub struct LaunchArgumentOptions {
     pub classpath_string: String,
     pub auto_connect_server: Option<String>,
     pub session_id: Option<String>,
+    pub music_audio_port: Option<u16>,
 }
 
 pub type ProgressCallback = Arc<dyn Fn(SyncProgress) + Send + Sync>;
@@ -211,6 +216,9 @@ pub fn build_launch_argument_parts(options: &LaunchArgumentOptions) -> Result<La
     if let Some(ref sid) = options.session_id {
         jvm.push(session_marker_arg(sid));
     }
+    if let Some(port) = options.music_audio_port {
+        jvm.push(format!("-D{MUSIC_AUDIO_PORT_PROPERTY}={port}"));
+    }
     if !has_custom_error_file {
         jvm.push(format!("-XX:ErrorFile={}", crash_file.display()));
     }
@@ -259,8 +267,21 @@ pub fn spawn_detached_process(
     cwd: &Path,
     pipe_stdio: bool,
 ) -> std::io::Result<Child> {
+    spawn_detached_process_with_env(exe, args, cwd, pipe_stdio, &[])
+}
+
+pub fn spawn_detached_process_with_env(
+    exe: &Path,
+    args: &[String],
+    cwd: &Path,
+    pipe_stdio: bool,
+    extra_env: &[(&str, &str)],
+) -> std::io::Result<Child> {
     let mut cmd = Command::new(exe);
     cmd.args(args).current_dir(cwd).stdin(Stdio::null());
+    for &(k, v) in extra_env {
+        cmd.env(k, v);
+    }
     if pipe_stdio {
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     } else {
@@ -300,6 +321,7 @@ pub struct GameLaunchRequest {
     pub java_path: Option<String>,
     pub java_args: Option<String>,
     pub skip_auto_join: bool,
+    pub separate_music_audio: bool,
     pub release_override: Option<ReleaseDescriptor>,
     pub on_progress: Option<ProgressCallback>,
 }
@@ -322,6 +344,7 @@ struct RunnerState {
     adopted_record: Option<GameSessionRecord>,
     released_for_shutdown: bool,
     pending_argfile: Option<LaunchArgfile>,
+    music_audio_helper: Option<MusicAudioHelperSession>,
     maximizer: Option<WindowMaximizerHandle>,
     exit_notify: Option<Arc<Notify>>,
     stop_adoption: Arc<std::sync::atomic::AtomicBool>,
@@ -340,6 +363,7 @@ impl Default for RunnerState {
             adopted_record: None,
             released_for_shutdown: false,
             pending_argfile: None,
+            music_audio_helper: None,
             maximizer: None,
             exit_notify: None,
             stop_adoption: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -743,6 +767,37 @@ impl GameRunner {
             )));
         }
 
+        let mut music_helper: Option<MusicAudioHelperSession> = None;
+        if cfg!(windows) && req.separate_music_audio {
+            if let Some(helper_exe) = resolve_helper_exe() {
+                match spawn_music_audio_helper(&helper_exe).await {
+                    Ok(session) => {
+                        emit_log(
+                            GameLogLevel::Info,
+                            &format!(
+                                "Started Lampas Music Audio helper (PID {:?}) for separate OBS/Twitch VOD routing.",
+                                session.pid()
+                            ),
+                        );
+                        music_helper = Some(session);
+                    }
+                    Err(err) => {
+                        emit_log(
+                            GameLogLevel::Warn,
+                            &format!(
+                                "Could not start Lampas Music Audio helper ({err}); falling back to default game audio."
+                            ),
+                        );
+                    }
+                }
+            } else {
+                emit_log(
+                    GameLogLevel::Warn,
+                    "Separate music audio channel is enabled, but lampas-music-audio binary was not found next to the launcher; using default game audio.",
+                );
+            }
+        }
+
         let session_id = new_game_session_id();
         let parts = build_launch_argument_parts(&LaunchArgumentOptions {
             game_dir: launch_dir.clone(),
@@ -757,6 +812,7 @@ impl GameRunner {
             classpath_string,
             auto_connect_server,
             session_id: Some(session_id.clone()),
+            music_audio_port: music_helper.as_ref().map(|h| h.port),
         })?;
 
         let _ = fs::create_dir_all(launch_dir.join("crash-reports"));
@@ -799,7 +855,25 @@ impl GameRunner {
             ),
         );
 
-        let mut child = spawn_detached_process(&java_exe, &spawn_args, &launch_dir, true)?;
+        let mut extra_env: Vec<(&str, &str)> = Vec::new();
+        if let Some(ref helper) = music_helper {
+            extra_env.push((MUSIC_AUDIO_TOKEN_ENV, helper.token.as_str()));
+        }
+        let mut child = match spawn_detached_process_with_env(
+            &java_exe,
+            &spawn_args,
+            &launch_dir,
+            true,
+            &extra_env,
+        ) {
+            Ok(c) => c,
+            Err(err) => {
+                if let Some(mut helper) = music_helper {
+                    helper.terminate().await;
+                }
+                return Err(err.into());
+            }
+        };
         let pid = child.id().unwrap_or(0);
         let exit_notify = Arc::new(Notify::new());
 
@@ -809,6 +883,7 @@ impl GameRunner {
             st.running_pid = Some(pid);
             st.running_session_id = Some(session_id.clone());
             st.running_game_dir = Some(launch_dir.clone());
+            st.music_audio_helper = music_helper;
             st.exit_notify = Some(Arc::clone(&exit_notify));
         }
 
@@ -927,7 +1002,7 @@ impl GameRunner {
             let _ = stdout_task.await;
             let _ = stderr_task.await;
 
-            let released = {
+            let (released, helper_to_stop) = {
                 let mut st = state_for_exit.lock().unwrap();
                 if let Some(af) = st.pending_argfile.take() {
                     af.dispose();
@@ -935,12 +1010,16 @@ impl GameRunner {
                 if let Some(m) = st.maximizer.take() {
                     m.cancel();
                 }
+                let helper = st.music_audio_helper.take();
                 st.running_pid = None;
                 st.running_session_id = None;
                 st.running_game_dir = None;
                 st.exit_notify = None;
-                st.released_for_shutdown
+                (st.released_for_shutdown, helper)
             };
+            if let Some(mut helper) = helper_to_stop {
+                helper.terminate().await;
+            }
 
             let _ = scrub_jvm_crash_files(&launch_dir);
             if !released {
@@ -1019,6 +1098,9 @@ impl GameRunner {
         }
         if let Some(m) = st.maximizer.take() {
             m.cancel();
+        }
+        if let Some(mut helper) = st.music_audio_helper.take() {
+            helper.detach();
         }
         st.stop_adoption
             .store(true, std::sync::atomic::Ordering::Release);

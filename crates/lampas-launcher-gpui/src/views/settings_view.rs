@@ -488,7 +488,7 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                 .child(toggle_row(
                     "setting-skip-auto-join",
                     "skip_auto_join",
-                    false,
+                    cfg!(windows),
                     "Don't join the server automatically",
                     "Minecraft opens at the title screen instead of connecting to Lampas when it starts.",
                     app.settings.skip_auto_join,
@@ -502,7 +502,27 @@ pub fn render_settings_view(app: &LauncherApp, cx: &mut Context<LauncherApp>) ->
                             cx,
                         );
                     }),
-                )),
+                ))
+                .when(cfg!(windows), |el| {
+                    el.child(toggle_row(
+                        "setting-separate-music-audio",
+                        "separate_music_audio",
+                        false,
+                        "Separate music audio channel (OBS / Twitch VOD)",
+                        "Routes in-game music and jukebox discs through a separate Lampas Music Audio process so OBS can exclude music from Twitch VODs without muting game SFX or voice chat.",
+                        app.settings.separate_music_audio,
+                        Box::new(|this, v, cx| {
+                            this.apply_settings_patch_keyed(
+                                "separate_music_audio",
+                                UpdateSettingsDto {
+                                    separate_music_audio: Some(v),
+                                    ..Default::default()
+                                },
+                                cx,
+                            );
+                        }),
+                    ))
+                }),
         )
         // Card 2: Storage
         .child(render_storage_card(app, cx))

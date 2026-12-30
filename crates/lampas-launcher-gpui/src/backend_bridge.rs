@@ -318,6 +318,7 @@ impl MockBackend {
                 tray_on_game_start: false,
                 minimize_to_tray: false,
                 skip_auto_join: false,
+                separate_music_audio: cfg!(windows),
             },
             directory_status: DirectoryStatus {
                 game_dir: r"C:\Users\player\AppData\Local\Packages\59450PUPProgGuild.LampasLauncher_bdagfy06snw12\LocalCache\.minecraft-lampas".into(),
@@ -535,6 +536,9 @@ impl LauncherBackend for MockBackend {
         }
         if let Some(v) = patch.skip_auto_join {
             s.settings.skip_auto_join = v;
+        }
+        if let Some(v) = patch.separate_music_audio {
+            s.settings.separate_music_audio = v;
         }
         let res = s.settings.clone();
         Box::pin(async move { Ok(res) })

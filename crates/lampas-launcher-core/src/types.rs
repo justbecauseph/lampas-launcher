@@ -76,6 +76,7 @@ impl std::fmt::Debug for LauncherConfig {
             .field("tray_on_game_start", &self.tray_on_game_start)
             .field("minimize_to_tray", &self.minimize_to_tray)
             .field("skip_auto_join", &self.skip_auto_join)
+            .field("separate_music_audio", &self.separate_music_audio)
             .field("token", &redacted(&self.token))
             .field("refresh_token", &redacted(&self.refresh_token))
             .field(
@@ -233,6 +234,8 @@ pub struct LauncherConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip_auto_join: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub separate_music_audio: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh_token: Option<String>,
@@ -267,6 +270,7 @@ pub struct RendererSettingsDto {
     pub tray_on_game_start: bool,
     pub minimize_to_tray: bool,
     pub skip_auto_join: bool,
+    pub separate_music_audio: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -296,6 +300,8 @@ pub struct UpdateSettingsDto {
     pub minimize_to_tray: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip_auto_join: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub separate_music_audio: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

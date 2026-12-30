@@ -1269,6 +1269,7 @@ impl LauncherService {
             java_path: cfg.java_path.clone(),
             java_args: cfg.java_args.clone(),
             skip_auto_join: cfg.skip_auto_join.unwrap_or(false),
+            separate_music_audio: cfg.separate_music_audio.unwrap_or(cfg!(windows)),
             release_override: Some(release),
             on_progress: Some(bootstrap_progress),
         };

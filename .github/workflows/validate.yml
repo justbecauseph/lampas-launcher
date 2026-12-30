@@ -66,7 +66,7 @@ jobs:
         run: cargo audit
 
       - name: Build release binary
-        run: cargo build --release --locked -p lampas-launcher-gpui
+        run: cargo build --release --locked -p lampas-launcher-gpui -p lampas-music-audio
 
       - name: Install NSIS (Windows)
         if: runner.os == 'Windows'

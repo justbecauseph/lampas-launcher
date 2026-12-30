@@ -187,7 +187,8 @@ impl OperationCoordinator {
             || payload.java_path.is_some()
             || payload.java_args.is_some()
             || payload.external_images.is_some()
-            || payload.skip_auto_join.is_some();
+            || payload.skip_auto_join.is_some()
+            || payload.separate_music_audio.is_some();
 
         let has_launcher_only = payload.close_on_game_start.is_some()
             || payload.tray_on_game_start.is_some()

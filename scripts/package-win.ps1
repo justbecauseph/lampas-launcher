@@ -37,15 +37,19 @@ if ($SkipBuild -and -not $env:CARGO_TARGET_DIR -and -not (Test-Path (Join-Path $
 }
 
 if (-not $SkipBuild) {
-    Write-Host "Building lampas-launcher-gpui (--locked --release)..." -ForegroundColor Cyan
+    Write-Host "Building lampas-launcher-gpui and lampas-music-audio (--locked --release)..." -ForegroundColor Cyan
     $env:CARGO_TARGET_DIR = $targetDir
-    cargo build --manifest-path (Join-Path $repoRoot "Cargo.toml") --locked --release -p lampas-launcher-gpui
+    cargo build --manifest-path (Join-Path $repoRoot "Cargo.toml") --locked --release -p lampas-launcher-gpui -p lampas-music-audio
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 }
 
 $exeSrc = Join-Path $targetDir "release\lampas-launcher-gpui.exe"
 if (-not (Test-Path $exeSrc)) {
     throw "Release binary not found at $exeSrc"
+}
+$musicHelperSrc = Join-Path $targetDir "release\lampas-music-audio.exe"
+if (-not (Test-Path $musicHelperSrc)) {
+    throw "Music audio helper binary not found at $musicHelperSrc"
 }
 
 $releaseDir = Join-Path $repoRoot "release"
@@ -85,7 +89,7 @@ if ($makensisPath) {
     $nsiPath = Join-Path $repoRoot "packaging\nsis\installer.nsi"
     $setupExe = Join-Path $releaseDir "LampasLauncher-Setup-$Version.exe"
     Write-Host "Building NSIS installer: $setupExe" -ForegroundColor Cyan
-    & $makensisPath "/DVERSION=$Version" "/DEXE_SOURCE=$portableExe" "/DLICENSE_SOURCE=$licenseDest" "/DOUT_FILE=$setupExe" $nsiPath
+    & $makensisPath "/DVERSION=$Version" "/DEXE_SOURCE=$portableExe" "/DMUSIC_HELPER_SOURCE=$musicHelperSrc" "/DLICENSE_SOURCE=$licenseDest" "/DOUT_FILE=$setupExe" $nsiPath
     if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
     Write-Host "NSIS installer built: $setupExe" -ForegroundColor Green
 } elseif ($RequireInstaller -or $env:CI -eq "true") {

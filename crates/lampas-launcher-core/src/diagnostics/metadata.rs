@@ -36,6 +36,8 @@ pub struct DiagnosticSettingsMetadata {
     pub tray_on_game_start: bool,
     pub no_sync: bool,
     pub skip_auto_join: bool,
+    #[serde(default)]
+    pub separate_music_audio: bool,
 }
 
 /// Strictly allowlisted diagnostic metadata written to `metadata.json`.
@@ -374,6 +376,7 @@ pub fn build_diagnostic_metadata(
         tray_on_game_start: cfg.tray_on_game_start.unwrap_or(false),
         no_sync: cfg.no_sync.unwrap_or(false),
         skip_auto_join: cfg.skip_auto_join.unwrap_or(false),
+        separate_music_audio: cfg.separate_music_audio.unwrap_or(cfg!(windows)),
     };
 
     DiagnosticMetadata {

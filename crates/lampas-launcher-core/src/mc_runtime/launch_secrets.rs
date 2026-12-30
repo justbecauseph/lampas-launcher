@@ -141,7 +141,8 @@ pub fn scrub_jvm_crash_files(game_dir: &Path) -> usize {
 
 fn scrub_crash_log(file: &Path) -> bool {
     static TOKEN_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    let token_re = TOKEN_RE.get_or_init(|| Regex::new(r"(--accessToken[ \t]+)\S+").unwrap());
+    let token_re = TOKEN_RE
+        .get_or_init(|| Regex::new(r"(--accessToken[ \t]+|LAMPAS_MUSIC_AUDIO_TOKEN=)\S+").unwrap());
 
     let Ok(meta) = fs::symlink_metadata(file) else {
         return false;
